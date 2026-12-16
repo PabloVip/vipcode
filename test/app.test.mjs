@@ -1947,6 +1947,109 @@ test("favoritos: si se agotan espera un poco y, si tardan, para y avisa, sin pas
   ws.cleanup();
 });
 
+// Un servidor de mentira con modelos de distinto «tamaño» que apunta qué modelo ha hecho cada tipo de trabajo
+async function workMock(options = {}) {
+  const done = [];
+  const mock = await startMock(({ path: url, body }) => {
+    const name = url.split("/")[1];
+    const system = contentText(body.messages[0]?.content);
+    const first = contentText(body.messages[1]?.content);
+    const kind = system.includes("handover summaries") ? "resumen" : first.startsWith("SUB") ? "subagente" : "principal";
+    if (options.fail?.(name, kind)) {
+      return { status: 429, json: { error: { message: "Rate limit exceeded: free-models-per-day" } } };
+    }
+    done.push(`${kind}:${name}`);
+    if (kind === "resumen") {
+      return { text: `Resumen escrito por ${name}: la persona pidió repartir el trabajo.` };
+    }
+    if (kind === "principal" && lastMessage(body).role === "user" && contentText(lastMessage(body).content).startsWith("reparte")) {
+      return { tools: (options.subagents || ["ayudante"]).map((type) => ({ name: "task", args: { subagent_type: type, description: type, prompt: `SUB ${type}` } })) };
+    }
+    return { text: `${kind} hecho por ${name}` };
+  });
+  return { mock, done, since: () => done.splice(0) };
+}
+
+test("modelo por trabajo: el resumen va a uno rápido y con cupo, el subagente a uno intermedio y el principal al mejor", async () => {
+  const { mock, since } = await workMock();
+  // De mejor a peor (sin LLM Stats, el orden de la lista); «escaso» tiene poco cupo hoy (50 al día)
+  const names = ["w-grande", "w-escaso", "w-bueno", "w-medio", "w-rapido"];
+  const providers = names.map((name) => provider(name, mock.url, ["m"], name === "w-escaso" ? { freeLimits: { perDay: 50 } } : {}));
+  const ws = tempWorkspace();
+  const { app } = makeApp(ws, mock.url, { providers, enabledProviders: names });
+  // «rápido» suele empezar a contestar enseguida
+  app.router.speed["w-rapido/m"] = { ms: 300, at: Date.now() };
+  await app.runPrompt({ text: "reparte" }, {});
+  assert.deepEqual(since(), ["principal:w-grande", "subagente:w-bueno", "principal:w-grande"]);
+  await app.agent.compact();
+  assert.deepEqual(since(), ["resumen:w-rapido"]);
+  // Sin saber quién es rápido, el primero que no está entre los mejores; nunca el de poco cupo
+  delete app.router.speed["w-rapido/m"];
+  app.agent.session.messages.push({ role: "user", content: "otra cosa" }, { role: "assistant", content: "vale" });
+  await app.agent.compact();
+  assert.deepEqual(since(), ["resumen:w-medio"]);
+  // /usage dice qué modelo ha hecho cada trabajo (los proveedores propios, sin nombre)
+  const { out, adapter } = capture();
+  await app.handleCommand("/usage", adapter);
+  assert.match(out.block.join("\n"), /Por trabajo: principal: modelo propio \(2\) · subagentes: modelo propio \(1\) · resúmenes: modelo propio \(2\)/);
+  assert.deepEqual(app.agent.session.stats.work, { main: { "modelo propio": 2 }, subagent: { "modelo propio": 1 }, summary: { "modelo propio": 2 } });
+  // Con /model se respeta lo que has elegido, también para los resúmenes
+  app.router.pinned = "w-grande/m";
+  app.agent.session.messages.push({ role: "user", content: "y otra" }, { role: "assistant", content: "vale" });
+  await app.agent.compact();
+  assert.deepEqual(since(), ["resumen:w-grande"]);
+  await app.shutdown();
+  await mock.close();
+  ws.cleanup();
+});
+
+test("modelo por trabajo: mandan tus favoritos, salvo lo que fijes en models; el modelo de un agente se respeta", async () => {
+  let rapidoOut = false;
+  const { mock, since } = await workMock({ subagents: ["ayudante", "revisor"], fail: (name) => rapidoOut && name === "x-rapido" });
+  const names = ["x-grande", "x-bueno", "x-medio", "x-rapido"];
+  const providers = names.map((name) => provider(name, mock.url, ["m"]));
+  const ws = tempWorkspace();
+  const revisor = { revisor: { description: "Revisa", mode: "subagent", model: "x-medio/m", prompt: "Revisa." } };
+  const base = { providers, enabledProviders: names, agents: revisor };
+
+  // Con favoritos, solo esos y en su orden, para todo
+  let { app } = makeApp(ws, mock.url, { ...base, favorites: ["x-bueno/m", "x-grande/m"] });
+  app.router.speed["x-rapido/m"] = { ms: 300, at: Date.now() };
+  await app.runPrompt({ text: "reparte" }, {});
+  await app.agent.compact();
+  let used = since();
+  assert.ok(used.every((entry) => entry.endsWith(":x-bueno")), used.join(","));
+  await app.shutdown();
+
+  // Lo fijado en models para los resúmenes y los subagentes se usa aunque no esté en tus favoritos; el principal sigue con ellos
+  ({ app } = makeApp(ws, mock.url, { ...base, favorites: ["x-bueno/m", "x-grande/m"], models: { summary: "x-rapido/m", subagent: "x-medio/*" } }));
+  await app.runPrompt({ text: "reparte" }, {});
+  await app.agent.compact();
+  used = since();
+  assert.deepEqual(used.filter((entry) => entry.startsWith("principal")), ["principal:x-bueno", "principal:x-bueno"]);
+  // El revisor tiene su propio modelo, así que no se le aplica el de models; como está fuera de tus favoritos, tampoco se
+  // usa (como siempre): va al primero de tu lista
+  assert.deepEqual(used.filter((entry) => !entry.startsWith("principal")).sort(), ["resumen:x-rapido", "subagente:x-bueno", "subagente:x-medio"]);
+  // Si el fijado está agotado, vuelve a la rotación (con favoritos, a ellos)
+  rapidoOut = true;
+  app.agent.session.messages.push({ role: "user", content: "otra cosa" }, { role: "assistant", content: "vale" });
+  await app.agent.compact();
+  assert.deepEqual(since(), ["resumen:x-bueno"]);
+  rapidoOut = false;
+  await app.shutdown();
+
+  // Sin favoritos: el agente con su propio modelo lo conserva; los demás subagentes usan el de models
+  ({ app } = makeApp(ws, mock.url, { ...base, models: { subagent: "x-rapido/m" } }));
+  app.router.resetCooldowns();
+  await app.runPrompt({ text: "reparte" }, {});
+  used = since();
+  assert.deepEqual(used.filter((entry) => entry.startsWith("subagente")).sort(), ["subagente:x-medio", "subagente:x-rapido"]);
+  assert.deepEqual(used.filter((entry) => entry.startsWith("principal")), ["principal:x-grande", "principal:x-grande"]);
+  await app.shutdown();
+  await mock.close();
+  ws.cleanup();
+});
+
 test("/favoritos: añadir, quitar y borrar se guardan, avisa si son pocos y no acepta lo que no existe", async () => {
   const mock = await startMock(() => ({ text: "ok" }));
   const providers = [provider("a", mock.url, ["uno", "dos"]), provider("b", mock.url, ["uno"])];

@@ -41,6 +41,8 @@ export interface SessionStats {
   steps: number;
   models: Record<string, number>;
   switches: number;
+  // Qué modelo ha hecho cada tipo de trabajo (main, subagent, summary) y cuántas veces; los resúmenes no cuentan en «steps»
+  work?: Record<string, Record<string, number>>;
   // Llamadas y errores de cada herramienta
   tools: Record<string, number>;
   toolErrors: Record<string, number>;
@@ -52,8 +54,10 @@ export interface SessionStats {
 }
 
 export function newStats(): SessionStats {
-  return { steps: 0, models: {}, switches: 0, tools: {}, toolErrors: {}, stuck: 0, stopped: 0, announced: 0, unchecked: 0 };
+  return { steps: 0, models: {}, switches: 0, work: {}, tools: {}, toolErrors: {}, stuck: 0, stopped: 0, announced: 0, unchecked: 0 };
 }
+
+const WORK_NAMES: Record<string, string> = { main: "principal", subagent: "subagentes", summary: "resúmenes" };
 
 // Las cuentas en texto (vacío si todavía no ha pasado nada)
 export function statsReport(stats: SessionStats | undefined): string[] {
@@ -65,6 +69,18 @@ export function statsReport(stats: SessionStats | undefined): string[] {
   const tools = byCount(stats.tools);
   const lines = [`Esta conversación: ${stats.steps} peticiones al modelo y ${stats.switches} cambios de modelo a mitad de una tarea`];
   lines.push(`Modelos: ${models.slice(0, 8).map(([name, count]) => `${name} (${count})`).join(", ")}${models.length > 8 ? ` y ${models.length - 8} más` : ""}`);
+  // Por trabajo: así se ve si los resúmenes y los subagentes han ido a otros modelos que el trabajo principal
+  const work = stats.work && typeof stats.work === "object" ? stats.work : {};
+  const kinds = Object.entries(WORK_NAMES)
+    .map(([kind, name]) => {
+      const table = work[kind];
+      const done = table && typeof table === "object" ? byCount(table).filter(([, count]) => typeof count === "number") : [];
+      return done.length > 0 ? `${name}: ${done.slice(0, 3).map(([model, count]) => `${model} (${count})`).join(", ")}${done.length > 3 ? ` y ${done.length - 3} más` : ""}` : "";
+    })
+    .filter(Boolean);
+  if (kinds.length > 0) {
+    lines.push(`Por trabajo: ${kinds.join(" · ")}`);
+  }
   if (tools.length > 0) {
     const errors = (name: string) => (stats.toolErrors[name] ? `, ${stats.toolErrors[name]} con error` : "");
     lines.push(`Herramientas: ${tools.map(([name, count]) => `${name} ${count}${errors(name)}`).join(" · ")}`);

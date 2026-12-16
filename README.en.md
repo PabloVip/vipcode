@@ -123,10 +123,11 @@ vipcode starts with the best free models you have available and switches between
 - **Models that get stuck.** If a model keeps failing at the same thing, repeats the same call, goes round in circles searching or only announces what it's going to do, it goes behind the others for a few hours and another one takes over, with a note of what's already done. If you pinned it with `/model`, your choice stands.
 - **Models that disappear.** If a model no longer exists or doesn't support tools, it's dropped. New free models published by providers are added automatically every day.
 - **Quality.** With a free [LLM Stats](https://llm-stats.com/developer) key (`vipcode auth login llm-stats`), models are ranked by its leaderboard, with extra weight on coding and tool use.
+- **Each job, its model.** The best models are kept for the main work. Conversation summaries go to a fast model that fits everything to summarize in one go and has plenty of quota: they skip the best half of the free models and those with little quota left that day (like OpenRouter's `:free` ones, 50 a day). Subagents go to a middle ground: they skip the best quarter. If nothing else is left, they use the best ones too. With `models` in the [configuration](#configuration) you choose which model does each job, and `/usage` shows which model did the main work, the subagents and the summaries.
 
-For a complex task you may not want just any model to step in: with **`/favoritos`** you choose which ones to work with and only those are used, for subagents and summaries too. If they run out, vipcode waits if they're back soon and, if not, stops and tells you when they return, instead of handing your task to another model; `/favoritos off` uses them all for that session. Better 3 or more models from at least 2 providers: the fewer they are, the sooner the free quota runs out.
+For a complex task you may not want just any model to step in: with **`/favoritos`** you choose which ones to work with and only those are used, for subagents and summaries too (in your list's order; only what you set in `models` is used even if it's not on it). If they run out, vipcode waits if they're back soon and, if not, stops and tells you when they return, instead of handing your task to another model; `/favoritos off` uses them all for that session. Better 3 or more models from at least 2 providers: the fewer they are, the sooner the free quota runs out.
 
-`/models` shows each model and its status (available, paused until…, slow, stuck) with a ♥ on your favorites, `/model <provider/model>` pins one and `/model auto` goes back to rotation. In the [configuration](#configuration), `order` puts your favorites first.
+`/models` shows each model and its status (available, paused until…, slow, stuck) with a ♥ on your favorites, `/model <provider/model>` pins one (for summaries and subagents too, except what you set in `models`) and `/model auto` goes back to rotation. In the [configuration](#configuration), `order` puts your favorites first.
 
 ## Long conversations
 
@@ -204,7 +205,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/bug [what happened]` | Reports a bug: opens a GitHub issue with the `/doctor` report and the `/usage` counts already filled in (without your keys or what you wrote) |
 | `/tutorial` | Learn the basics in 5 steps, in a practice folder |
 | `/interfaz` | Choose how vipcode looks: full screen, compact, zen or creatures |
-| `/usage` | Tokens used and what happened in the conversation: models, model switches, stuck models and errors (just counts) |
+| `/usage` | Tokens used and what happened in the conversation: models (and which one did the main work, the subagents and the summaries), model switches, stuck models and errors (just counts) |
 | `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it and stop it |
 | `/mcp [login\|logout <server>]`, `/lsp` | Status of MCP and language servers; sign in or out of the MCP servers that require it |
 | `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets) |
@@ -259,6 +260,7 @@ Yours is in `~/.vipcode/config.json`, and a project can bring its own in `vipcod
 ```
 
 - **favorites**: if there are any, only these models are used, in this order (`"favorites": ["gemini/gemini-3-flash", "kilo/*", "groq"]`: wildcards and provider names work). The same as `/favoritos`.
+- **models**: which model writes the conversation summaries and runs the subagents (`"models": { "summary": "cerebras/gpt-oss-120b", "subagent": "gemini/*" }`: wildcards work). It's used even if it's not among your favorites and goes before the one pinned with `/model`; if it's out of quota or paused, rotation takes over. An agent with its own `model` keeps it. Without it, vipcode keeps the best models for the main work (see [how it picks a model](#how-it-picks-a-model)).
 - **order**: models that go first. **disabledProviders**: providers you don't want to use.
 - **providers**: a server of yours compatible with the OpenAI API (or changes to the models of a catalog provider).
 - **permission**: `allow`, `ask` or `deny` for `edit`, `bash`, `webfetch`, `mcp` and `secrets` (reading files that usually hold keys); in `bash` and `mcp` the most specific pattern wins. `deny` rules apply even with `--yolo`. Think twice before setting `webfetch` to `allow`: a malicious text could make the model send your data to a website without asking.

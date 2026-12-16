@@ -121,10 +121,11 @@ vipcode empieza por los mejores modelos gratis que tienes disponibles y va cambi
 - **Modelos que se atascan.** Si un modelo falla una y otra vez en lo mismo, repite la misma llamada, da vueltas buscando sin avanzar o solo anuncia lo que va a hacer, pasa detrás de los demás unas horas y otro coge la tarea, con una nota de lo que ya está hecho. Si lo has fijado con `/model`, se respeta lo que has elegido.
 - **Modelos que desaparecen.** Si un modelo ya no existe o no admite herramientas, lo descarta. Cada día añade solos los modelos gratis nuevos que publican los proveedores.
 - **Calidad.** Con una clave gratuita de [LLM Stats](https://llm-stats.com/developer) (`vipcode auth login llm-stats`) los ordena por su ranking, dando más peso a programar y a usar herramientas.
+- **Cada trabajo, su modelo.** Los mejores modelos se guardan para el trabajo principal. Los resúmenes de la conversación van a uno rápido, en el que quepa de una vez lo que hay que resumir y con cupo de sobra: se saltan la mitad mejor de los modelos libres y los que tienen poco cupo ese día (como los `:free` de OpenRouter, 50 al día). Los subagentes, a un término medio: se saltan la cuarta parte mejor. Si no queda otro, usan también los mejores. Con `models` en la [configuración](#configuración) fijas tú cuál hace cada cosa, y `/usage` dice qué modelo ha hecho el trabajo principal, los subagentes y los resúmenes.
 
-Para una tarea compleja puede que prefieras que no entre cualquier modelo: con **`/favoritos`** eliges con cuáles trabajar y solo se usan esos, también para los subagentes y los resúmenes. Si se agotan, vipcode espera si vuelven pronto y, si no, para y te dice cuándo vuelven, en vez de pasarle tu tarea a otro modelo; `/favoritos off` usa todos durante esa sesión. Mejor 3 modelos o más, de al menos 2 proveedores: el cupo gratis se acaba antes cuantos menos sean.
+Para una tarea compleja puede que prefieras que no entre cualquier modelo: con **`/favoritos`** eliges con cuáles trabajar y solo se usan esos, también para los subagentes y los resúmenes (en el orden de tu lista; solo lo que fijes en `models` se usa aunque no esté en ella). Si se agotan, vipcode espera si vuelven pronto y, si no, para y te dice cuándo vuelven, en vez de pasarle tu tarea a otro modelo; `/favoritos off` usa todos durante esa sesión. Mejor 3 modelos o más, de al menos 2 proveedores: el cupo gratis se acaba antes cuantos menos sean.
 
-`/models` enseña cada modelo con su estado (disponible, en pausa hasta…, lento, atascado) y un ♥ en tus favoritos, `/model <proveedor/modelo>` fija uno y `/model auto` vuelve a la rotación. En la [configuración](#configuración), `order` pone primero los que prefieras.
+`/models` enseña cada modelo con su estado (disponible, en pausa hasta…, lento, atascado) y un ♥ en tus favoritos, `/model <proveedor/modelo>` fija uno (también para los resúmenes y los subagentes, salvo lo que fijes en `models`) y `/model auto` vuelve a la rotación. En la [configuración](#configuración), `order` pone primero los que prefieras.
 
 ## Conversaciones largas
 
@@ -202,7 +203,7 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/bug [qué ha pasado]` | Avisa de un fallo: abre un issue en GitHub con el informe de `/doctor` y las cuentas de `/usage` ya puestos (sin tus claves ni lo que hayas escrito) |
 | `/tutorial` | Aprende lo básico en 5 pasos, en una carpeta de prácticas |
 | `/interfaz` | Elige cómo se ve vipcode: pantalla completa, compacta, zen o criaturas |
-| `/usage` | Tokens usados y lo que ha pasado en la conversación: modelos, cambios de modelo, atascos y errores (solo cuentas) |
+| `/usage` | Tokens usados y lo que ha pasado en la conversación: modelos (y cuál ha hecho el trabajo principal, los subagentes y los resúmenes), cambios de modelo, atascos y errores (solo cuentas) |
 | `/procesos [parar [id]]` | Lo que el agente ha dejado en segundo plano, como unas pruebas largas: verlo y pararlo |
 | `/mcp [login\|logout <servidor>]`, `/lsp` | Estado de los servidores MCP y de lenguaje; iniciar o cerrar sesión en los MCP que lo piden |
 | `/yolo [on\|off]` | Aprobar todo sin preguntar durante la sesión (menos leer ficheros con secretos) |
@@ -257,6 +258,7 @@ La tuya está en `~/.vipcode/config.json`, y un proyecto puede traer la suya en 
 ```
 
 - **favorites**: si hay alguno, solo se usan estos modelos, en este orden (`"favorites": ["gemini/gemini-3-flash", "kilo/*", "groq"]`: admite comodines y nombres de proveedor). Lo mismo que `/favoritos`.
+- **models**: qué modelo hace los resúmenes de la conversación y los subagentes (`"models": { "summary": "cerebras/gpt-oss-120b", "subagent": "gemini/*" }`: admite comodines). Se usa aunque no esté entre tus favoritos y va antes que el fijado con `/model`; si está agotado o en pausa, sigue la rotación. Un agente con su propio `model` lo conserva. Sin ponerlo, vipcode deja los mejores para el trabajo principal (mira [cómo elige el modelo](#cómo-elige-el-modelo)).
 - **order**: modelos que van primero. **disabledProviders**: proveedores que no quieres usar.
 - **providers**: un servidor tuyo compatible con la API de OpenAI (o cambios en los modelos de uno del catálogo).
 - **permission**: `allow`, `ask` o `deny` para `edit`, `bash`, `webfetch`, `mcp` y `secrets` (leer ficheros que suelen guardar claves); en `bash` y `mcp` gana el patrón más concreto. Las reglas `deny` se respetan incluso con `--yolo`. Piénsatelo antes de poner `webfetch` en `allow`: un texto malicioso podría hacer que el modelo mande tus datos a una web sin preguntarte.

@@ -12,6 +12,7 @@ import { CLAUDE_CONTENT, claudeClient, claudeParams, rejectsExtras, streamClaude
 import { readAuth, resolveCredentials } from "./auth.js";
 import type { Config, ModelConfig, ProviderConfig } from "./config.js";
 import { debugLog } from "./debug.js";
+import { quotaFor } from "./limits.js";
 import { wildcardMatch } from "./match.js";
 import { STATE_PATH, writeFileAtomic } from "./paths.js";
 import type { Ranking } from "./ranking.js";
@@ -32,6 +33,10 @@ export interface Slot {
   anonymous: boolean;
 }
 
+// Para qué es cada petición: el trabajo principal, el de un subagente (la herramienta task) o un resumen de la
+// conversación. Los nombres son los de "models" en la configuración
+export type WorkKind = "main" | "subagent" | "summary";
+
 export interface ChatRequest {
   messages: ChatCompletionMessageParam[];
   tools?: ChatCompletionTool[];
@@ -45,6 +50,12 @@ export interface ChatRequest {
   // Si el modelo del paso anterior se queda sin cupo un rato corto (como mucho esto), se le espera en vez de cambiar de
   // modelo a mitad de tarea (una vez por petición)
   stickyWaitMs?: number;
+  // Para qué es (si no se dice, el trabajo principal): los resúmenes y los subagentes dejan los mejores modelos para el
+  // trabajo principal
+  work?: WorkKind;
+  // Modelo o patrón fijado para este trabajo en "models" de tu configuración: va el primero, también antes que el de
+  // /model, y se usa aunque no esté entre tus favoritos. Si está agotado o en pausa, se sigue con la rotación
+  fixed?: string;
 }
 
 export interface ChatHandlers {
@@ -124,6 +135,13 @@ const IDLE_MS = 120000;
 const SPEED_TTL_MS = 6 * 60 * 60 * 1000;
 // Un modelo que se ha atascado va detrás de los demás unas horas (luego se le da otra oportunidad)
 const STUCK_TTL_MS = 3 * 60 * 60 * 1000;
+// Lo que se deja para el trabajo principal: los resúmenes se saltan la mitad mejor de los modelos libres y los
+// subagentes, la cuarta parte (si no queda otro, también los usan)
+const RESERVED_SHARE: Record<WorkKind, number> = { main: 0, subagent: 0.25, summary: 0.5 };
+// Poco cupo: le quedan menos peticiones que esto hoy o esta hora. No se gasta en resúmenes ni en subagentes
+const SCARCE_QUOTA = 100;
+// Rápido: suele empezar a contestar en menos de esto. Los resúmenes prefieren los rápidos
+const FAST_START_MS = 8000;
 
 // Lo que se espera a que empiece a contestar: lo del config y 1 s más por cada 2.000 tokens que tiene que leer más allá
 // de los primeros 2.000 (el prompt de sistema, que va siempre), sin pasar del máximo de siempre
@@ -161,6 +179,11 @@ export function estimateTokens(value: unknown): number {
   };
   walk(value);
   return Math.ceil(chars / 3.6) + images * 1200;
+}
+
+// Si un modelo es el de un nombre o patrón como los de /model ("proveedor/modelo", "groq/*")
+export function matchesModel(pattern: string, key: string): boolean {
+  return key === pattern || wildcardMatch(pattern, key);
 }
 
 export function hasImages(messages: ChatCompletionMessageParam[]): boolean {
@@ -915,10 +938,72 @@ export class Router {
     this.saveState();
   }
 
-  // Slots utilizables ahora mismo para una petición de este tamaño
-  private candidates(estTokens: number, excluded: Set<string>, needsVision: boolean, needsTools: boolean, prefer?: string): Slot[] {
+  // El modelo (o patrón) fijado para un trabajo en "models" de tu configuración ("" si no hay ninguno)
+  workModel(work: WorkKind): string {
+    const models: unknown = (this.config as { models?: unknown }).models;
+    const value = models && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, unknown>)[work] : undefined;
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  // Los modelos con los que se trabaja y, si hay uno fijado para este trabajo, también ese aunque no esté entre tus
+  // favoritos: lo has elegido tú para esa tarea
+  private pool(fixed?: string): Slot[] {
+    if (!fixed) {
+      return this.slots;
+    }
+    const extra = this.allSlots.filter((slot) => !this.slots.includes(slot) && matchesModel(fixed, slot.key));
+    return extra.length > 0 ? [...this.slots, ...extra] : this.slots;
+  }
+
+  // Le quedan pocas peticiones hoy o esta hora (lo que dice el proveedor o la cuenta de /limites)
+  private scarce(slot: Slot, now: number): boolean {
+    const quota = quotaFor(this, slot, now);
+    return quota !== null && (quota.period === "day" || quota.period === "hour") && quota.remaining < SCARCE_QUOTA;
+  }
+
+  // Suele empezar a contestar enseguida (se sabe si se ha usado hace poco)
+  private fastStart(slot: Slot, now: number): boolean {
+    const entry = this.speed[slot.key];
+    return Boolean(entry) && now - entry.at <= SPEED_TTL_MS && entry.ms <= FAST_START_MS;
+  }
+
+  // El orden para cada trabajo, a partir del de siempre (que ya lleva detrás los lentos y los atascados). El principal, tal
+  // cual. Los resúmenes y los subagentes dejan los mejores para el principal: se saltan los primeros de la lista (la mitad
+  // en los resúmenes, la cuarta parte en los subagentes) y dejan para el final los que tienen poco cupo; los resúmenes
+  // prefieren además los que suelen contestar rápido. Con favoritos se respeta el orden de tu lista
+  private orderFor(list: Slot[], work: WorkKind, now: number): Slot[] {
+    const share = RESERVED_SHARE[work] || 0;
+    if (share === 0 || list.length < 2 || this.favoritesActive()) {
+      return list;
+    }
+    const behind = (slot: Slot) => this.isStuck(slot, now) || this.slowStart(slot, now) !== null;
+    const scarce = new Set(list.filter((slot) => !behind(slot) && this.scarce(slot, now)));
+    const plenty = list.filter((slot) => !behind(slot) && !scarce.has(slot));
+    const reserved = new Set(plenty.slice(0, Math.floor(plenty.length * share)));
+    const rank = (slot: Slot) => {
+      if (behind(slot)) {
+        return 8;
+      }
+      return (scarce.has(slot) ? 4 : 0) + (reserved.has(slot) ? 2 : 0) + (work === "summary" && this.fastStart(slot, now) ? 0 : 1);
+    };
+    return list
+      .map((slot, index) => ({ slot, index, rank: rank(slot) }))
+      .sort((a, b) => a.rank - b.rank || a.index - b.index)
+      .map((entry) => entry.slot);
+  }
+
+  // Slots utilizables ahora mismo para una petición de este tamaño, en el orden en que se prueban
+  private candidates(
+    estTokens: number,
+    excluded: Set<string>,
+    needsVision: boolean,
+    needsTools: boolean,
+    prefer?: string,
+    work: WorkKind = "main",
+    fixed?: string,
+  ): Slot[] {
     const now = Date.now();
-    let list = this.slots.filter((slot) => {
+    let list = this.pool(fixed).filter((slot) => {
       if (this.skipped.has(slot.key) || excluded.has(slot.key)) {
         return false;
       }
@@ -939,8 +1024,9 @@ export class Router {
     // Los que se han atascado hace poco, los últimos: uno lento acaba contestando; uno atascado, no
     const stuck = list.filter((slot) => this.isStuck(slot, now));
     list = [...list.filter((slot) => !stuck.includes(slot)), ...stuck];
-    // El fijado con /model va el primero; detrás, el preferido del agente
-    for (const pattern of [prefer, this.pinned]) {
+    list = this.orderFor(list, work, now);
+    // El fijado para este trabajo en tu configuración va el primero; detrás, el fijado con /model y el preferido del agente
+    for (const pattern of [prefer, this.pinned, fixed]) {
       if (!pattern) {
         continue;
       }
@@ -953,10 +1039,10 @@ export class Router {
   }
 
   // Cuánto falta para que vuelva el primer slot que cabe en la petición
-  private soonestReturn(estTokens: number, excluded: Set<string>, needsVision: boolean, needsTools: boolean): number {
+  private soonestReturn(estTokens: number, excluded: Set<string>, needsVision: boolean, needsTools: boolean, fixed?: string): number {
     const now = Date.now();
     let soonest = Infinity;
-    for (const slot of this.slots) {
+    for (const slot of this.pool(fixed)) {
       if (this.skipped.has(slot.key) || excluded.has(slot.key) || this.effectiveContext(slot) < estTokens) {
         continue;
       }
@@ -976,10 +1062,17 @@ export class Router {
 
   // Los modelos que se pueden usar para una petición (sin los descartados, los que no tienen soporte ni, si hacen falta
   // herramientas, los que no las admiten): su contexto (en las unidades de estimateTokens, para compararlo con lo que se
-  // calcula) y cuánto falta para que vuelvan si están en pausa (0 si ya están libres)
-  contextOptions(needsTools = false): { key: string; context: number; waitMs: number }[] {
+  // calcula) y cuánto falta para que vuelvan si están en pausa (0 si ya están libres). Con un trabajo, en el orden en que
+  // se usarían para él (con el fijado para ese trabajo, aunque no esté entre tus favoritos)
+  contextOptions(needsTools = false, work: WorkKind = "main", fixed?: string): { key: string; context: number; waitMs: number }[] {
     const now = Date.now();
-    return this.slots
+    let list = this.pool(fixed);
+    if (work !== "main" || fixed) {
+      list = this.candidates(0, new Set(), false, needsTools, undefined, work, fixed);
+      // Los que están en pausa también cuentan (con lo que falta para que vuelvan), detrás de los libres
+      list = [...list, ...this.pool(fixed).filter((slot) => !list.includes(slot))];
+    }
+    return list
       .filter((slot) => !this.skipped.has(slot.key) && (this.unsupported[slot.key] || 0) <= now && !(needsTools && slot.model.tools === false))
       .map((slot) => ({ key: slot.key, context: this.effectiveContext(slot), waitMs: Math.max(0, (this.cooldowns[slot.key] || 0) - now) }));
   }
@@ -1021,10 +1114,10 @@ export class Router {
     let stickyUsed = false;
 
     while (true) {
-      const list = this.candidates(estTokens, excluded, needsVision, needsTools, stickTo ?? request.prefer);
+      const list = this.candidates(estTokens, excluded, needsVision, needsTools, stickTo ?? request.prefer, request.work, request.fixed);
 
       if (list.length === 0) {
-        const wait = this.soonestReturn(estTokens, excluded, needsVision, needsTools);
+        const wait = this.soonestReturn(estTokens, excluded, needsVision, needsTools, request.fixed);
         if (wait > 0 && wait <= this.config.maxWaitMs) {
           handlers.onNotice?.(`Todos ${this.favoritesActive() ? "tus favoritos" : "los proveedores"} están en pausa; espero ${Math.ceil(wait / 1000)} s…`);
           await sleep(wait + 500, signal);
@@ -1093,10 +1186,11 @@ export class Router {
         const info = classify(err);
         debugLog("error", slot.key, info.kind, String((err as Error)?.message || err));
         const now = Date.now();
-        // Si el límite es de toda la cuenta, se pausan todos los modelos del proveedor
+        // Si el límite es de toda la cuenta, se pausan todos los modelos del proveedor (también el fijado para un trabajo
+        // aunque no esté entre tus favoritos)
         let scope = [slot];
         if (slot.provider.limitScope === "provider") {
-          scope = this.slots.filter((other) => other.provider === slot.provider);
+          scope = this.allSlots.filter((other) => other.provider === slot.provider);
         }
         let action = "";
 
@@ -1133,7 +1227,7 @@ export class Router {
             // Tampoco contestaba otro modelo suyo hace poco: lo que falla es el proveedor. Se pausa entero, y así no se
             // pierde el tiempo de espera con cada uno de sus modelos
             this.setCooldown(
-              this.slots.filter((other) => other.provider === slot.provider),
+              this.allSlots.filter((other) => other.provider === slot.provider),
               now + Math.max(info.retryAfterMs, PROVIDER_PAUSE_MS),
             );
             action = `pausa ${duration(Math.max(info.retryAfterMs, PROVIDER_PAUSE_MS))} a todo ${slot.provider.label || slot.provider.name} (no contesta ninguno de sus modelos)`;
@@ -1143,7 +1237,7 @@ export class Router {
           }
         } else if (info.kind === "auth") {
           // Si la clave falla, fallan todos los modelos de ese proveedor
-          for (const other of this.slots) {
+          for (const other of this.allSlots) {
             if (other.provider === slot.provider) {
               this.skipped.add(other.key);
             }

@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Cambiado
+
+- **Los resúmenes y los subagentes ya no gastan el cupo de los mejores modelos.** Antes usaban los mismos que el trabajo principal. Ahora los resúmenes de la conversación van a un modelo rápido, con sitio para todo lo que hay que resumir y con cupo de sobra, y los subagentes a un término medio; los mejores quedan para lo principal (si no queda otro, también los usan). Con `"models": { "summary": "…", "subagent": "…" }` en la configuración eliges tú cuál hace cada cosa, aunque no esté entre tus favoritos; si está agotado, sigue la rotación. Con `/favoritos` se siguen usando solo los tuyos, en tu orden, y `/usage` dice qué modelo ha hecho el trabajo principal, los subagentes y los resúmenes.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.
