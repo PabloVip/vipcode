@@ -912,6 +912,9 @@ function Main(props: { app: App; initial: string }) {
       onTodos: (list) => setTodos([...list]),
       onStep: () => refresh(),
     };
+    // Algo del agente en segundo plano ha terminado: al historial, sin cortar lo que está escribiendo (y la barra de abajo
+    // deja de contarlo)
+    app.jobNotice = (text, failed) => push({ kind: failed ? "notice" : "info", text });
     app.promptPermission = (request: PermissionRequest, agent) =>
       new Promise<PermissionReply>((resolve) => {
         // Un comando que no cabe en el diálogo se escribe entero en el historial antes de preguntar: lo que apruebas

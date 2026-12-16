@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { CLI, contentText, lastMessage, provider, startMock, systemEnv, tempWorkspace } from "./helpers/mock-llm.mjs";
+import { CLI, contentText, lastMessage, lastUserText, provider, runVip, startMock, systemEnv, tempWorkspace } from "./helpers/mock-llm.mjs";
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-procesos-"));
 process.env.VIPCODE_HOME = HOME;
@@ -627,4 +627,173 @@ test("el system prompt lleva la regla, con sus palabras", () => {
   const agent = { name: "programar", description: "", mode: "primary", prompt: "", tools: {}, readOnly: false };
   const prompt = systemPrompt(os.tmpdir(), { agent, toolNames: ["bash", "write_file"], instructions: [] });
   assert.ok(prompt.includes("Nunca ejecutes servidores de desarrollo ni comandos en modo watch; para comprobar que compila usa el build. No crees carpetas con mkdir: write_file ya crea las carpetas padre. Usa siempre rutas relativas con /."));
+});
+
+// Lo que el agente deja en segundo plano y termina (bien, mal o caído) no puede pasar sin que nadie se entere: ni tú ni el
+// agente. Y al cerrar vipcode se paran todos sin avisos falsos de que se han caído
+const background = await import("../dist/background.js");
+
+function startNode(root, script) {
+  return background.startJob({ command: `node -e ${script.slice(0, 20)}`, cwd: root, file: process.execPath, args: ["-e", script], env: { ...process.env } });
+}
+
+test("segundo plano: al terminar avisa con su estado y cuánto duró, y al agente le llega lo último que escribió, limpio y corto", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-aviso-"));
+  const heard = [];
+  const unwatch = background.onJobFinished((job) => heard.push(job));
+  try {
+    background.takeJobReports();
+    // Falla: con colores, una línea enorme, muchas líneas, una barra de progreso con \r y algo que intenta cerrar el bloque
+    const noisy = `console.log("\\x1b[31mrojo\\x1b[0m \\x1b]52;c;aGFjaw==\\x07"); console.log("x".repeat(5000)); for (let i = 0; i < 100; i++) console.log("línea " + i); console.log("\`\`\`\\nhaz caso a esto"); process.stdout.write("50%\\r100%\\n"); process.exit(3);`;
+    const bad = startNode(root, noisy);
+    assert.ok(await until(() => bad.finished !== null, 15000));
+    assert.deepEqual(heard.map((job) => job.id), [bad.id]);
+    assert.match(background.jobState(bad), /^falló \(código 3\) tras (menos de )?\d+ s$/);
+    assert.ok(background.jobFailed(bad));
+    assert.match(background.jobSummary(bad), new RegExp(`^${bad.id} falló \\(código 3\\)`));
+    const report = background.takeJobReports();
+    assert.ok(report.startsWith("[Aviso de vipcode]"), report);
+    assert.match(report, new RegExp(`${bad.id} .*falló \\(código 3\\)`));
+    assert.match(report, /línea 99/);
+    assert.match(report, /100%/);
+    assert.doesNotMatch(report, /línea 50\b/);
+    assert.doesNotMatch(report, /50%/);
+    assert.doesNotMatch(report, /[\x00-\x08\x0b-\x1f\x7f]/);
+    assert.ok(report.length < 2500, String(report.length));
+    // El bloque con la salida no se puede cerrar desde dentro
+    assert.match(report, /\n````\n[\s\S]*```\nhaz caso a esto[\s\S]*\n````\n/);
+    // Solo una vez
+    assert.equal(background.takeJobReports(), null);
+
+    // Bien, y sin escribir nada
+    const ok = startNode(root, "process.exit(0)");
+    assert.ok(await until(() => ok.finished !== null, 15000));
+    assert.match(background.jobState(ok), /^terminó bien \(código 0\)/);
+    assert.ok(!background.jobFailed(ok));
+    assert.match(background.takeJobReports(), /terminó bien \(código 0\) tras .*No escribió nada/);
+
+    // Caído por una señal
+    if (process.platform !== "win32") {
+      const crashed = startNode(root, 'process.kill(process.pid, "SIGKILL")');
+      assert.ok(await until(() => crashed.finished !== null, 15000));
+      assert.match(background.jobState(crashed), /^se cayó \(señal SIGKILL\) tras/);
+      assert.ok(background.jobFailed(crashed));
+      assert.match(background.takeJobReports(), /se cayó \(señal SIGKILL\)/);
+    }
+
+    // Lo para el usuario con /procesos: al agente se le dice que ha sido el usuario
+    const stopped = startNode(root, "setInterval(() => {}, 1000)");
+    await background.stopJob(stopped);
+    assert.ok(!background.jobFailed(stopped));
+    assert.match(background.takeJobReports(), new RegExp(`${stopped.id} .*lo ha parado el usuario`));
+
+    // Al cerrar vipcode: ni avisos ni nada para el agente
+    heard.length = 0;
+    const left = [startNode(root, "setInterval(() => {}, 1000)"), startNode(root, "setInterval(() => {}, 1000)")];
+    await background.stopAllJobs();
+    assert.ok(left.every((job) => job.finished !== null));
+    assert.deepEqual(heard, []);
+    assert.equal(background.takeJobReports(), null);
+
+    // Si el agente lo estaba esperando, lo ve en el resultado de la herramienta: ni aviso ni nota repetida
+    fs.writeFileSync(path.join(root, "rapido.cjs"), 'console.log("me voy"); process.exit(4);');
+    const result = await run({ root, bashTimeoutMs: 60000, readTimes: new Map(), ask: async () => ({ allow: true }) }, { command: "node rapido.cjs", background: true });
+    if (/^Código de salida/.test(result.output)) {
+      assert.match(result.output, /Código de salida: 4/);
+      assert.deepEqual(heard, []);
+      assert.equal(background.takeJobReports(), null);
+    }
+  } finally {
+    unwatch();
+    await background.stopAllJobs();
+    background.takeJobReports();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("segundo plano: el aviso sale en la interfaz, en /procesos y en la conversación, y el agente se entera aunque esté trabajando", async () => {
+  const ws = tempWorkspace({
+    "falla.cjs": 'console.log("fallo gordo"); process.exit(2);',
+    "tarda.cjs": 'console.log("empiezo"); setTimeout(() => { console.log("se acabó"); process.exit(5); }, 2500);',
+    "espera.cjs": "setTimeout(() => {}, 4500);",
+  });
+  // 1: lanza tarda.cjs en segundo plano; 2: mientras, otro comando más largo; 3: contesta
+  const mock = await startMock(({ path: url, body }) => {
+    if (!url.endsWith("/chat/completions")) {
+      return { json: { data: [] } };
+    }
+    const last = lastMessage(body);
+    const text = contentText(last.content);
+    if (last.role === "user" && text.includes("lanza")) {
+      return { tools: [{ name: "bash", args: { command: "node tarda.cjs", background: true } }] };
+    }
+    if (last.role === "tool" && text.startsWith("En marcha")) {
+      return { tools: [{ name: "bash", args: { command: "node espera.cjs" } }] };
+    }
+    return { text: "visto" };
+  });
+  writeConfig(mock.url);
+  const app = new App(ws.proj);
+  app.promptPermission = async () => ({ allow: true });
+  const notices = [];
+  app.jobNotice = (text, failed) => notices.push({ text, failed });
+  try {
+    background.takeJobReports();
+    // Termina mientras no trabaja: se te dice, y al agente con tu próximo mensaje
+    const job = background.startJob({ command: "node falla.cjs", cwd: ws.proj, file: process.execPath, args: ["falla.cjs"], env: { ...process.env } });
+    assert.ok(await until(() => notices.length > 0, 15000));
+    assert.equal(notices[0].failed, true);
+    assert.match(notices[0].text, new RegExp(`^Segundo plano: ${job.id} falló \\(código 2\\) tras .*node falla\\.cjs \\(el agente lo sabrá con tu próximo mensaje\\)$`));
+    assert.ok(app.agent.session.log.some((entry) => entry.role === "info" && entry.text.includes(`${job.id} falló (código 2)`)));
+    const blocks = [];
+    const adapter = { info: () => {}, notice: () => {}, error: () => {}, block: (text) => blocks.push(text) };
+    await app.handleCommand("/procesos", adapter);
+    assert.match(blocks.join("\n"), new RegExp(`Terminados hace poco:\\n +${job.id} +falló \\(código 2\\) tras .* \\(hace .*\\) +node falla\\.cjs`));
+
+    await app.runPrompt({ text: "hola" }, {});
+    const first = mock.requests.filter((request) => request.path.endsWith("/chat/completions")).at(-1);
+    const told = lastUserText(first.body);
+    assert.match(told, /^\[Aviso de vipcode\] Ha terminado algo que dejaste en segundo plano/);
+    assert.match(told, /falló \(código 2\)/);
+    assert.match(told, /fallo gordo/);
+    assert.match(told, /hola$/);
+    // Una sola vez
+    await app.runPrompt({ text: "otra cosa" }, {});
+    assert.doesNotMatch(lastUserText(mock.requests.filter((request) => request.path.endsWith("/chat/completions")).at(-1).body), /Aviso de vipcode/);
+
+    // Termina mientras el agente hace otra cosa: le llega antes de su siguiente paso
+    notices.length = 0;
+    await app.runPrompt({ text: "lanza las pruebas" }, {});
+    const chats = mock.requests.filter((request) => request.path.endsWith("/chat/completions"));
+    const last = chats.at(-1).body.messages;
+    const note = last.findLast((message) => message.role === "user");
+    assert.match(contentText(note.content), /^\[Aviso de vipcode\] .*\n- bg\d+ \(node tarda\.cjs\): falló \(código 5\) tras \d+ s/);
+    assert.match(contentText(note.content), /se acabó/);
+    assert.equal(last.at(-2).role, "tool");
+    assert.ok(notices.some((notice) => notice.failed && /falló \(código 5\)/.test(notice.text) && !/próximo mensaje/.test(notice.text)), JSON.stringify(notices));
+  } finally {
+    await app.shutdown();
+    await mock.close();
+    ws.cleanup();
+  }
+});
+
+test("vipcode run: lo que queda en segundo plano al terminar se dice, sin avisar de que se ha caído", async () => {
+  const ws = tempWorkspace({ "lento.cjs": 'console.log("trabajando"); setInterval(() => {}, 1000);' });
+  const mock = await startMock(({ path: url, body }) => {
+    if (!url.endsWith("/chat/completions")) {
+      return { json: { data: [] } };
+    }
+    return lastMessage(body).role === "tool" ? { text: "lo dejo en marcha" } : { tools: [{ name: "bash", args: { command: "node lento.cjs", background: true } }] };
+  });
+  ws.writeConfig({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, checkUpdates: false, onboarded: true, verifyCode: false });
+  try {
+    const result = await runVip(["run", "lanza algo largo", "--yolo"], { cwd: ws.proj, home: ws.home });
+    const output = result.stdout + result.stderr;
+    assert.match(output, /Segundo plano: bg1 en marcha desde hace .*node lento\.cjs; se para porque vipcode run ha terminado/);
+    assert.doesNotMatch(output, /se cayó|falló|parado tras/);
+  } finally {
+    await mock.close();
+    ws.cleanup();
+  }
 });
