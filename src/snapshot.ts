@@ -27,6 +27,9 @@ const DEFAULT_EXCLUDES = [
   "*.log",
 ];
 
+// Atributos que mandan sobre los del proyecto (info/attributes): que git no toque los ficheros al guardarlos ni al sacarlos
+const RAW_ATTRIBUTES = "* -text -working-tree-encoding -ident -filter";
+
 interface GitResult {
   code: number;
   stdout: string;
@@ -105,6 +108,13 @@ export class Snapshots {
       fs.mkdirSync(path.join(this.gitDir, "info"), { recursive: true });
       fs.writeFileSync(path.join(this.gitDir, "info", "exclude"), `${DEFAULT_EXCLUDES.join("\n")}\n`);
       fs.writeFileSync(path.join(this.gitDir, "vipcode-root"), this.root);
+    }
+    // Los bytes tal cual: sin esto, un .gitattributes del proyecto (* text eol=crlf, working-tree-encoding…) haría que git
+    // convirtiera los saltos de línea o la codificación al guardar o al restaurar, y estropearía, por ejemplo, un fichero UTF-16
+    const attributes = path.join(this.gitDir, "info", "attributes");
+    if (!fs.existsSync(attributes)) {
+      fs.mkdirSync(path.dirname(attributes), { recursive: true });
+      fs.writeFileSync(attributes, `${RAW_ATTRIBUTES}\n`);
     }
     return true;
   }

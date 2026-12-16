@@ -4,6 +4,12 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Los ficheros en UTF-16 ya no parecen binarios.** Los `.reg`, algunos `.ps1`, `.sln`, `.rc` y otros ficheros de Windows y Visual Studio están en UTF-16: el agente no podía leerlos ni editarlos, `grep` no encontraba nada dentro y sobrescribirlos los pasaba a UTF-8. Ahora se leen, se buscan y se editan, y siguen en UTF-16, con su BOM y sus saltos de línea. Las instantáneas de `/undo` guardan los ficheros tal cual aunque el proyecto tenga un `.gitattributes` que convierta los saltos de línea.
+- **Los ficheros con saltos de línea de Windows (CRLF) los conservan** cuando el agente añade líneas con `edit_file` o reescribe el fichero entero con `write_file`; antes quedaban mezclados.
+- **`@` ya no deja vipcode colgado en una carpeta enorme.** Si lo abrías en tu carpeta personal, escribir `@` recorría todo el disco antes de sugerir nada. Ahora los ficheros se buscan en segundo plano, primero los de arriba, sin entrar en carpetas pesadas (`node_modules`, `.git`, cachés, papeleras, `Library` de macOS, `AppData` de Windows, las carpetas que ignora tu `.gitignore`…) y con límite de ficheros, profundidad y tiempo. Las sugerencias van apareciendo mientras escribes y la lista se renueva sola.
+
 ## [0.5.0] - 2026-11-09
 
 ### Añadido
