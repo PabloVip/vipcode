@@ -1187,7 +1187,7 @@ export class App {
             "Sesiones de esta carpeta (Enter carga)",
             this.lastSessions.map((session) => ({
               label: session.title,
-              description: `${new Date(session.updated).toLocaleString()} · ${session.messages.length} mensajes`,
+              description: `${new Date(session.updated).toLocaleString()} · ${session.messages.length} mensajes · ${session.id}`,
               value: session,
             })),
           );
@@ -1199,8 +1199,8 @@ export class App {
         }
         ui.block(
           this.lastSessions
-            .map((session, i) => `  ${pc.bold(String(i + 1).padStart(2))}  ${session.title}  ${pc.dim(new Date(session.updated).toLocaleString())}`)
-            .join("\n"),
+            .map((session, i) => `  ${pc.bold(String(i + 1).padStart(2))}  ${session.title}  ${pc.dim(`${new Date(session.updated).toLocaleString()} · ${session.id}`)}`)
+            .join("\n") + pc.dim("\n  /load <n> carga una; desde fuera, vipcode --resume <n o id>"),
         );
         return {};
       }

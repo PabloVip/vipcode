@@ -149,6 +149,7 @@ vipcode "fix the test"       # and start with that message
 vipcode -c                   # continue the last conversation in this folder
 vipcode --plan               # start with the planear agent (read-only)
 vipcode run "task"           # do the task without the interface and exit (handy in scripts)
+vipcode run --json "task"    # the same, with JSON output for scripts and CI
 vipcode limites              # how much of each free plan is left today
 vipcode models               # available models (refresh looks for new free models)
 vipcode doctor               # check that everything works
@@ -156,7 +157,7 @@ vipcode bug                  # report a bug on GitHub with the vipcode doctor re
 vipcode tutorial             # learn the basics in 5 steps, in a practice folder
 ```
 
-Other options: `-s <id>` opens a specific conversation, `-m <provider/model>` sets the preferred model, `--agent <name>` the agent to start with, `--image <file>` attaches an image, `--plain` uses a simple text interface and `--yolo` approves everything without asking. `vipcode --help` lists them all.
+Other options: `--resume <id or number>` resumes a specific conversation from this folder, `-m <provider/model>` sets the preferred model, `--agent <name>` the agent to start with, `--image <file>` attaches an image, `--plain` uses a simple text interface and `--yolo` approves everything without asking. `vipcode --help` lists them all.
 
 ### In the interface
 
@@ -225,7 +226,25 @@ You can create your own: see [Custom agents and commands](#custom-agents-and-com
 
 ### Conversations
 
-Every conversation is saved automatically in `~/.vipcode/sessions/`, also as Markdown (`.md`) to read or share it. To go back to one: `vipcode -c` (the last one in this folder), `/sessions` (pick from the list) or `vipcode -s <id>`. You see the whole previous conversation and the model picks up where you left off.
+Every conversation is saved automatically in `~/.vipcode/sessions/`, also as Markdown (`.md`) to read or share it. To go back to one: `vipcode -c` (the last one in this folder), `/sessions` (pick from the list) or `vipcode --resume <id or number>` (also with `vipcode run`). The id and the number are shown by `vipcode sessions`, by `/sessions` and at the end of `vipcode run`; number 1 is the most recent. You see the whole previous conversation and the model picks up where you left off.
+
+Only conversations from the folder you are in can be resumed: one from another folder carries what was done there (paths, half-done tasks, what it read from that project), and continuing it here would do those things in the wrong place. If you try, vipcode tells you which folder it belongs to so you can go there.
+
+### In scripts and CI
+
+`vipcode run --json "task"` writes only JSON to standard output (stdout), one line for each thing that happens ([JSON Lines](https://jsonlines.org/)), with no colors. Notices meant for people go to standard error (stderr). The last line is always the result:
+
+```json
+{"type":"result","status":"ok","exitCode":0,"answer":"Hecho.","model":"groq/openai/gpt-oss-120b","models":["groq/openai/gpt-oss-120b"],"sessionId":"20261029-174512-k3x","tokens":{"input":1830,"output":95},"durationMs":5120}
+```
+
+- **status**: `ok`, `cancelled` (Ctrl+C, exit code 130) or `error` (exit code 1, with the reason in `error`).
+- **answer**: the final answer; **model**, the model that gave it, and **models**, every model that answered. **tokens**: as counted by the providers (those that don't report them don't add up).
+- **sessionId**: to continue with `vipcode run --resume <id> --json "…"` (`null` if nothing got saved).
+
+Before it come the events, each with its `type`: `start` (with `sessionId` and `resumed`), `model` (the model being asked, whenever it changes), `text` (what the model writes at each step), `tool_call` (tool and `summary`, its arguments summarized), `tool_result` (`isError` and the start of `output`), `permission`, `todos`, `notice`, `info` and `error`. Keys are in English, like those in `config.json`: they are meant for programs and don't change when vipcode's wording does; messages are still in Spanish.
+
+With `--json` nothing can be asked: anything that needs permission and isn't allowed by your `permission` rules (or by `--yolo`) is refused, just like `vipcode run` without a terminal, and shows up as a `permission` event with `"allowed": false`.
 
 ### What's left
 

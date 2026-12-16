@@ -15,7 +15,8 @@ import { doctorReport } from "./doctor.js";
 import { limitsReport } from "./limits.js";
 import { LEGAL_NOTICE, REPO_URL, VERSION } from "./meta.js";
 import { NoSlotError } from "./router.js";
-import { appendHistory, exportMarkdown, listSessions, loadSession, saveExport } from "./session.js";
+import { JsonRun } from "./runjson.js";
+import { appendHistory, exportMarkdown, listSessions, loadSession, resolveSession, saveExport } from "./session.js";
 import { showLine } from "./sanitize.js";
 import { createSkill, installSkills, loadSkills, removeSkill } from "./skills.js";
 import { type ProjectTrust, projectTrust, trustProject, untrustProject } from "./trust.js";
@@ -31,6 +32,7 @@ const USAGE = `vipcode ${VERSION} · agente de programación para la terminal co
 Uso:
   vipcode [mensaje]                abre la interfaz en la carpeta actual
   vipcode run "tarea"              hace la tarea y termina (sin interfaz)
+  vipcode run --json "tarea"       igual, pero en stdout solo JSON (una línea por evento y el resultado al final)
   vipcode auth login [proveedor]   guarda la clave de un proveedor gratuito (en OpenRouter, iniciando sesión)
   vipcode auth list                proveedores, claves configuradas y dónde conseguirlas
   vipcode auth logout <proveedor>  borra una clave guardada
@@ -45,12 +47,13 @@ Uso:
   vipcode skills remove <nombre>   borra una skill instalada con vipcode
   vipcode update                   actualiza vipcode (del repositorio o a la última versión publicada)
   vipcode trust                    confiar en la configuración que trae esta carpeta (vipcode untrust lo deshace)
-  vipcode sessions                 sesiones guardadas de esta carpeta
+  vipcode sessions                 sesiones guardadas de esta carpeta (con su número y su id)
   vipcode export [id]              guarda una sesión en Markdown (por defecto la última)
 
 Opciones:
   -c, --continue        continuar la última sesión de esta carpeta
-  -s, --session <id>    abrir una sesión concreta
+  --resume <id o n>     retomar una sesión de esta carpeta por su id o su número en vipcode sessions (o -s, --session)
+  --json                con vipcode run: salida en JSON para scripts y CI (los avisos van a stderr)
   -m, --model <p/m>     modelo preferido, por ejemplo groq/openai/gpt-oss-120b
   --agent <nombre>      agente con el que empezar (build, plan o uno tuyo)
   --plan                empezar con el agente planear (solo lectura)
@@ -68,7 +71,9 @@ interface Options {
   command: string;
   args: string[];
   continueLast: boolean;
-  session: string;
+  // --resume / --session: id o número de la sesión ("" si no se ha dicho; null si falta el valor)
+  session: string | null;
+  json: boolean;
   model: string;
   agent: string;
   yolo: boolean;
@@ -105,6 +110,7 @@ function parseArgs(argv: string[]): Options {
     args: [],
     continueLast: false,
     session: "",
+    json: false,
     model: "",
     agent: "",
     yolo: false,
@@ -120,9 +126,14 @@ function parseArgs(argv: string[]): Options {
     const arg = argv[i];
     if (arg === "-c" || arg === "--continue") {
       options.continueLast = true;
-    } else if (arg === "-s" || arg === "--session") {
-      options.session = argv[i + 1] || "";
-      i++;
+    } else if (arg === "-s" || arg === "--session" || arg === "--resume") {
+      const value = argv[i + 1];
+      options.session = value && !value.startsWith("-") ? value : null;
+      if (options.session !== null) {
+        i++;
+      }
+    } else if (arg === "--json") {
+      options.json = true;
     } else if (arg === "-m" || arg === "--model") {
       options.model = argv[i + 1] || "";
       i++;
@@ -362,19 +373,26 @@ O exporta una variable, p. ej.:  export GEMINI_API_KEY="..."
 Proveedores y enlaces:           vipcode auth list`);
 }
 
-// vipcode run "tarea": hace la tarea con texto normal y termina
-async function runOnce(app: App, options: Options, root: string) {
+// vipcode run "tarea": hace la tarea con texto normal y termina. Con --json («json»), en stdout solo eventos JSON
+async function runOnce(app: App, options: Options, root: string, json: JsonRun | null) {
   const text = options.args.join(" ").trim();
   if (text === "") {
-    ui.error('Uso: vipcode run "tarea"');
+    ui.error(`Uso: vipcode run${json ? " --json" : ""} "tarea"`);
     process.exitCode = 1;
     return;
   }
   const images = loadImages(options.images, root);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY) });
+  // Con --json no se lee la entrada: no se puede preguntar nada (stdout es para el JSON)
+  const rl = json ? null : readline.createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY) });
   const controller = new AbortController();
-  app.promptPermission = plainPermissionPrompt(() => rl, () => app.grants, () => controller.signal);
-  app.agent.events = plainEvents({ showReasoning: app.config.showReasoning });
+  if (json) {
+    app.promptPermission = async (request) => json.permission(request);
+    app.agent.events = json.events();
+    json.emit({ type: "start", version: VERSION, sessionId: app.agent.session.id, resumed: app.agent.session.messages.length > 0, agent: app.agent.agent.name });
+  } else {
+    app.promptPermission = plainPermissionPrompt(() => rl, () => app.grants, () => controller.signal);
+    app.agent.events = plainEvents({ showReasoning: app.config.showReasoning });
+  }
   await app.startMcp();
   // Ctrl+C cancela; dos veces seguidas sale (al salir, process.ts para lo que quede)
   const interrupt = () => {
@@ -387,7 +405,7 @@ async function runOnce(app: App, options: Options, root: string) {
   setInterruptHandler(interrupt);
   // En una terminal, Ctrl+C no llega como señal sino como una tecla al readline: sin esto, el primero cerraba la entrada
   // (y con ella cualquier pregunta de permiso) sin cancelar nada
-  rl.on("SIGINT", interrupt);
+  rl?.on("SIGINT", interrupt);
   try {
     // vipcode run "/review" o "/mi-skill tarea": comandos y skills igual que en la interfaz
     let input = { text, images };
@@ -404,6 +422,10 @@ async function runOnce(app: App, options: Options, root: string) {
     if (controller.signal.aborted) {
       ui.info("(cancelado)");
       process.exitCode = 130;
+    } else if (!json && app.agent.session.messages.length > 0) {
+      // Para seguir esta conversación más tarde
+      const id = app.agent.session.id;
+      ui.info(`Sesión ${id} · para seguir: vipcode run --resume ${id} "…"`);
     }
   } catch (err) {
     if (controller.signal.aborted) {
@@ -417,7 +439,7 @@ async function runOnce(app: App, options: Options, root: string) {
       process.exitCode = 1;
     }
   } finally {
-    rl.close();
+    rl?.close();
   }
 }
 
@@ -539,8 +561,25 @@ async function plainLoop(app: App, options: Options, root: string) {
   rl.close();
 }
 
+// Con --json: el resultado final, también si vipcode acaba antes de empezar (sin modelos, una sesión que no existe…)
+let jsonRun: JsonRun | null = null;
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  if (options.json) {
+    if (options.command !== "run") {
+      ui.error("--json solo vale con vipcode run (p. ej. vipcode run --json \"tarea\").");
+      process.exitCode = 1;
+      return;
+    }
+    jsonRun = new JsonRun(JsonRun.captureStdout());
+    // Los errores, además de ir a stderr para las personas, van en el JSON
+    const showError = ui.error;
+    ui.error = (message: string) => {
+      jsonRun?.error(message);
+      showError(message);
+    };
+  }
   // El tutorial va en su carpeta de prácticas, para no tocar tus ficheros
   if (options.command === "tutorial") {
     if (!process.stdin.isTTY || !process.stdout.isTTY || options.plain) {
@@ -601,8 +640,12 @@ async function main() {
     if (sessions.length === 0) {
       ui.info("No hay sesiones guardadas en esta carpeta.");
     }
-    for (const session of sessions.slice(0, 50)) {
-      console.log(`  ${pc.bold(session.id)}  ${session.title}  ${pc.dim(new Date(session.updated).toLocaleString())}`);
+    // El número (1 = la más reciente) y el id valen para «vipcode --resume»
+    sessions.slice(0, 50).forEach((session, i) => {
+      console.log(`  ${pc.bold(String(i + 1).padStart(2))}  ${pc.bold(session.id)}  ${showLine(session.title)}  ${pc.dim(new Date(session.updated).toLocaleString())}`);
+    });
+    if (sessions.length > 0) {
+      console.log(pc.dim("\nPara retomar una: vipcode --resume <número o id> (o vipcode run --resume <número o id> \"tarea\")"));
     }
     return;
   }
@@ -622,13 +665,20 @@ async function main() {
   }
 
   let session;
+  if (options.session === null) {
+    ui.error("Falta qué sesión retomar: vipcode --resume <id o número>. Mira «vipcode sessions».");
+    process.exitCode = 1;
+    return;
+  }
   if (options.session) {
-    session = loadSession(options.session);
-    if (!session) {
-      ui.error(`No existe la sesión ${options.session}. Mira «vipcode sessions».`);
+    // Solo las de esta carpeta (ver resolveSession)
+    const found = resolveSession(options.session, root);
+    if ("error" in found) {
+      ui.error(found.error);
       process.exitCode = 1;
       return;
     }
+    session = found.session;
   } else if (options.continueLast) {
     session = listSessions(root)[0];
   }
@@ -640,6 +690,7 @@ async function main() {
     trustProject(root, trust);
   }
   const app = new App(root, { session, agentName: options.agent || undefined });
+  jsonRun?.setSession(() => (app.agent.session.messages.length > 0 ? app.agent.session.id : null));
   if (options.agent && !app.agents.some((agent) => agent.name === agentName(options.agent))) {
     ui.error(`No existe el agente «${options.agent}».`);
     process.exitCode = 1;
@@ -663,8 +714,8 @@ async function main() {
     for (const notice of configNotices) {
       ui.notice(notice);
     }
-    if (session && options.continueLast) {
-      ui.info(`Continuando: ${session.title}`);
+    if (session) {
+      ui.info(`Continuando: ${session.title} (${session.id})`);
     }
   }
 
@@ -712,7 +763,7 @@ async function main() {
 
   try {
     if (options.command === "run") {
-      await runOnce(app, options, root);
+      await runOnce(app, options, root, jsonRun);
     } else if (interactive) {
       const { startTui } = await import("./tui/app.js");
       await startTui(app, { initial: options.args.join(" ") });
@@ -729,8 +780,14 @@ async function main() {
 }
 
 main()
-  .then(() => process.exit(process.exitCode ?? 0))
-  .catch((err) => {
+  .then(async () => {
+    const code = Number(process.exitCode ?? 0);
+    await jsonRun?.finish(code);
+    process.exit(code);
+  })
+  .catch(async (err) => {
     console.error(pc.red(String(err?.stack || err)));
+    jsonRun?.error(String(err?.message || err));
+    await jsonRun?.finish(1);
     process.exit(1);
   });

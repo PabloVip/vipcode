@@ -4,6 +4,11 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **`vipcode run --json` para scripts y CI.** En la salida normal solo sale JSON, una línea por cada cosa que pasa (texto del modelo, herramientas y su resultado resumido, cambios de modelo, avisos, permisos rechazados, errores) y al final una línea con el resultado: la respuesta, el id de la sesión, los modelos, los tokens, lo que ha tardado y si ha ido bien, se ha cancelado (código 130) o ha fallado. Los avisos para personas van a la salida de errores. No pregunta nada: lo que necesite permiso y no tengas permitido se rechaza, como en `vipcode run` sin terminal.
+- **`--resume <id o número>`** (en `vipcode` y en `vipcode run`) retoma una conversación concreta de esta carpeta. El id y el número salen en `vipcode sessions`, en `/sessions` y al acabar `vipcode run`. Si no existe, o es de otra carpeta, te lo dice claramente en vez de empezar otra; las de otra carpeta ya no se abren desde aquí (tampoco con `-s`, que sigue valiendo como antes para las de esta carpeta), para que no se siga en el sitio equivocado lo que se hizo allí.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.
