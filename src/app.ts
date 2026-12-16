@@ -11,6 +11,7 @@ import { CATALOG } from "./catalog.js";
 import { type CommandDefinition, expandCommand, loadCommands } from "./commands.js";
 import { CONFIG_PATH, type Config, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, loadConfig, setGlobalConfigValue } from "./config.js";
 import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from "./discovery.js";
+import { describeHooks, hookCount } from "./hooks.js";
 import { isRemoteSession, loginOpenRouter, openBrowser } from "./login.js";
 import { limitsReport, providerName, quotaFor } from "./limits.js";
 import { LspManager } from "./lsp.js";
@@ -1444,8 +1445,12 @@ export class App {
             `Claves:          ${AUTH_PATH}`,
             `Estado:          ${STATE_PATH}`,
             `Carpeta:         ${HOME_DIR}`,
+            `Hooks:           ${hookCount(this.config.hooks)} (/hooks los enseña)`,
           ].join("\n"),
         );
+        return {};
+      case "/hooks":
+        ui.block(describeHooks(this.config.hooks));
         return {};
     }
 

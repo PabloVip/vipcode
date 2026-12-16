@@ -41,7 +41,7 @@ Type what you want to do ("fix the failing test", "add an export button", "expla
 - [How it picks a model](#how-it-picks-a-model)
 - [Long conversations](#long-conversations)
 - [Usage](#usage): [in the interface](#in-the-interface) · [commands](#commands) · [agents](#agents) · [conversations](#conversations) · [what's left](#whats-left)
-- [Customize](#customize): [configuration](#configuration) · [custom agents and commands](#custom-agents-and-commands) · [skills](#skills) · [project instructions](#project-instructions)
+- [Customize](#customize): [configuration](#configuration) · [hooks](#hooks) · [custom agents and commands](#custom-agents-and-commands) · [skills](#skills) · [project instructions](#project-instructions)
 - [Security and privacy](#security-and-privacy)
 - [FAQ](#faq)
 - [Contributing](#contributing) · [License](#license)
@@ -212,6 +212,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/update` | Update vipcode |
 | `/init` | Creates or improves `AGENTS.md` with the project's instructions |
 | `/review` | Reviews uncommitted changes (without touching anything) |
+| `/hooks` | The configured [hooks](#hooks): commands that run by themselves |
 | `/config`, `/help`, `/exit` | Configuration paths, help and exit |
 
 ### Agents
@@ -271,6 +272,42 @@ Yours is in `~/.vipcode/config.json`, and a project can bring its own in `vipcod
 - **autoCompactTokens**: the most tokens sent to a model even if it takes more (90000). Above that, it gets the [summarized version](#long-conversations).
 
 Environment variables: `VIPCODE_HOME` (another folder instead of `~/.vipcode`), `VIPCODE_SHELL` (another shell for commands: `pwsh`, `powershell`, `cmd` or a bash), `VIPCODE_BROWSER` (another browser) and `VIPCODE_CLIPBOARD` (another program to copy with, which receives the text on its input).
+
+### Hooks
+
+Hooks are your own commands that vipcode runs by itself at certain moments: formatting every file the agent changes, running the linter or the tests when it finishes, stopping it from doing something… They go in `hooks` in the configuration:
+
+```json
+{
+  "hooks": {
+    "afterTool": [
+      { "tools": "edit_file|write_file", "files": "*.ts|*.tsx", "command": "npx prettier --write \"$VIPCODE_FILE\"" },
+      { "tools": "edit_file|write_file", "files": "*.py", "command": "ruff check \"$VIPCODE_FILE\"" }
+    ],
+    "beforeTool": [
+      { "tools": "bash", "command": "node scripts/check-command.mjs" }
+    ],
+    "onFinish": [
+      { "files": "*.ts", "command": "npm test || exit 2", "timeoutMs": 300000 }
+    ],
+    "onStart": ["git status --short"]
+  }
+}
+```
+
+| Moment | When | If it exits with code 2 | If it fails with another code |
+|---|---|---|---|
+| `onStart` | When each conversation starts. If it succeeds, what it prints reaches the agent with your first message | Like any failure | You're told |
+| `beforeTool` | Before using a tool | The tool isn't used, and the agent gets what the hook printed so it knows why | You're told and the tool is used |
+| `afterTool` | After using a tool, if it went well | The agent gets what the hook printed along with the result (linter errors, for example) | Same as with 2 |
+| `onFinish` | When the agent gives its final answer | The agent keeps working with what the hook printed (at most 3 times per message of yours) | You're told |
+
+- **tools**: which tools it applies to (`edit_file`, `write_file`, `bash`, `read_file`, MCP ones like `github_*`…), with `*` and `|`. If omitted, all of them.
+- **files**: which files, with `*` and `|`; `*.ts` matches a `.ts` in any folder. In `onFinish`, the ones the agent changed with `edit_file` or `write_file` in that task: so `npm test` doesn't run when you only asked a question.
+- **timeoutMs**: how long it may take (60 s by default, 10 minutes at most). If it takes longer, it's stopped along with everything it started, and you're told.
+- The command runs in the project folder, with the same shell as the agent's commands (on Windows, Git Bash or PowerShell), and **without your keys** in the environment. It gets `VIPCODE_HOOK` (the moment), `VIPCODE_TOOL` (the tool), `VIPCODE_FILE` (the file's full path) and `VIPCODE_ROOT` (the project folder); and on its input, as JSON, everything together: the tool's arguments (`input`), its result (`output`), the agent's final answer or the changed files (`files`). Put the file in quotes (`"$VIPCODE_FILE"`; in PowerShell, `$env:VIPCODE_FILE`).
+- What it prints is passed to the agent trimmed and without control characters. `/hooks` shows the ones you have, and `vipcode doctor` how many.
+- A project's hooks are added to yours and only used if you trust the folder: when you're asked, every command is shown in full. The agent can't change `vipcode.json` or `.vipcode/config.json` without asking you, not even with `/yolo`.
 
 ### Custom agents and commands
 
@@ -343,7 +380,7 @@ After every edit, it passes the model the errors found by the language server: f
 
 - **Permissions.** Before editing a file, running a command, going online or using an MCP tool, vipcode asks, showing the full command. Only a few commands that don't change anything are approved automatically (`git status`, `git diff`, `git log`, `ls`…), and never if they look outside the project or can run programs (like `git difftool`). With `--yolo` or `/yolo` everything is approved except what you set to `deny`: use it only in folders with nothing to lose.
 - **What a project brings doesn't run by itself.** vipcode doesn't start programs from the project folder (no language servers from its `node_modules`, no `git` or `rg` it may bring), ignores `AGENTS.md`, agents, commands or skills that are symlinks to files outside it, and always asks before writing into `.git` (its hooks and configuration run when you use git).
-- **Folders you trust.** A project can bring its own vipcode configuration, which could start programs or send your keys elsewhere. That's why vipcode ignores it until you trust the folder: it shows you what would change and asks (`vipcode trust` and `vipcode untrust` change it manually).
+- **Folders you trust.** A project can bring its own vipcode configuration, which could start programs (servers, [hooks](#hooks)) or send your keys elsewhere. That's why vipcode ignores it until you trust the folder: it shows you what would change and asks (`vipcode trust` and `vipcode untrust` change it manually). The agent can't change it without asking you either, not even with `/yolo`, and if it changes, you're asked again.
 - **Files and the internet.** It only reads, searches and writes inside the project folder, and can't read or change your keys or its own configuration. Before visiting an address on your computer or your network (your router, `localhost`…) it always asks, even with `webfetch` set to `allow`.
 - **Your keys.** The MCP and language servers vipcode starts don't get your keys: if one of their packages were compromised, it couldn't take them. "Always yes to this command" doesn't apply either if the command writes to a file (`>`) or contains `$(…)`: that's always asked.
 - **Summaries.** Long-conversation summaries are written by a model from everything before (including websites or command outputs), so they're marked as context, not as your instructions.

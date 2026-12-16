@@ -4,6 +4,14 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Hooks: comandos tuyos que se ejecutan solos.** En `hooks` de la configuración puedes pedir que vipcode dé formato a cada fichero que cambia el agente (`afterTool`), pase el linter o las pruebas cuando termina (`onFinish`), le impida usar una herramienta (`beforeTool`) o le cuente algo al empezar (`onStart`). Se filtran por herramienta y por fichero (`"files": "*.ts"`), tienen un tiempo máximo y no reciben tus claves. Si un hook sale con código 2, la herramienta no se usa o el agente sigue trabajando, y en los dos casos el agente ve lo que ha escrito el hook. `/hooks` los enseña. Los que traiga un proyecto solo se usan si confías en la carpeta, y al pedirte confianza se enseña cada comando entero. Ejemplos en el README.
+
+### Seguridad
+
+- **El agente ya no cambia la configuración de vipcode del proyecto sin preguntarte.** Escribir en `vipcode.json` o en `.vipcode/config.json` se pregunta siempre, también con `/yolo` o con `edit` en `allow`, porque esa configuración puede hacer que se ejecuten comandos.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.

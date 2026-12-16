@@ -219,6 +219,13 @@ export function touchesGitInternals(kind: Permission, subject: string): boolean 
   return false;
 }
 
+// Cambiar la configuración de vipcode del proyecto (vipcode.json o .vipcode/config.json) puede añadir hooks, que ejecutan
+// comandos solos: el agente no la cambia sin preguntarte, ni con «sí a todo» ni con edit en allow. Aunque lo hiciera, no se
+// usaría hasta que volvieras a confiar en la carpeta (trust.ts)
+export function touchesVipcodeConfig(kind: Permission, subject: string): boolean {
+  return kind === "write" && /^(\.\/)?(vipcode\.json|\.vipcode\/config\.json)$/i.test(subject.replace(/\\/g, "/"));
+}
+
 // Un repositorio cuya configuración local hace que git ejecute programas (filtros clean/smudge, textconv, diff
 // externo, includes): ahí ni «git status» se aprueba solo. Git LFS se reconoce y no cuenta
 export function riskyGitConfig(root: string): boolean {
@@ -368,6 +375,9 @@ export function createAsker(
     }
     if (touchesGitInternals(request.kind, request.subject)) {
       return prompt({ ...request, title: `${request.title} (toca la configuración de git: puede hacer que git ejecute programas)` });
+    }
+    if (touchesVipcodeConfig(request.kind, request.subject)) {
+      return prompt({ ...request, title: `${request.title} (es la configuración de vipcode del proyecto: puede hacer que se ejecuten comandos)` });
     }
     if (request.force) {
       return prompt(request);

@@ -163,6 +163,22 @@ export interface CommandInput {
   subtask?: boolean;
 }
 
+// Hooks: comandos tuyos que vipcode ejecuta solo en ciertos momentos (dar formato tras cada cambio, pasar las pruebas al
+// terminar…). Vale también el comando a secas, como texto
+export interface HookConfig {
+  command: string;
+  // Herramientas a las que se aplica (beforeTool y afterTool), con * y | («edit_file|write_file»); sin poner, todas
+  tools?: string;
+  // Ficheros a los que se aplica, con * y | («*.ts|*.tsx»); en onFinish, los que ha cambiado en esa tarea
+  files?: string;
+  // Lo que puede tardar como mucho (por defecto 60 s)
+  timeoutMs?: number;
+}
+
+export type HookEvent = "onStart" | "beforeTool" | "afterTool" | "onFinish";
+
+export type HooksConfig = Partial<Record<HookEvent, (HookConfig | string)[]>>;
+
 export interface Config {
   // Proveedores propios o cambios sobre los del catálogo (se mezclan por nombre)
   providers: ProviderConfig[];
@@ -214,6 +230,8 @@ export interface Config {
   showReasoning: boolean;
   // La interfaz elegida con /interfaz: completa, compacta, zen o criaturas ("" es la de serie, la completa)
   interfaz: string;
+  // Comandos que se ejecutan solos: al empezar, antes o después de cada herramienta y al terminar
+  hooks: HooksConfig;
 }
 
 export const DEFAULT_PERMISSION: PermissionConfig = {
@@ -266,6 +284,7 @@ export const DEFAULT_CONFIG: Config = {
   skills: { enabled: true, paths: [], disabled: [], external: true },
   showReasoning: true,
   interfaz: "",
+  hooks: {},
 };
 
 // Proveedor de internet que se puede usar sin clave (los locales no cuentan)
@@ -369,6 +388,27 @@ export function mergeProviders(base: ProviderConfig[], override: ProviderConfig[
   return result;
 }
 
+// Los hooks del proyecto se suman a los tuyos (los repetidos no se ejecutan dos veces): no pueden quitarte ninguno
+export function mergeHooks(base: HooksConfig | undefined, override: Record<string, unknown>): HooksConfig {
+  const result: HooksConfig = { ...(isObject(base) ? base : {}) };
+  for (const [event, list] of Object.entries(override)) {
+    if (!Array.isArray(list)) {
+      continue;
+    }
+    const key = event as HookEvent;
+    const current = Array.isArray(result[key]) ? [...result[key]!] : [];
+    const seen = new Set(current.map((item) => JSON.stringify(item)));
+    for (const item of list) {
+      if (!seen.has(JSON.stringify(item))) {
+        seen.add(JSON.stringify(item));
+        current.push(item as HookConfig | string);
+      }
+    }
+    result[key] = current;
+  }
+  return result;
+}
+
 function mergeConfig(base: Config, override: Record<string, unknown>): Config {
   const result: Config = { ...base };
   const target = result as unknown as Record<string, unknown>;
@@ -380,6 +420,8 @@ function mergeConfig(base: Config, override: Record<string, unknown>): Config {
       result.providers = mergeProviders(base.providers, value as ProviderConfig[]);
     } else if ((key === "instructions" || key === "disabledProviders") && Array.isArray(value)) {
       target[key] = [...new Set([...(target[key] as string[]), ...value])];
+    } else if (key === "hooks" && isObject(value)) {
+      result.hooks = mergeHooks(base.hooks, value);
     } else if (key === "lsp" && value === false) {
       result.lsp = false;
     } else if (["permission", "mcp", "lsp", "agents", "commands", "ranking", "skills"].includes(key) && isObject(value)) {

@@ -257,6 +257,43 @@ function describeCommand(name: string, template: unknown, report: TrustReport) {
   }
 }
 
+// Cada hook es un comando que se ejecutará solo, sin preguntarte: se cuenta entero, con cuándo y a qué se aplica. Los que ya
+// tienes iguales en tu configuración no cambian nada
+function describeHooks(value: unknown, mine: Json, report: TrustReport) {
+  const own = isObject(mine.hooks) ? mine.hooks : {};
+  const when: Record<string, string> = {
+    onStart: "al empezar cada conversación",
+    beforeTool: "antes de usar",
+    afterTool: "después de usar",
+    onFinish: "cada vez que el agente termine",
+  };
+  let unknown = false;
+  for (const [event, list] of Object.entries(isObject(value) ? value : {})) {
+    const have = new Set((Array.isArray(own[event]) ? own[event] : []).map((item: unknown) => JSON.stringify(item)));
+    for (const item of Array.isArray(list) ? list : []) {
+      const hook = typeof item === "string" ? { command: item } : isObject(item) ? item : null;
+      if (!hook || typeof hook.command !== "string" || hook.command.trim() === "" || have.has(JSON.stringify(item))) {
+        continue;
+      }
+      if (!Object.hasOwn(when, event)) {
+        unknown = true;
+        continue;
+      }
+      let moment = when[event];
+      if (event === "beforeTool" || event === "afterTool") {
+        moment += typeof hook.tools === "string" && hook.tools.trim() !== "" ? ` ${hook.tools}` : " cualquier herramienta";
+      }
+      if (typeof hook.files === "string" && hook.files.trim() !== "") {
+        moment += ` (con ficheros ${hook.files})`;
+      }
+      report.changes.push(`ejecutará solo, sin preguntarte, ${moment}: ${hook.command}`);
+    }
+  }
+  if (unknown) {
+    report.settings.push("hooks que vipcode no conoce");
+  }
+}
+
 function describeConfig(data: Json, mine: Json, report: TrustReport) {
   const unknown: string[] = [];
   for (const [key, value] of Object.entries(data)) {
@@ -273,6 +310,8 @@ function describeConfig(data: Json, mine: Json, report: TrustReport) {
       describeMcp(value, mine, report);
     } else if (key === "lsp") {
       describeLsp(value, mine, report);
+    } else if (key === "hooks") {
+      describeHooks(value, mine, report);
     } else if (key === "permission") {
       const found = newAllows(value, mine);
       report.changes.push(...found);
