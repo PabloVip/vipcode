@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **`/commit`: haz un commit sin salir de vipcode.** Confirma lo que tienes preparado en git; si no hay nada, te pregunta si preparar todos los cambios (también los ficheros nuevos que no estén ignorados). La IA propone el mensaje mirando el diff y tus últimos commits, para escribirlo en su mismo estilo e idioma, y tú eliges: hacer el commit, editarlo en la caja de escribir o cancelar. Con `/commit <mensaje>` usa el tuyo sin preguntar a la IA. Del diff no se manda el contenido de los ficheros que suelen guardar claves (`.env`, `*.pem`, `credentials.json`…), y te lo dice. Respeta tus hooks de git, si algo falla te enseña el error, el mensaje no lleva firmas ni «hecho con IA» y nunca hace push. Ojo: `/undo` no deshace un commit (`git reset --soft HEAD~1` sí).
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.

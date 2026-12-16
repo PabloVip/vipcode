@@ -25,6 +25,7 @@ export const BUILTIN_COMMANDS: { name: string; args?: string; description: strin
   { name: "undo", description: "deshacer el último mensaje (ficheros y conversación)" },
   { name: "redo", description: "rehacer lo deshecho" },
   { name: "diff", args: "[all]", description: "cambios del último mensaje (o de toda la sesión)" },
+  { name: "commit", args: "[mensaje]", description: "commit de lo preparado en git: la IA propone el mensaje y tú decides (no hace push; /undo no lo deshace)" },
   { name: "todos", description: "lista de tareas del agente" },
   { name: "skills", description: "skills instaladas; elige una para usarla (vipcode skills add instala más)" },
   { name: "compact", description: "resumir la conversación para ahorrar contexto" },

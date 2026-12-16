@@ -9,6 +9,7 @@ import { envNames, maskKey, readAuth, removeAuth, resolveCredentials, saveAuth, 
 import { claudeBaseURL } from "./anthropic.js";
 import { CATALOG } from "./catalog.js";
 import { type CommandDefinition, expandCommand, loadCommands } from "./commands.js";
+import { cleanCommitMessage, commitContext, commitMessages, gitCommit, gitRoot, pendingFiles, runGit, stagedFiles } from "./commit.js";
 import { CONFIG_PATH, type Config, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, loadConfig, setGlobalConfigValue } from "./config.js";
 import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from "./discovery.js";
 import { isRemoteSession, loginOpenRouter, openBrowser } from "./login.js";
@@ -34,7 +35,8 @@ import { type TutorialCard, type TutorialEvent, isTutorialDir, tutorialCard, tut
 import { INTERFACES, interfaceFor } from "./interfaces.js";
 import { formatTodos, resolvePath, truncate } from "./tools.js";
 import { wildcardMatch } from "./match.js";
-import { showControl, showLine } from "./sanitize.js";
+import { showControl, showLine, stripControl } from "./sanitize.js";
+import { isSecretPath } from "./secrets.js";
 import { type ProjectTrust, projectTrust } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
@@ -965,6 +967,125 @@ export class App {
     }
   }
 
+  // /commit [mensaje]: confirma lo preparado (si no hay nada, ofrece preparar todo). Sin mensaje, la IA propone uno y
+  // tú decides; con mensaje, se usa ese. Nunca hace push, y /undo no deshace el commit
+  private async commit(given: string, ui: UiAdapter) {
+    const found = await gitRoot(this.root);
+    if ("error" in found) {
+      ui.error(found.error);
+      return;
+    }
+    const root = found.root;
+    // Un repositorio cuya configuración de git ejecuta programas (filtros, includes…: un .git descargado, por ejemplo)
+    // los ejecutaría al preparar y al confirmar: se avisa y se pregunta siempre, también con /commit <mensaje>
+    if (riskyGitConfig(root)) {
+      ui.notice("Ojo: la configuración de git de este repositorio ejecuta programas (filtros, includes…), y git add y git commit los usarían. Si no la has puesto tú, revisa .git/config antes de seguir.");
+      const go = ui.select ? await ui.select("¿Sigo con el commit?", [{ label: "No", value: false }, { label: "Sí, la configuración es mía", value: true }]) : false;
+      if (!go) {
+        ui.info("No he hecho nada.");
+        return;
+      }
+    }
+    let staged = await stagedFiles(root);
+    if (staged.length === 0) {
+      const pending = await pendingFiles(root);
+      if (pending.length === 0) {
+        ui.info("No hay cambios que confirmar.");
+        return;
+      }
+      if (!ui.select) {
+        ui.error("No hay nada preparado para el commit: prepara los cambios con «git add» y vuelve a probar.");
+        return;
+      }
+      const shown = pending.slice(0, 20).map((file) => `  ${showLine(file)}`);
+      if (pending.length > shown.length) {
+        shown.push(`  … y ${pending.length - shown.length} más`);
+      }
+      ui.block(shown.join("\n"));
+      const secrets = pending.filter((file) => isSecretPath(file));
+      if (secrets.length > 0) {
+        ui.notice(`Ojo: ${joinList(secrets.map(showLine))} ${secrets.length === 1 ? "suele" : "suelen"} guardar claves o contraseñas. Si no quieres que entren en el commit, di que no y añádelos a .gitignore.`);
+      }
+      const prepare = await ui.select(
+        `No hay nada preparado. ¿Preparo todos estos cambios (${pending.length} ${pending.length === 1 ? "fichero" : "ficheros"}, también los nuevos que no estén ignorados)?`,
+        [
+          { label: "Sí, prepararlo todo", value: true },
+          { label: "No", description: "prepara tú lo que quieras con «git add» y vuelve a usar /commit", value: false },
+        ],
+      );
+      if (!prepare) {
+        ui.info("No he hecho nada.");
+        return;
+      }
+      const add = await runGit(root, ["-c", "core.fsmonitor=false", "add", "-A"], { timeoutMs: this.config.bashTimeoutMs });
+      if (add.code !== 0) {
+        ui.error("No he podido preparar los cambios (git add):");
+        ui.block(stripControl(`${add.stderr}${add.stdout}`.trim()).slice(0, 4000));
+        return;
+      }
+      staged = await stagedFiles(root);
+      if (staged.length === 0) {
+        ui.info("No hay cambios que confirmar.");
+        return;
+      }
+    }
+
+    let message = given;
+    if (!message) {
+      const context = await commitContext(root, staged);
+      if (context.hidden.length > 0) {
+        ui.notice(`No le mando a la IA el contenido de ${joinList(context.hidden.map(showLine))}: ${context.hidden.length === 1 ? "suele" : "suelen"} guardar claves. Solo va el nombre.`);
+      }
+      ui.info(`Pidiendo a la IA un mensaje para el commit (${staged.length} ${staged.length === 1 ? "fichero" : "ficheros"})…`);
+      try {
+        const result = await this.router.chat({ messages: commitMessages(context) }, undefined, { onNotice: (notice) => ui.notice(notice) });
+        message = cleanCommitMessage(result.message.content || "");
+      } catch (err) {
+        ui.error(`No he podido pedir el mensaje a la IA: ${(err as Error).message.replace(/\.?$/, ".")} Puedes escribirlo tú: /commit <mensaje>.`);
+        return;
+      }
+      if (!message) {
+        ui.error("La IA no ha devuelto ningún mensaje. Puedes escribirlo tú: /commit <mensaje>.");
+        return;
+      }
+      ui.block(message);
+      if (!ui.select) {
+        ui.info("No hago el commit sin preguntarte: si te vale, usa /commit con ese mensaje.");
+        return;
+      }
+      const choices: SelectItem<string>[] = [{ label: "Hacer el commit", description: "con este mensaje (no hace push)", value: "commit" }];
+      if (ui.setInput) {
+        choices.push({ label: "Editarlo", description: "te lo pongo en la caja de escribir; Enter hace el commit", value: "edit" });
+      }
+      choices.push({ label: "Cancelar", value: "cancel" });
+      const choice = await ui.select("¿Hago el commit con este mensaje?", choices);
+      if (choice === "edit" && ui.setInput) {
+        ui.setInput(`/commit ${message}`);
+        ui.info("Cámbialo en la caja de escribir y pulsa Enter para hacer el commit (Alt+Enter añade una línea).");
+        return;
+      }
+      if (choice !== "commit") {
+        ui.info("Cancelado: no he hecho el commit (lo preparado sigue preparado).");
+        return;
+      }
+    }
+
+    const result = await gitCommit(root, message, Math.max(this.config.bashTimeoutMs, 120000));
+    const output = stripControl(`${result.stdout}${result.stderr}`.trim());
+    if (result.code !== 0) {
+      ui.error(result.missing ? "No encuentro git en este ordenador." : "git commit no ha funcionado:");
+      if (output) {
+        ui.block(output.slice(0, 4000));
+      }
+      if (/user\.(email|name)/.test(output)) {
+        ui.info("Git necesita saber quién eres: «git config --global user.name \"Tu nombre\"» y «git config --global user.email tu@correo».");
+      }
+      return;
+    }
+    ui.info(`Commit hecho: ${output.split("\n")[0]}`);
+    ui.info("No lo he subido (eso lo hace «git push» cuando quieras). /undo no deshace commits: si te arrepientes, «git reset --soft HEAD~1» lo quita y deja los cambios preparados.");
+  }
+
   // Comandos que empiezan por /
   async handleCommand(text: string, ui: UiAdapter): Promise<CommandResult> {
     const [command, ...rest] = text.trim().split(/\s+/);
@@ -1138,6 +1259,10 @@ export class App {
         }
         return {};
       }
+      case "/commit":
+        // El mensaje tal cual lo escribes, con sus saltos de línea
+        await this.commit(text.trim().slice(command.length).trim(), ui);
+        return {};
       case "/todos":
         ui.block(formatTodos(this.agent.session.todos));
         return {};
