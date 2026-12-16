@@ -490,17 +490,27 @@ test("un subagente lanzado desde el modo plan tampoco puede editar", async () =>
 });
 
 test("varios task seguidos se ejecutan a la vez", async () => {
-  let running = 0;
-  let most = 0;
+  // Una barrera sin reloj: ningún subagente contesta hasta que han llegado los tres a la vez. Si fueran uno detrás de
+  // otro, el primero se quedaría esperando a los demás: a los 10 s se le deja seguir (para que la prueba no se cuelgue)
+  // y la prueba falla porque contestó sin haber llegado los tres. Así no depende de lo rápido que vaya el ordenador
+  const all = 3;
+  let arrived = 0;
+  let open;
+  const barrier = new Promise((resolve) => (open = resolve));
+  // Cuántos habían llegado cuando contestó cada uno
+  const seen = [];
   const mock = await startMock(async ({ body }) => {
     const system = contentText(body.messages[0].content);
     const last = lastMessage(body);
     if (system.includes("exploration subagent")) {
-      // Se cuenta cuántos hay a la vez: medir el tiempo fallaba en los ordenadores lentos
-      running++;
-      most = Math.max(most, running);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      running--;
+      arrived++;
+      if (arrived === all) {
+        open();
+      }
+      let rescue;
+      await Promise.race([barrier, new Promise((resolve) => (rescue = setTimeout(resolve, 10000)))]);
+      clearTimeout(rescue);
+      seen.push(arrived);
       return { text: `informe de ${lastUserText(body)}` };
     }
     if (last.role === "user") {
@@ -517,7 +527,7 @@ test("varios task seguidos se ejecutan a la vez", async () => {
   const ws = tempWorkspace();
   const { app } = makeApp(ws, mock.url);
   await app.runPrompt({ text: "reparte" }, {});
-  assert.equal(most, 3);
+  assert.deepEqual(seen, [all, all, all], "los subagentes no fueron a la vez: alguno contestó antes de que llegaran todos");
   const tools = app.agent.session.messages.filter((m) => m.role === "tool").map((m) => m.content);
   assert.deepEqual(tools, ["informe de A", "informe de B", "informe de C"]);
   await app.shutdown();
