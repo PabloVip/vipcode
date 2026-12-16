@@ -23,6 +23,7 @@ import {
   transcript,
   validSummary,
 } from "./context.js";
+import { BLOCK_CODE, type HookResult, hookNotice, hookReport, hooksFor, modifiedAt, relativeFile, runHooks, toolFile } from "./hooks.js";
 import type { LspManager } from "./lsp.js";
 import type { McpManager } from "./mcp.js";
 import { type PermissionReply, type PermissionRequest, permissionsFor, splitCommand } from "./permissions.js";
@@ -36,6 +37,7 @@ import {
   type Todo,
   type Tool,
   type ToolContext,
+  type ToolOutput,
   beginTurn,
   describeCall,
   expandMentions,
@@ -143,6 +145,9 @@ const LOOK_TOOLS = new Set(["read_file", "list_dir", "glob", "grep"]);
 const WRITE_TOOLS = new Set(["write_file", "edit_file", "multi_edit"]);
 const SAME_RESULT_LIMIT = 3;
 const SAME_READ_LIMIT = 6;
+// Veces que un hook onFinish puede pedirle al agente que siga (en un mismo mensaje tuyo): unas pruebas que no sabe
+// arreglar no pueden tenerlo dando vueltas para siempre
+const FINISH_HOOK_ROUNDS = 3;
 
 // Lo que dice la herramienta si le has dicho que no (o la configuración lo prohíbe)
 const REJECTED = "El usuario ha rechazado";
@@ -351,6 +356,8 @@ export class Agent {
   private lastError = "";
   private taskSlot = "";
   private checks = new CheckTracker();
+  // La conversación en la que ya se han ejecutado los hooks onStart
+  private startedSession: Session | null = null;
 
   constructor(
     private deps: AgentDeps,
@@ -904,7 +911,13 @@ export class Agent {
       const args = call.function.arguments;
       const event: ToolEvent = { id: call.id, name, summary: describeCall(name, args), depth, agent: agent.name };
       this.events.onToolStart?.(event);
-      const result = await runTool(tools, name, args, { ...ctx, onProgress: (text) => this.events.onToolProgress?.(event, text) }, agent.readOnly);
+      let result = await this.beforeToolHooks(tools, name, args, signal);
+      if (!result) {
+        result = await runTool(tools, name, args, { ...ctx, onProgress: (text) => this.events.onToolProgress?.(event, text) }, agent.readOnly);
+        if (!result.isError && !result.output.startsWith(REJECTED)) {
+          result = await this.afterToolHooks(name, args, result, signal);
+        }
+      }
       this.events.onToolEnd?.({ ...event, output: result.output, display: result.display, stats: result.stats, isError: Boolean(result.isError) });
       outcomes.push({ name, target: callTarget(name, args), isError: Boolean(result.isError), output: result.output });
       // Las herramientas de MCP, sin su nombre: dicen qué servicios usas. Lo que se invente el modelo tampoco se apunta
@@ -958,6 +971,108 @@ export class Agent {
       });
     }
     return outcomes;
+  }
+
+  // Los argumentos de una llamada, o undefined si no son un objeto JSON (la herramienta ya dará el error)
+  private static parseArgs(rawArgs: string): Record<string, unknown> | undefined {
+    try {
+      const args = JSON.parse(rawArgs);
+      return args && typeof args === "object" && !Array.isArray(args) ? args : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Hooks beforeTool: si uno dice que no (código 2), la herramienta no se usa y el agente recibe lo que ha escrito el hook
+  private async beforeToolHooks(tools: Tool[], name: string, rawArgs: string, signal?: AbortSignal): Promise<ToolOutput | null> {
+    const hooks = this.deps.config.hooks;
+    const input = Agent.parseArgs(rawArgs);
+    if (hooksFor(hooks, "beforeTool").length === 0 || !input || !tools.some((tool) => tool.name === name)) {
+      return null;
+    }
+    const when = `antes de ${name}`;
+    const results = await runHooks(hooks, { event: "beforeTool", root: this.deps.root, tool: name, input, file: toolFile(this.deps.root, input), signal });
+    for (const result of results) {
+      if (result.code === BLOCK_CODE) {
+        this.events.onNotice?.(hookNotice(result, when));
+        return {
+          output: `Error: no se ha usado ${name} porque lo ha bloqueado un hook de la configuración del usuario. No intentes saltártelo de otra forma: si no puedes seguir sin eso, explícaselo al usuario.\n${hookReport(result, when)}`,
+          isError: true,
+        };
+      }
+      if (result.code !== 0) {
+        this.events.onNotice?.(hookNotice(result, when));
+      }
+    }
+    return null;
+  }
+
+  // Hooks afterTool (dar formato, pasar el linter…): si uno falla, el agente lo ve junto al resultado de la herramienta
+  private async afterToolHooks(name: string, rawArgs: string, result: ToolOutput, signal?: AbortSignal): Promise<ToolOutput> {
+    const hooks = this.deps.config.hooks;
+    const input = Agent.parseArgs(rawArgs);
+    if (hooksFor(hooks, "afterTool").length === 0 || !input) {
+      return result;
+    }
+    const when = `después de ${name}`;
+    const file = toolFile(this.deps.root, input);
+    const before = modifiedAt(file);
+    const results = await runHooks(hooks, { event: "afterTool", root: this.deps.root, tool: name, input, file, output: result.output, signal });
+    const reports: string[] = [];
+    for (const one of results) {
+      if (one.code !== 0) {
+        this.events.onNotice?.(hookNotice(one, when));
+        reports.push(hookReport(one, when));
+      }
+    }
+    if (results.length > 0 && before !== null && modifiedAt(file) !== before) {
+      reports.push("[Un hook ha cambiado el fichero después de tu cambio (por ejemplo, al darle formato): léelo otra vez antes de volver a editarlo.]");
+    }
+    return reports.length > 0 ? { ...result, output: `${result.output}\n\n${reports.join("\n\n")}` } : result;
+  }
+
+  // Hooks onStart, una vez por conversación: lo que escriben le llega al agente con tu mensaje
+  private async startHooks(signal?: AbortSignal) {
+    if (this.startedSession === this.session) {
+      return;
+    }
+    this.startedSession = this.session;
+    const when = "al empezar";
+    for (const result of await runHooks(this.deps.config.hooks, { event: "onStart", root: this.deps.root, signal })) {
+      if (result.code === 0) {
+        this.events.onInfo?.(hookNotice(result, when));
+        if (result.output) {
+          this.addNote(`(${hookReport(result, when)})\n\n`);
+        }
+      } else {
+        this.events.onNotice?.(hookNotice(result, when));
+      }
+    }
+  }
+
+  // Hooks onFinish: devuelve lo que hay que pasarle al agente si alguno dice que no (código 2), o null
+  private async finishHooks(answer: unknown, signal?: AbortSignal): Promise<string | null> {
+    const hooks = this.deps.config.hooks;
+    if (hooksFor(hooks, "onFinish").length === 0) {
+      return null;
+    }
+    const when = "al terminar";
+    const files = [...this.touched]
+      .map((target) => toolFile(this.deps.root, { path: target }))
+      .filter((file): file is string => file !== null)
+      .map((file) => relativeFile(this.deps.root, file));
+    const results = await runHooks(hooks, { event: "onFinish", root: this.deps.root, files, output: typeof answer === "string" ? answer : undefined, signal });
+    const blocking: HookResult[] = [];
+    for (const result of results) {
+      if (result.code === BLOCK_CODE) {
+        blocking.push(result);
+      } else if (result.code === 0) {
+        this.events.onInfo?.(hookNotice(result, when));
+      } else {
+        this.events.onNotice?.(hookNotice(result, when));
+      }
+    }
+    return blocking.length > 0 ? blocking.map((result) => hookReport(result, when)).join("\n\n") : null;
   }
 
   // Apunta lo que han hecho las herramientas de un paso: ficheros cambiados y el último error
@@ -1031,6 +1146,7 @@ export class Agent {
     try {
       this.repairHistory();
       const tools = this.toolsFor(this.agent, 0);
+      await this.startHooks(signal);
 
       const before = this.deps.snapshots ? await this.deps.snapshots.track() : null;
       beginTurn();
@@ -1069,6 +1185,7 @@ export class Agent {
     let nudges = 0;
     // Respuestas seguidas cortadas por el límite de tokens de salida
     let cuts = 0;
+    let finishRounds = 0;
     const checksAsked = new Set<string>();
 
     for (let step = 0; step < maxSteps; step++) {
@@ -1141,6 +1258,21 @@ export class Agent {
           this.session.messages.push({ role: "user", content: nudge.text });
           saveSession(this.session);
           continue;
+        }
+        // Los hooks del final (las pruebas, el linter…): si uno dice que no, el agente sigue con lo que ha escrito
+        const failed = await this.finishHooks(message.content, signal);
+        if (failed && !signal?.aborted) {
+          if (step + 1 < maxSteps && finishRounds < FINISH_HOOK_ROUNDS && this.queue.length === 0) {
+            finishRounds++;
+            this.events.onInfo?.("(un hook del final no está conforme: le paso al agente lo que dice para que siga)");
+            this.session.messages.push({
+              role: "user",
+              content: `[Aviso de vipcode] Un hook de la configuración del usuario, que se ejecuta cuando terminas, no está conforme. Arregla lo que dice y vuelve a terminar; si no puedes, explícale al usuario qué sigue fallando.\n\n${failed}`,
+            });
+            saveSession(this.session);
+            continue;
+          }
+          this.events.onNotice?.(`Un hook del final sigue sin estar conforme:\n${truncate(failed, 1000)}`);
         }
         this.taskSlot = "";
         if (this.events.onAnswer) {

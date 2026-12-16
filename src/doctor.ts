@@ -10,6 +10,7 @@ import { resolveCredentials } from "./auth.js";
 import { clipboardProgram } from "./clipboard.js";
 import { isAnonymous } from "./config.js";
 import type { ProviderConfig } from "./config.js";
+import { HOOK_EVENTS, HOOK_LABELS, hooksFor } from "./hooks.js";
 import { installedLanguageServers } from "./lsp.js";
 import { REPO_URL, VERSION } from "./meta.js";
 import { AUTH_PATH, HOME_DIR } from "./paths.js";
@@ -167,6 +168,11 @@ export async function doctorReport(app: App): Promise<string> {
   const mcp = Object.keys(app.config.mcp || {});
   if (mcp.length > 0) {
     lines.push(note(`Servidores MCP: ${mcp.join(", ")} (/mcp dice si están conectados)`));
+  }
+  // Cuántos y cuándo, sin los comandos: este informe se puede pegar en un aviso público
+  const hooks = HOOK_EVENTS.map((event) => [event, hooksFor(app.config.hooks, event).length] as const).filter(([, count]) => count > 0);
+  if (hooks.length > 0) {
+    lines.push(note(`Hooks (comandos que se ejecutan solos): ${hooks.map(([event, count]) => `${count} ${HOOK_LABELS[event]}`).join(", ")} (/hooks los enseña)`));
   }
   const servers = installedLanguageServers();
   lines.push(note(`Servidores de lenguaje: ${servers.length > 0 ? servers.join(", ") : "ninguno"}`));

@@ -175,10 +175,20 @@ export function setInterruptHandler(handler: () => void) {
 }
 
 // Lanza un comando de la shell en su propio grupo de procesos (en macOS y Linux), para poder pararlo con todo lo que lance
-// (npm test, un servidor…) con killTree. Se apunta en el registro: se para al cerrarse vipcode. Sin entrada, y su salida se
-// lee por stdout y stderr
-export function spawnGroup(file: string, args: string[], options: Omit<SpawnOptions, "stdio" | "detached">): ChildProcessByStdio<null, Readable, Readable> {
-  const child = spawn(file, args, { ...options, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+// (npm test, un servidor…) con killTree. Se apunta en el registro: se para al cerrarse vipcode. Sin entrada (salvo «input»,
+// que se le escribe entero y se cierra: los hooks reciben así sus datos), y su salida se lee por stdout y stderr
+export function spawnGroup(
+  file: string,
+  args: string[],
+  options: Omit<SpawnOptions, "stdio" | "detached"> & { input?: string },
+): ChildProcessByStdio<null, Readable, Readable> {
+  const { input, ...rest } = options;
+  const child = spawn(file, args, { ...rest, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+  if (input !== undefined && child.stdin) {
+    // Si el programa no lee su entrada y termina antes, escribirle da EPIPE: no es un error
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  }
   hookExit();
   started.set(child, Date.now());
   alive.add(child);
@@ -190,7 +200,7 @@ export function spawnGroup(file: string, args: string[], options: Omit<SpawnOpti
   };
   child.once("close", forget);
   child.once("error", forget);
-  return child;
+  return child as ChildProcessByStdio<null, Readable, Readable>;
 }
 
 export interface WatchOptions {

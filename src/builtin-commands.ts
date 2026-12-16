@@ -40,6 +40,7 @@ export const BUILTIN_COMMANDS: { name: string; args?: string; description: strin
   { name: "yolo", args: "[on|off]", description: "aprobar todo sin preguntar en esta sesión (menos leer ficheros con secretos)" },
   { name: "reset-limits", description: "olvidar las pausas guardadas de los proveedores" },
   { name: "config", description: "rutas de configuración" },
+  { name: "hooks", description: "comandos que se ejecutan solos (al empezar, antes o después de las herramientas, al terminar)" },
   { name: "update", description: "actualiza vipcode a lo último del repositorio o a la última versión publicada" },
   { name: "exit", description: "salir" },
 ];

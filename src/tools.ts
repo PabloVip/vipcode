@@ -1544,7 +1544,7 @@ function searchInWorker(dir: string, files: string[], pattern: string, flags: st
 }
 
 // Un .git/config con core.fsmonitor ejecutaría un programa en cada «git status» (que se aprueba solo)
-function gitSafetyEnv(): Record<string, string> {
+export function gitSafetyEnv(): Record<string, string> {
   const count = Number(process.env.GIT_CONFIG_COUNT) || 0;
   return { GIT_CONFIG_COUNT: String(count + 1), [`GIT_CONFIG_KEY_${count}`]: "core.fsmonitor", [`GIT_CONFIG_VALUE_${count}`]: "false" };
 }
