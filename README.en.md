@@ -97,7 +97,7 @@ To add a key:
 | Cohere | `COHERE_API_KEY` | https://dashboard.cohere.com/api-keys | Trial key: 1,000 calls/month, non-commercial use |
 | SambaNova | `SAMBANOVA_API_KEY` | https://cloud.sambanova.ai/apis | Daily token limit per model |
 | Hetzner | `HETZNER_API_KEY` | https://experiments.hetzner.com | Free beta |
-| Vercel AI Gateway | `AI_GATEWAY_API_KEY` | https://vercel.com/ai-gateway | $5/month of credit; `-free` models don't use it |
+| Vercel AI Gateway | `AI_GATEWAY_API_KEY` | https://vercel.com/ai-gateway | $5/month of credit; free models (`-free` and Beam Contributor) don't use it |
 | Cloudflare Workers AI | `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` | https://dash.cloudflare.com/profile/api-tokens | 10,000 "neurons" a day |
 | Hugging Face | `HF_TOKEN` | https://huggingface.co/settings/tokens | $0.10/month of credit |
 | ModelScope (China) | `MODELSCOPE_API_KEY` | https://modelscope.cn/my/myaccesstoken | 2,000 calls a day |

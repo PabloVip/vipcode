@@ -7,6 +7,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.
+- **vipcode ya no pierde intentos con modelos que han desaparecido.** 26 modelos de NVIDIA, OpenRouter, SambaNova, Vercel, UnoRouter, Kilo y LLM7 ya no existían en su proveedor, y vipcode los probaba igual antes de pasar al siguiente. Se han quitado del catálogo; donde había una versión nueva gratis del mismo modelo, se usa esa: Flint 1.1 en OpenRouter y Kilo, y Beam Contributor en Vercel (gratis, pero Reflection puede usar lo que le mandas para mejorar sus modelos).
 - **Los modelos pequeños ya no se pierden con «/».** Pedían `list_dir` con `/` creyendo que era la carpeta del proyecto (la descripción decía «por defecto la raíz»), y al ver el error se rendían. Ahora las herramientas dicen «por defecto `.`, la carpeta del proyecto» y, si piden una ruta absoluta fuera del proyecto, el error les dice que usen rutas relativas.
 
 ## [0.5.0] - 2026-11-09
