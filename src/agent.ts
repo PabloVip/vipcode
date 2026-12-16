@@ -161,6 +161,43 @@ const CHECK_NUDGE =
 const FAILED_NUDGE =
   "[Aviso de vipcode] Has cambiado código y lo último que has ejecutado para comprobarlo ha fallado (mira su resultado). Arréglalo y vuelve a comprobarlo; si no puedes, termina diciendo claramente qué sigue fallando.";
 
+// Veces seguidas que se le pide al modelo que siga cuando su respuesta se corta por el límite de tokens de salida, antes de
+// parar y decírtelo
+const CUT_RETRIES = 2;
+
+// Las llamadas de una respuesta cortada, para los avisos («write_file», «write_file y bash»)
+function cutCallsText(calls: string[]): string {
+  const names = [...new Set(calls.map((name) => (name === "?" ? "una herramienta" : name)))];
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} y ${names[names.length - 1]}` : names[0];
+}
+
+// Lo que se guarda de una respuesta cortada: el texto y una nota, sin las llamadas a herramientas (no se han ejecutado:
+// sus argumentos podían estar a medias). Nunca vacío, que algunos proveedores lo rechazan
+function cutMessage(text: string | null, calls: string[]): Message {
+  const note =
+    calls.length > 0
+      ? `[vipcode: respuesta cortada por el límite de tokens de salida; la llamada a ${cutCallsText(calls)} no se ha ejecutado]`
+      : "[vipcode: respuesta cortada por el límite de tokens de salida]";
+  return { role: "assistant", content: text && text.trim() !== "" ? `${text}\n\n${note}` : note };
+}
+
+// Lo que se le pide después de cortarse: que siga donde lo dejó o, si se cortó escribiendo una llamada, que la haga en partes
+function cutNudge(calls: string[]): string {
+  if (calls.length === 0) {
+    return "[Aviso de vipcode] Tu última respuesta se ha cortado porque has llegado al límite de tokens de salida del modelo. Sigue justo donde lo dejaste, sin repetir lo que ya has escrito.";
+  }
+  return `[Aviso de vipcode] Tu última respuesta se ha cortado por el límite de tokens de salida mientras escribías la llamada a ${cutCallsText(calls)}, así que no se ha ejecutado ninguna llamada de esa respuesta. Hazlo en trozos más pequeños: por ejemplo, crea el fichero con write_file solo con la primera parte y añade el resto con varias llamadas a edit_file, o reparte el cambio en varias ediciones. Escribe poco texto antes de las llamadas.`;
+}
+
+// El aviso para ti cuando sigue cortándose y se para
+function cutStopNotice(calls: string[], cuts: number): string {
+  const times = cuts > 1 ? ` ${cuts} veces seguidas` : "";
+  if (calls.length > 0) {
+    return `La respuesta del modelo se ha cortado${times} por su límite de tokens de salida y la llamada a ${cutCallsText(calls)} no se ha ejecutado (iba a medias). He parado: pídelo en partes más pequeñas, cambia de modelo con /model o escribe "continúa" para que lo intente de nuevo.`;
+  }
+  return `La respuesta del modelo se ha cortado${times} por su límite de tokens de salida: lo de arriba está incompleto. Escribe "continúa" para que siga, pídele algo más corto o cambia de modelo con /model.`;
+}
+
 // A qué se aplica una llamada, para saber si falla una y otra vez con lo mismo
 function callTarget(name: string, rawArgs: string): string {
   try {
@@ -301,6 +338,9 @@ export class Agent {
   // Tokens de la última petición (los que dice el proveedor o los estimados)
   lastTokens = 0;
   running = false;
+  // El último mensaje tuyo se ha quedado a medias porque las respuestas del modelo seguían cortándose por su límite de
+  // salida (vipcode run termina entonces con error)
+  cutOff = false;
   // Aviso para el modelo que se añade al siguiente mensaje (por ejemplo tras /undo)
   private pendingNote = "";
   // La última vista resumida de la que se avisó (modelo y desde dónde va la cola), para no repetir el aviso en cada paso
@@ -949,6 +989,7 @@ export class Agent {
 
   async run(input: UserInput, signal?: AbortSignal) {
     this.running = true;
+    this.cutOff = false;
     let turn: Turn | null = null;
     try {
       this.repairHistory();
@@ -989,6 +1030,8 @@ export class Agent {
     const failures = new FailureTracker();
     let stuckNotes = 0;
     let nudges = 0;
+    // Respuestas seguidas cortadas por el límite de tokens de salida
+    let cuts = 0;
     const checksAsked = new Set<string>();
 
     for (let step = 0; step < maxSteps; step++) {
@@ -998,6 +1041,37 @@ export class Agent {
       const result = await this.ask(this.session.messages, tools, agent, signal, 0, this.session, relay);
       this.taskSlot = result.slot.key;
       const message = result.message;
+
+      // Se ha cortado por el límite de tokens de salida: lo que iba a ejecutar no se ejecuta (el router ya lo quita), y se le
+      // pide que siga o que lo haga en partes, unas pocas veces; si sigue cortándose, se para y se te dice
+      if (result.truncated) {
+        const calls = result.truncated.calls;
+        cuts++;
+        if (typeof message.content === "string" && message.content.trim() !== "") {
+          this.logEntry({ role: "assistant", text: message.content, model: result.slot.key });
+        }
+        this.session.messages.push(cutMessage(message.content, calls));
+        if (cuts > CUT_RETRIES || step + 1 >= maxSteps) {
+          this.taskSlot = "";
+          this.cutOff = true;
+          saveSession(this.session);
+          this.events.onNotice?.(cutStopNotice(calls, cuts));
+          return;
+        }
+        let info =
+          calls.length > 0
+            ? `(la respuesta se ha cortado por el límite de salida del modelo a mitad de la llamada a ${cutCallsText(calls)}: no la ejecuto y le pido que lo haga en partes`
+            : "(la respuesta se ha cortado por el límite de salida del modelo: le pido que siga";
+        // Si tampoco le cabe la segunda vez, mejor que lo intente un modelo que quizá tenga más salida
+        if (cuts === CUT_RETRIES && calls.length > 0 && this.deps.router.noteStuck(result.slot.key)) {
+          info += "; lo intenta otro modelo";
+        }
+        this.events.onInfo?.(`${info})`);
+        this.session.messages.push({ role: "user", content: cutNudge(calls) });
+        saveSession(this.session);
+        continue;
+      }
+      cuts = 0;
       this.session.messages.push(message as Message);
       if (typeof message.content === "string" && message.content.trim() !== "") {
         this.logEntry({ role: "assistant", text: message.content, model: result.slot.key });
@@ -1163,11 +1237,29 @@ export class Agent {
     const touched = new Set<string>();
     let previousSlot = "";
     let nudged = false;
+    let cuts = 0;
 
     for (let step = 0; step < maxSteps; step++) {
       const relay = previousSlot ? { previousSlot, handoff: this.handoffNote(1, touched) } : {};
       const result = await this.ask(messages, tools, agent, signal, 1, holder, relay);
       previousSlot = result.slot.key;
+      // Cortada por el límite de salida: lo mismo que con el agente principal, y si sigue cortándose quien lo lanzó lo sabe
+      if (result.truncated) {
+        const calls = result.truncated.calls;
+        cuts++;
+        messages.push(cutMessage(result.message.content, calls));
+        if (cuts > CUT_RETRIES || step + 1 >= maxSteps) {
+          const done = calls.length > 0 ? `la llamada a ${cutCallsText(calls)} no se ha ejecutado` : "su respuesta está incompleta";
+          return `[Subagente INCOMPLETO: sus respuestas se cortaban por el límite de tokens de salida del modelo; ${done}]\n${result.message.content || ""}`.trimEnd();
+        }
+        this.events.onInfo?.(`  ↳ ${agent.name}: respuesta cortada por el límite de salida del modelo; le pido que ${calls.length > 0 ? "lo haga en partes" : "siga"}`);
+        if (cuts === CUT_RETRIES && calls.length > 0) {
+          this.deps.router.noteStuck(result.slot.key);
+        }
+        messages.push({ role: "user", content: cutNudge(calls) });
+        continue;
+      }
+      cuts = 0;
       messages.push(result.message as Message);
       if (!result.message.tool_calls || result.message.tool_calls.length === 0) {
         // Un subagente que acaba anunciando lo que va a hacer no ha terminado: se le pide una vez que lo haga

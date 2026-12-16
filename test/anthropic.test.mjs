@@ -97,6 +97,39 @@ test("anthropic: lo guardado para Claude no se le manda a otro proveedor, y si C
   ws.cleanup();
 });
 
+test("anthropic: una respuesta cortada por max_tokens no ejecuta sus llamadas, y se le pide que lo haga en partes", async () => {
+  const mock = await startMock(({ body }) => {
+    const texts = body.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [{ type: "text", text: message.content }]));
+    if (texts.some((block) => block.type === "tool_result")) {
+      return { text: "Hecho." };
+    }
+    if (!texts.some((block) => block.type === "text" && /límite de tokens de salida/.test(block.text))) {
+      // El SDK completa el JSON a medias, así que la llamada parece válida
+      return { reasoning: "escribo", text: "Lo cambio.", tools: [{ name: "edit_file", rawArgs: '{"path": "hola.txt", "old_string": "mundo", "new_string": "Mur' }], stopReason: "max_tokens" };
+    }
+    return {
+      tools: [
+        { name: "read_file", args: { path: "hola.txt" } },
+        { name: "edit_file", args: { path: "hola.txt", old_string: "mundo", new_string: "Murcia" } },
+      ],
+    };
+  });
+  const ws = tempWorkspace({ "hola.txt": "hola mundo\n" });
+  ws.writeConfig({ providers: [claude(mock.url, ["claude-sonnet-5-5"])], enabledProviders: ["claude"] });
+  const result = await runVip(["run", "cambia mundo por Murcia", "--yolo"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /a mitad de la llamada a edit_file: no la ejecuto/);
+  assert.equal(ws.read("hola.txt"), "hola Murcia\n");
+  const calls = mock.claude();
+  assert.equal(calls.length, 3);
+  // Lo cortado vuelve como texto con la nota, sin la llamada a medias ni su razonamiento
+  const cut = calls[1].body.messages.find((message) => message.role === "assistant");
+  assert.ok(cut.content.every((block) => block.type === "text"), JSON.stringify(cut.content));
+  assert.match(cut.content.map((block) => block.text).join(""), /Lo cambio\.[\s\S]*no se ha ejecutado/);
+  await mock.close();
+  ws.cleanup();
+});
+
 test("anthropic: si la API no acepta lo nuevo (betas, relevo), se repite sin ello y se recuerda", async () => {
   const mock = await startMock(({ body }) => {
     if (body.betas || body.fallbacks || body.thinking?.block_binding) {
