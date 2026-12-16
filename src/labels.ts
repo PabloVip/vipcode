@@ -5,6 +5,7 @@ const TOOL_LABEL: Record<string, string> = {
   read_file: "Lee",
   write_file: "Escribe",
   edit_file: "Edita",
+  multi_edit: "Edita",
   list_dir: "Lista",
   glob: "Busca ficheros",
   grep: "Busca",

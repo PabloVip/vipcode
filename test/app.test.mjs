@@ -165,6 +165,62 @@ test("LSP: tras editar un .ts el modelo recibe los errores de tipos", async () =
   ws.cleanup();
 });
 
+test("multi_edit: varios cambios de una vez con diagnósticos, /undo, y nada en los agentes de solo lectura", async () => {
+  const mock = await startMock(({ body }) => {
+    if (lastMessage(body).role === "user") {
+      return {
+        tools: [
+          { name: "read_file", args: { path: "src/a.ts" } },
+          {
+            name: "multi_edit",
+            args: {
+              path: "src/a.ts",
+              edits: [
+                { old_string: "const n: number = 1;", new_string: 'const n: number = "uno";' },
+                { old_string: "const m = 2;", new_string: "const m = 3;" },
+              ],
+            },
+          },
+        ],
+      };
+    }
+    return { text: "ya" };
+  });
+  const original = "export const n: number = 1;\nexport const m = 2;\n";
+  const ws = tempWorkspace({
+    "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "ES2022", module: "NodeNext" } }),
+    "src/a.ts": original,
+  });
+  const { app, events } = makeApp(ws, mock.url);
+  await app.runPrompt({ text: "cambia los dos" }, {});
+  const first = mock.chats()[0].body;
+  assert.ok(first.tools.some((tool) => tool.function.name === "multi_edit"));
+  assert.match(contentText(first.messages[0].content), /multi_edit/);
+  const edit = events.tools.find((tool) => tool.name === "multi_edit");
+  assert.ok(!edit.isError, edit.output);
+  assert.equal(edit.summary, "src/a.ts (2 cambios)");
+  assert.equal(ws.read("src/a.ts"), 'export const n: number = "uno";\nexport const m = 3;\n');
+  // Los errores del servidor de lenguaje llegan después, como con edit_file
+  assert.match(edit.output, /src\/a\.ts:1:14 error ts2322/i);
+  await app.agent.undo();
+  assert.equal(ws.read("src/a.ts"), original);
+
+  // planear y profe no la tienen, ni se les habla de ella
+  for (const agent of ["planear", "profe"]) {
+    app.agent.setAgent(agent);
+    const before = mock.chats().length;
+    await app.runPrompt({ text: "mira" }, {});
+    const body = mock.chats()[before].body;
+    const names = body.tools.map((tool) => tool.function.name);
+    assert.ok(!names.includes("multi_edit") && !names.includes("edit_file"), `${agent}: ${names}`);
+    assert.doesNotMatch(contentText(body.messages[0].content), /multi_edit/);
+  }
+  assert.equal(ws.read("src/a.ts"), original);
+  await app.shutdown();
+  await mock.close();
+  ws.cleanup();
+});
+
 test("MCP: conecta un servidor local y el agente usa su herramienta", async () => {
   const mock = await startMock(({ body }) => {
     const last = lastMessage(body);
@@ -472,7 +528,7 @@ test("un subagente lanzado desde el modo plan tampoco puede editar", async () =>
     const last = lastMessage(body);
     if (system.includes("You are a subagent")) {
       const names = body.tools.map((t) => t.function.name);
-      return { text: `herramientas del subagente: ${names.includes("edit_file") || names.includes("bash") ? "con escritura" : "solo lectura"}` };
+      return { text: `herramientas del subagente: ${names.includes("edit_file") || names.includes("multi_edit") || names.includes("bash") ? "con escritura" : "solo lectura"}` };
     }
     if (last.role === "user") {
       return { tools: [{ name: "task", args: { description: "probar", prompt: "haz algo", subagent_type: "general" } }] };

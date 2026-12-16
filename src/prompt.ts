@@ -146,7 +146,7 @@ export function systemPrompt(root: string, options: PromptOptions): string {
   ];
   if (!agent.readOnly) {
     rules.push(
-      "To change an existing file, read it first and then use edit_file with an exact, unique old_string copied from read_file output (without the line-number prefix). Use write_file only for new files or full rewrites.",
+      `To change an existing file, read it first and then use edit_file with an exact, unique old_string copied from read_file output (without the line-number prefix)${has("multi_edit") ? "; for several changes to one file, use a single multi_edit call" : ""}. Use write_file only for new files or full rewrites.`,
       "Make the smallest change that solves the task and follows the existing style of the project.",
       "After changing code, run the relevant build, linter or tests with bash when the project has them. If the language server reports errors after your edit, fix them.",
       "Never say that code compiles, works or is finished unless you ran the build or tests in this session and they passed. If you could not run them (missing compiler, no Docker…), say clearly what is unverified. Never invent checksums, lockfiles (go.sum, package-lock.json…), hashes, versions or command output: generate them with the real tool or leave them out.",

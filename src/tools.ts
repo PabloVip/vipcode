@@ -750,7 +750,7 @@ function findTrimmed(fileLines: string[], text: string): number[] {
 // Qué decirle al modelo cuando old_string no aparece: si lo nuevo está justo donde iría el cambio, que no repita la
 // edición; si no, el trozo del fichero que más se parece, con sus números de línea, para que copie el texto exacto sin
 // otra llamada. Que lo nuevo aparezca en otra parte no dice nada: «return result;» puede estar en cualquier función
-function notFoundMessage(original: string, oldString: string, newString: string): { message: string; applied: boolean } {
+function notFoundMessage(original: string, oldString: string, newString: string): { message: string; applied: boolean; line?: number } {
   const fileLines = original.replace(/\r\n/g, "\n").split("\n");
   const wanted = oldString.replace(/\r\n/g, "\n").split("\n").filter((line) => line.trim() !== "").slice(0, 30);
   const near = closestBlock(fileLines, wanted);
@@ -761,6 +761,7 @@ function notFoundMessage(original: string, oldString: string, newString: string)
     return {
       message: `Nada que cambiar: old_string no está en el fichero y new_string ya aparece en la línea ${inPlace}, justo donde iría este cambio. Parece ya hecho: no repitas esta edición y sigue con el siguiente paso.`,
       applied: true,
+      line: inPlace,
     };
   }
   let message = "Error: old_string no aparece en el fichero (ni ignorando la sangría y los espacios de los bordes).";
@@ -882,10 +883,106 @@ function replaceInText(
   return { updated: lines.join("\n"), count: matches.length, note: " (coincidencia aproximada: se ignoraron los espacios de los bordes)" };
 }
 
+// Un cambio de edit_file, o uno de la lista de multi_edit (con los mismos nombres)
+interface TextEdit {
+  old_string?: unknown;
+  new_string?: unknown;
+  replace_all?: unknown;
+}
+
+// Lo común de edit_file y multi_edit: aplica los cambios en orden, cada uno sobre el resultado del anterior, y escribe el
+// fichero con una sola pregunta. Si uno no encaja no se escribe nada («multi»: el error dice qué cambio de la lista falló)
+async function applyEdits(ctx: ToolContext, pathArg: unknown, edits: TextEdit[], multi: boolean): Promise<ToolOutput> {
+  const file = resolvePath(ctx.root, pathArg as string | undefined, { write: true });
+  if (!fs.existsSync(file)) {
+    return { output: `Error: ${pathArg} no existe. Para crear un fichero usa write_file.`, isError: true };
+  }
+  const stale = checkFresh(ctx, file);
+  if (stale) {
+    return { output: stale, isError: true };
+  }
+  const before = fs.readFileSync(file);
+  if (before.includes(0)) {
+    return { output: `Error: ${rel(ctx.root, file)} parece un fichero binario: no se puede editar sin estropearlo.`, isError: true };
+  }
+  const { text: original, legacy } = decodeText(before);
+  // En multi_edit, cada error dice qué cambio ha fallado y que no se ha escrito nada
+  const failed = (index: number, message: string, note = ""): ToolOutput => {
+    if (!multi) {
+      return { output: message, isError: true };
+    }
+    const reason = message.replace(/^Error: /, "");
+    return {
+      output: `Error en el cambio ${index + 1} de ${edits.length}: ${reason}${note}\nNo se ha cambiado nada en el fichero: corrige ese cambio y vuelve a mandar multi_edit con toda la lista.`,
+      isError: true,
+    };
+  };
+  let updated = original;
+  let count = 0;
+  const notes = new Set<string>();
+  for (const [index, edit] of edits.entries()) {
+    const oldString = String(edit?.old_string ?? "");
+    const newString = String(edit?.new_string ?? "");
+    if (oldString === "") {
+      return failed(index, "Error: old_string está vacío. Para crear un fichero usa write_file.");
+    }
+    if (oldString === newString) {
+      // Suele pasar cuando el modelo cree que aún tiene que aplicar un cambio que ya hizo: que no lo repita
+      if (findTrimmed(updated.replace(/\r\n/g, "\n").split("\n"), oldString).length > 0) {
+        if (multi) {
+          continue;
+        }
+        return { output: "Nada que cambiar: old_string y new_string son iguales y ese texto ya está en el fichero. El cambio ya está hecho: sigue con el siguiente paso." };
+      }
+      return failed(index, "Error: old_string y new_string son iguales; no hay nada que cambiar.");
+    }
+    const result = replaceInText(updated, oldString, newString, isTrue(edit?.replace_all));
+    if ("error" in result) {
+      if (!result.error.startsWith("Error: old_string no aparece")) {
+        return failed(index, result.error);
+      }
+      const { message, applied, line } = notFoundMessage(updated, stripLineNumbers(oldString), stripLineNumbers(newString));
+      if (!multi) {
+        return { output: message, isError: !applied };
+      }
+      // Los números de línea del aviso son los del texto con los cambios anteriores de la lista ya hechos
+      if (applied) {
+        const where = index > 0 ? " (contando los cambios anteriores de la lista)" : "";
+        return failed(index, `parece ya hecho: old_string no está y new_string ya aparece en la línea ${line}${where}, justo donde iría. Quítalo de la lista.`);
+      }
+      return failed(index, message, index > 0 && /\n\d+\t/.test(message) ? "\n(Esos números de línea ya cuentan los cambios anteriores de la lista.)" : "");
+    }
+    updated = result.updated;
+    count += result.count;
+    if (result.note) {
+      notes.add(result.note);
+    }
+  }
+  if (multi && updated === original) {
+    return { output: "Nada que cambiar: con estos cambios el fichero queda como ya está. Parecen ya hechos: sigue con el siguiente paso." };
+  }
+  const bytes = legacy ? encodeLegacy(updated) : Buffer.from(updated);
+  if (!bytes) {
+    return { output: legacyError(rel(ctx.root, file)), isError: true };
+  }
+  const diff = unifiedDiff(original, updated);
+  const changes = multi ? ` (${edits.length} cambios)` : "";
+  const reply = await ctx.ask({ kind: "write", title: `Editar ${rel(ctx.root, file)}${changes}`, preview: diff, subject: rel(ctx.root, file) });
+  if (!reply.allow) {
+    return { output: rejected(reply, "la edición") };
+  }
+  recordChange(file, before, Buffer.from(bytes));
+  fs.writeFileSync(file, bytes);
+  markRead(ctx, file);
+  const done = multi ? `${edits.length} cambios, ${count} sustitución/es` : `${count} sustitución/es`;
+  const output = await withDiagnostics(ctx, file, `Editado ${rel(ctx.root, file)} (${done})${[...notes].join("")}.`);
+  return { output, display: diff, stats: diffCounts(original, updated) };
+}
+
 const editFile: Tool = {
   name: "edit_file",
   description:
-    "Sustituye un texto exacto por otro en un fichero. old_string debe aparecer exactamente una vez (incluye contexto para que sea único) salvo que uses replace_all. Lee el fichero con read_file antes.",
+    "Sustituye un texto exacto por otro en un fichero. old_string debe aparecer exactamente una vez (incluye contexto para que sea único) salvo que uses replace_all. Lee el fichero con read_file antes. Para varios cambios en el mismo fichero usa multi_edit.",
   parameters: {
     type: "object",
     properties: {
@@ -899,53 +996,50 @@ const editFile: Tool = {
   permission: "write",
   readOnly: false,
   async run(args, ctx) {
-    const file = resolvePath(ctx.root, args.path, { write: true });
-    if (!fs.existsSync(file)) {
-      return { output: `Error: ${args.path} no existe. Para crear un fichero usa write_file.`, isError: true };
-    }
-    const stale = checkFresh(ctx, file);
-    if (stale) {
-      return { output: stale, isError: true };
-    }
-    const before = fs.readFileSync(file);
-    if (before.includes(0)) {
-      return { output: `Error: ${rel(ctx.root, file)} parece un fichero binario: no se puede editar sin estropearlo.`, isError: true };
-    }
-    const { text: original, legacy } = decodeText(before);
-    const oldString = String(args.old_string ?? "");
-    const newString = String(args.new_string ?? "");
-    if (oldString === "") {
-      return { output: "Error: old_string está vacío. Para crear un fichero usa write_file.", isError: true };
-    }
-    if (oldString === newString) {
-      // Suele pasar cuando el modelo cree que aún tiene que aplicar un cambio que ya hizo: que no lo repita
-      if (findTrimmed(original.replace(/\r\n/g, "\n").split("\n"), oldString).length > 0) {
-        return { output: "Nada que cambiar: old_string y new_string son iguales y ese texto ya está en el fichero. El cambio ya está hecho: sigue con el siguiente paso." };
+    return await applyEdits(ctx, args.path, [args], false);
+  },
+};
+
+const multiEdit: Tool = {
+  name: "multi_edit",
+  description:
+    "Varios cambios en un mismo fichero en una sola llamada. Cada uno funciona como edit_file y se aplica sobre el resultado del anterior. Si alguno no encaja, no se cambia nada. Lee el fichero con read_file antes.",
+  parameters: {
+    type: "object",
+    properties: {
+      path: { type: "string" },
+      edits: {
+        type: "array",
+        description: "Cambios, en orden",
+        items: {
+          type: "object",
+          properties: {
+            old_string: { type: "string", description: "Texto exacto a sustituir" },
+            new_string: { type: "string", description: "Texto nuevo" },
+            replace_all: { type: "boolean", description: "Sustituir todas las apariciones" },
+          },
+          required: ["old_string", "new_string"],
+        },
+      },
+    },
+    required: ["path", "edits"],
+  },
+  permission: "write",
+  readOnly: false,
+  async run(args, ctx) {
+    let edits = args.edits;
+    // Los modelos flojos a veces mandan la lista como texto JSON
+    if (typeof edits === "string") {
+      try {
+        edits = JSON.parse(edits);
+      } catch {
+        // se queda como está y se avisa abajo
       }
-      return { output: "Error: old_string y new_string son iguales; no hay nada que cambiar.", isError: true };
     }
-    const result = replaceInText(original, oldString, newString, isTrue(args.replace_all));
-    if ("error" in result) {
-      if (result.error.startsWith("Error: old_string no aparece")) {
-        const { message, applied } = notFoundMessage(original, stripLineNumbers(oldString), stripLineNumbers(newString));
-        return { output: message, isError: !applied };
-      }
-      return { output: result.error, isError: true };
+    if (!Array.isArray(edits) || edits.length === 0) {
+      return { output: "Error: edits tiene que ser una lista con al menos un cambio { old_string, new_string }.", isError: true };
     }
-    const bytes = legacy ? encodeLegacy(result.updated) : Buffer.from(result.updated);
-    if (!bytes) {
-      return { output: legacyError(rel(ctx.root, file)), isError: true };
-    }
-    const diff = unifiedDiff(original, result.updated);
-    const reply = await ctx.ask({ kind: "write", title: `Editar ${rel(ctx.root, file)}`, preview: diff, subject: rel(ctx.root, file) });
-    if (!reply.allow) {
-      return rejected(reply, "la edición");
-    }
-    recordChange(file, before, Buffer.from(bytes));
-    fs.writeFileSync(file, bytes);
-    markRead(ctx, file);
-    const output = await withDiagnostics(ctx, file, `Editado ${rel(ctx.root, file)} (${result.count} sustitución/es)${result.note}.`);
-    return { output, display: diff, stats: diffCounts(original, result.updated) };
+    return await applyEdits(ctx, args.path, edits, true);
   },
 };
 
@@ -1889,6 +1983,7 @@ export const CORE_TOOLS: Tool[] = [
   readFile,
   writeFile,
   editFile,
+  multiEdit,
   listDir,
   globTool,
   grepTool,
@@ -1976,6 +2071,9 @@ export function describeCall(name: string, rawArgs: string): string {
         text = `(${args.workdir}) ${text}`;
       }
       return text.slice(0, 120);
+    }
+    if (name === "multi_edit" && args.path && Array.isArray(args.edits)) {
+      return `${args.path} (${args.edits.length} cambios)`;
     }
     if (args.path && args.pattern) {
       return `${args.pattern} en ${args.path}`;
