@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **vipcode se entera solo de los modelos gratis que desaparecen.** Hasta ahora, cuando un proveedor quitaba un modelo, vipcode lo seguía probando (y perdías tiempo en cada error) hasta que salía una versión nueva sin él. Ahora la vigilancia diaria de vipcode publica cuáles del catálogo ya no existen, y vipcode descarga esa lista una vez al día en segundo plano, sin retrasar el arranque, y se los salta; en `/models` salen como «retirado». La lista solo puede quitar modelos del catálogo que trae vipcode (nunca añade proveedores, modelos ni direcciones), se ignora entera si algo no cuadra o si quitaría demasiados, y la petición no lleva nada tuyo. Los modelos que hayas puesto tú en tu configuración no se quitan nunca. Para no descargarla: `"remoteCatalog": false`.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.

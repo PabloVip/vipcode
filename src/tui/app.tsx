@@ -14,6 +14,7 @@ import { isImagePath, readClipboardImage, toDataUrl } from "../images.js";
 import { providerName, quotaFor } from "../limits.js";
 import { renderMarkdown } from "../markdown.js";
 import type { PermissionReply, PermissionRequest } from "../permissions.js";
+import { refreshRetired } from "../remote-catalog.js";
 import { NoSlotError } from "../router.js";
 import { showControl, stripControl } from "../sanitize.js";
 import { type Session, appendHistory, loadHistory, sessionMarkdownPath } from "../session.js";
@@ -988,6 +989,18 @@ function Main(props: { app: App; initial: string }) {
           }
         });
       }, CHECK_MS / 6);
+    }
+    // Una vez al día, la lista de modelos del catálogo que ya no existen (la publica la vigilancia diaria de vipcode): si
+    // cambia, se los salta desde ya
+    if (app.config.remoteCatalog !== false) {
+      void refreshRetired(app.config)
+        .then((changed) => {
+          if (changed) {
+            app.reloadProviders();
+            refresh();
+          }
+        })
+        .catch(() => {});
     }
     if (app.config.autoUpdateModels && discoveryIsStale()) {
       void app

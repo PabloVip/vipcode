@@ -1176,6 +1176,34 @@ test("vigilancia: dice qué modelos del catálogo ya no existen o no contestan, 
   await mock.close();
 });
 
+test("vigilancia: la lista de modelos retirados solo lleva los que ya no están en la lista de su proveedor", async () => {
+  const vigilar = await import("../scripts/vigilar.mjs");
+  const { CATALOG } = await import("../dist/catalog.js");
+  const { validateRetired, applicableRetired } = await import("../dist/remote-catalog.js");
+  const [big, other] = CATALOG.filter((provider) => !provider.local && provider.models.length >= 3);
+  const now = new Date("2026-12-16T06:30:00Z");
+  const gone = (model) => ({ model, detail: "ya no está en su lista de modelos", gone: true });
+  const results = [
+    // Uno que ya no está, y otros con problemas que pueden ser de la clave o del momento: esos no se publican
+    { name: big.name, problems: [gone(big.models[0].id), { model: big.models[1].id, detail: "la clave no vale" }], warnings: [{ model: big.models[2].id, detail: "límite de peticiones" }] },
+    // Si de un proveedor faltan todos, lo raro es su lista: no se retira ninguno
+    { name: other.name, problems: other.models.map((model) => gone(model.id)), warnings: [] },
+  ];
+  const previous = { formato: 1, generado: "2026-12-15T06:30:00Z", retirados: [{ proveedor: big.name, modelo: big.models[0].id, desde: "2026-12-10" }] };
+  const { list, warning } = vigilar.buildRetired(results, previous, now);
+  assert.equal(warning, null);
+  assert.deepEqual(list, { formato: 1, generado: "2026-12-16T06:30:00Z", retirados: [{ proveedor: big.name, modelo: big.models[0].id, desde: "2026-12-10" }] });
+  // Es justo lo que acepta vipcode
+  assert.ok(validateRetired(list, now.getTime()).ok && applicableRetired(list).ok);
+  // Un modelo nuevo en la lista empieza hoy; sin lista anterior, también
+  assert.equal(vigilar.buildRetired(results, null, now).list.retirados[0].desde, "2026-12-16");
+  // Si vipcode no la aceptaría (quita demasiados de golpe), se deja la anterior tal cual
+  const everywhere = CATALOG.filter((provider) => !provider.local && provider.models.length >= 2).map((provider) => ({ name: provider.name, problems: provider.models.slice(1).map((model) => gone(model.id)), warnings: [] }));
+  const kept = vigilar.buildRetired(everywhere, previous, now);
+  assert.match(kept.warning, /no publico la lista nueva de modelos retirados: quitaría/);
+  assert.deepEqual(kept.list, previous);
+});
+
 test("prueba real: qué se comprueba en cada paso, cuándo es un fallo y el informe (sin claves)", async () => {
   const real = await import("../scripts/prueba-real.mjs");
   const { redactSecrets } = await import("../dist/debug.js");

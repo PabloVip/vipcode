@@ -15,6 +15,7 @@ import { debugLog } from "./debug.js";
 import { wildcardMatch } from "./match.js";
 import { STATE_PATH, writeFileAtomic } from "./paths.js";
 import type { Ranking } from "./ranking.js";
+import { retiredModels } from "./remote-catalog.js";
 import { couldBeTextCall, parseTextCalls } from "./textcalls.js";
 
 // Una combinación proveedor + modelo
@@ -518,6 +519,8 @@ export class Router {
   tokenFactor: number | null = null;
   // Slots descartados durante esta ejecución (clave mala…)
   skipped = new Set<string>();
+  // Modelos del catálogo que ya no existen según la vigilancia diaria de vipcode («proveedor/modelo» → desde cuándo)
+  retired = new Map<string, string>();
   // Si no es null, se usa ese slot primero
   pinned: string | null = null;
   lastSlot: Slot | null = null;
@@ -578,7 +581,29 @@ export class Router {
       }
     }
     this.allSlots = this.sortSlots(slots);
+    this.retired = this.loadRetired();
     this.applyFavorites();
+  }
+
+  // Los retirados que se saltan: no los que has puesto tú en tu config, y nunca todos (si no quedara ninguno, se ignora
+  // la lista: es mejor probar un modelo que quizá ya no existe que quedarse sin ninguno)
+  private loadRetired(): Map<string, string> {
+    const retired = retiredModels(this.config);
+    for (const provider of this.config.providers || []) {
+      for (const model of Array.isArray(provider?.models) ? provider.models : []) {
+        retired.delete(`${provider.name}/${model?.id}`);
+      }
+    }
+    if (retired.size > 0 && this.allSlots.length > 0 && this.allSlots.every((slot) => retired.has(slot.key))) {
+      debugLog("modelos retirados: ignoro la lista, quitaría todos tus modelos");
+      return new Map();
+    }
+    return retired;
+  }
+
+  // Descartado en esta ejecución o retirado
+  private unusable(slot: Slot): boolean {
+    return this.skipped.has(slot.key) || this.retired.has(slot.key);
   }
 
   favorites(): string[] {
@@ -868,6 +893,10 @@ export class Router {
       if (this.skipped.has(slot.key)) {
         status = "descartado (clave inválida)";
         available = false;
+      } else if (this.retired.has(slot.key)) {
+        const since = this.retired.get(slot.key);
+        status = `retirado: ya no existe${since ? ` (desde el ${new Date(`${since}T12:00:00Z`).toLocaleDateString()})` : ""}`;
+        available = false;
       } else if (unsupportedUntil > now) {
         status = `no disponible hasta ${new Date(unsupportedUntil).toLocaleDateString()}`;
         available = false;
@@ -919,7 +948,7 @@ export class Router {
   private candidates(estTokens: number, excluded: Set<string>, needsVision: boolean, needsTools: boolean, prefer?: string): Slot[] {
     const now = Date.now();
     let list = this.slots.filter((slot) => {
-      if (this.skipped.has(slot.key) || excluded.has(slot.key)) {
+      if (this.unusable(slot) || excluded.has(slot.key)) {
         return false;
       }
       if ((this.unsupported[slot.key] || 0) > now || (this.cooldowns[slot.key] || 0) > now) {
@@ -957,7 +986,7 @@ export class Router {
     const now = Date.now();
     let soonest = Infinity;
     for (const slot of this.slots) {
-      if (this.skipped.has(slot.key) || excluded.has(slot.key) || this.effectiveContext(slot) < estTokens) {
+      if (this.unusable(slot) || excluded.has(slot.key) || this.effectiveContext(slot) < estTokens) {
         continue;
       }
       if ((needsVision && !slot.model.vision) || (needsTools && slot.model.tools === false)) {
@@ -980,7 +1009,7 @@ export class Router {
   contextOptions(needsTools = false): { key: string; context: number; waitMs: number }[] {
     const now = Date.now();
     return this.slots
-      .filter((slot) => !this.skipped.has(slot.key) && (this.unsupported[slot.key] || 0) <= now && !(needsTools && slot.model.tools === false))
+      .filter((slot) => !this.unusable(slot) && (this.unsupported[slot.key] || 0) <= now && !(needsTools && slot.model.tools === false))
       .map((slot) => ({ key: slot.key, context: this.effectiveContext(slot), waitMs: Math.max(0, (this.cooldowns[slot.key] || 0) - now) }));
   }
 
@@ -1007,7 +1036,7 @@ export class Router {
     let messages = request.messages;
     const needsTools = Boolean(request.tools && request.tools.length > 0);
     let needsVision = hasImages(messages);
-    if (needsVision && !this.slots.some((slot) => slot.model.vision && !this.skipped.has(slot.key))) {
+    if (needsVision && !this.slots.some((slot) => slot.model.vision && !this.unusable(slot))) {
       messages = stripImages(messages);
       needsVision = false;
       handlers.onNotice?.("Ningún modelo configurado acepta imágenes; las envío sin ellas.");
