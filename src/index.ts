@@ -14,6 +14,7 @@ import { isImagePath, toDataUrl } from "./images.js";
 import { doctorReport } from "./doctor.js";
 import { limitsReport } from "./limits.js";
 import { LEGAL_NOTICE, REPO_URL, VERSION } from "./meta.js";
+import { createNotifier } from "./notify.js";
 import { NoSlotError } from "./router.js";
 import { appendHistory, exportMarkdown, listSessions, loadSession, saveExport } from "./session.js";
 import { showLine } from "./sanitize.js";
@@ -439,7 +440,18 @@ async function plainLoop(app: App, options: Options, root: string) {
   };
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: Boolean(process.stdin.isTTY), completer });
   let current: AbortController | null = null;
-  app.promptPermission = plainPermissionPrompt(() => rl, () => app.grants, () => current?.signal);
+  // Avisos de la terminal al terminar una tarea larga o al preguntarte algo si llevas un rato sin escribir
+  const notifier = createNotifier(app.config);
+  const askPermission = plainPermissionPrompt(() => rl, () => app.grants, () => current?.signal);
+  app.promptPermission = async (request) => {
+    const stopNotice = notifier?.waiting();
+    try {
+      return await askPermission(request);
+    } finally {
+      stopNotice?.();
+      notifier?.activity();
+    }
+  };
   app.agent.events = plainEvents({ showReasoning: app.config.showReasoning });
   void app.startMcp();
 
@@ -452,6 +464,7 @@ async function plainLoop(app: App, options: Options, root: string) {
   };
   // /exit también mientras trabaja: se lee aunque nadie esté esperando una línea
   rl.on("line", (line) => {
+    notifier?.activity();
     if (current && /^\/(exit|quit)\s*$/.test(line.trim())) {
       leave();
     }
@@ -474,8 +487,11 @@ async function plainLoop(app: App, options: Options, root: string) {
 
   const runTask = async (text: string, runOptions: { agent?: string; model?: string; subtask?: boolean } = {}, images: string[] = []) => {
     current = new AbortController();
+    const signal = current.signal;
+    const started = Date.now();
+    notifier?.activity();
     try {
-      await app.runPrompt({ text, images }, runOptions, current.signal);
+      await app.runPrompt({ text, images }, runOptions, signal);
     } catch (err) {
       if (current.signal.aborted) {
         // cancelado por el usuario
@@ -486,6 +502,9 @@ async function plainLoop(app: App, options: Options, root: string) {
       }
     } finally {
       current = null;
+    }
+    if (!signal.aborted) {
+      notifier?.finished(started);
     }
     const tip = app.lowQuotaTip();
     if (tip) {

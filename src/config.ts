@@ -214,6 +214,11 @@ export interface Config {
   showReasoning: boolean;
   // La interfaz elegida con /interfaz: completa, compacta, zen o criaturas ("" es la de serie, la completa)
   interfaz: string;
+  // Avisar cuando termina una tarea larga o te espera una pregunta: "auto" (notificación de la terminal o pitido), "bell"
+  // (solo el pitido) u "off"
+  notify: string;
+  // Lo que tiene que durar la tarea, sin que toques la terminal, para avisar (segundos)
+  notifyAfterSeconds: number;
 }
 
 export const DEFAULT_PERMISSION: PermissionConfig = {
@@ -266,6 +271,8 @@ export const DEFAULT_CONFIG: Config = {
   skills: { enabled: true, paths: [], disabled: [], external: true },
   showReasoning: true,
   interfaz: "",
+  notify: "auto",
+  notifyAfterSeconds: 30,
 };
 
 // Proveedor de internet que se puede usar sin clave (los locales no cuentan)

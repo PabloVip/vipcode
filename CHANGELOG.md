@@ -7,6 +7,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 ### Añadido
 
 - **Varios cambios en un fichero, en un solo paso.** Antes, cambiar cinco sitios de un fichero eran cinco llamadas al modelo, y con los cupos gratis cada una cuenta. Ahora el agente puede hacerlos todos de una vez: te pregunta una sola vez enseñando el cambio entero, y si alguno no encaja no se toca nada y le dice cuál ha fallado. Por lo demás funciona como editar un cambio suelto (permisos, `/undo`, los errores del servidor de lenguaje, la codificación del fichero), y los agentes que no editan (`planear`, `profe` o uno tuyo con `edit: false`) tampoco pueden usarla.
+- **Avisos cuando no estás mirando.** Si una tarea dura más de 30 s y no has tocado la terminal, vipcode te avisa al terminar; y si se queda esperando tu permiso, también. Usa la notificación de tu terminal (iTerm2, WezTerm, Ghostty, Windows Terminal, kitty, foot, Konsole…) o, si no la reconoce o estás en tmux o screen, el pitido. Si la terminal dice que la tienes delante, no avisa. Se cambia con `"notify"` (`"auto"`, `"bell"` u `"off"`) y `"notifyAfterSeconds"` en tu configuración. El aviso es siempre un texto fijo de vipcode, nunca algo que escriba el modelo.
 
 ### Corregido
 
