@@ -7,6 +7,7 @@ import type {
   ChatCompletionTool,
 } from "openai/resources/chat/completions";
 import { type AgentDefinition, MAIN_AGENT, agentName, subagents, toolEnabled } from "./agents.js";
+import { forgetJobReports, takeJobReports } from "./background.js";
 import type { Config } from "./config.js";
 import {
   SUMMARY_SHARE,
@@ -346,6 +347,7 @@ export class Agent {
     this.session = session;
     this.readTimes.clear();
     this.pendingNote = "";
+    forgetJobReports();
     this.viewNotice = "";
     this.lastTokens = 0;
     this.touched.clear();
@@ -958,6 +960,11 @@ export class Agent {
       this.session.turns.push(turn);
       this.session.redo = [];
       this.session.agent = this.agent.name;
+      // Lo que dejó en segundo plano y ha terminado mientras no trabajaba: se le cuenta con este mensaje
+      const reports = takeJobReports();
+      if (reports) {
+        this.pendingNote += `${reports}\n\n`;
+      }
       this.session.messages.push(this.buildUserMessage(input));
       this.logEntry({ role: "user", text: input.display ?? input.text, images: input.images?.length || undefined });
       saveSession(this.session);
@@ -1090,6 +1097,13 @@ export class Agent {
           this.logEntry({ role: "user", text: queued.text, images: queued.images?.length || undefined });
         }
         this.events.onInfo?.("(mensaje entregado al agente)");
+        saveSession(this.session);
+      }
+
+      // Lo que dejó en segundo plano y ha terminado mientras trabajaba en otra cosa: se le cuenta antes del siguiente paso
+      const reports = takeJobReports();
+      if (reports) {
+        this.session.messages.push({ role: "user", content: reports });
         saveSession(this.session);
       }
     }

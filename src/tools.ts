@@ -1395,14 +1395,22 @@ const bashTool: Tool = {
         env: environment(shell),
         timeoutMs: args.timeout_ms > 0 ? timeout : undefined,
       });
-      await waitForJob(job, BACKGROUND_START_MS, ctx.signal, false);
+      // Mientras lo espera, si termina lo ve aquí el agente: no hace falta avisar a nadie
+      job.attended++;
+      try {
+        await waitForJob(job, BACKGROUND_START_MS, ctx.signal, false);
+      } finally {
+        job.attended--;
+      }
       // Esc mientras arranca: lo has cancelado. Después ya no le afecta: para eso está en segundo plano
       if (ctx.signal?.aborted && job.finished === null) {
+        job.reported = true;
         void stopJob(job);
         return "Cancelado por el usuario";
       }
       const body = truncate(readJob(job).trim()) || "(sin salida)";
       if (job.finished !== null) {
+        job.reported = true;
         return `Código de salida: ${job.code} (ha terminado enseguida: ya no está en marcha)\n${body}`;
       }
       return `En marcha en segundo plano con el id ${job.id}; se para al cerrar vipcode. Con la herramienta background ves lo que escribe (action: "output") y lo paras (action: "stop").\nSalida hasta ahora:\n${body}`;
@@ -1481,12 +1489,22 @@ const backgroundTool: Tool = {
     }
     if (action === "stop") {
       await stopJob(job);
+      job.reported = true;
       return describeJob(job);
     }
     if (args.wait_ms > 0) {
-      await waitForJob(job, Math.min(Number(args.wait_ms), BACKGROUND_WAIT_MS), ctx.signal, true);
+      job.attended++;
+      try {
+        await waitForJob(job, Math.min(Number(args.wait_ms), BACKGROUND_WAIT_MS), ctx.signal, true);
+      } finally {
+        job.attended--;
+      }
     }
     const text = readJob(job).trim();
+    // Ya ha visto cómo terminó y lo que escribió: no hace falta avisarle
+    if (job.finished !== null) {
+      job.reported = true;
+    }
     return `${describeJob(job)}\n${text ? truncate(text) : "(no ha escrito nada nuevo)"}`;
   },
 };

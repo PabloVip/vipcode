@@ -161,7 +161,7 @@ export function systemPrompt(root: string, options: PromptOptions): string {
     );
   }
   if (has("background")) {
-    rules.push("For a long task that ends by itself (a big test suite or build), you can use bash with background: true and check it with the background tool (action \"output\", with wait_ms). Stop it when you no longer need it.");
+    rules.push("For a long task that ends by itself (a big test suite or build), you can use bash with background: true and check it with the background tool (action \"output\", with wait_ms); when it ends, vipcode tells you in a message. Stop it when you no longer need it.");
   }
   rules.push(
     "Call several tools in one turn when they are independent.",

@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Te enteras de cuándo termina lo que el agente deja en segundo plano.** Antes, si unas pruebas largas o un build terminaban (o se caían) nadie lo sabía hasta mirar `/procesos`. Ahora vipcode te avisa con su código de salida (o la señal, si se ha caído) y lo que ha durado, y se lo cuenta al agente con las últimas líneas que escribió: enseguida si está trabajando o, si no, junto con tu próximo mensaje (no se pone a trabajar por su cuenta). `/procesos` enseña también los que han terminado hace poco y cómo acabaron, `vipcode run` dice lo que quedaba en marcha al terminar, y al cerrar vipcode, que los para todos, no sale ningún aviso falso.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.

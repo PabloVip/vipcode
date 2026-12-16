@@ -205,7 +205,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/tutorial` | Learn the basics in 5 steps, in a practice folder |
 | `/interfaz` | Choose how vipcode looks: full screen, compact, zen or creatures |
 | `/usage` | Tokens used and what happened in the conversation: models, model switches, stuck models and errors (just counts) |
-| `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it and stop it |
+| `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it, stop it and see how the recently finished ones ended |
 | `/mcp [login\|logout <server>]`, `/lsp` | Status of MCP and language servers; sign in or out of the MCP servers that require it |
 | `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets) |
 | `/reset-limits` | Forget the saved provider pauses |
@@ -348,7 +348,7 @@ After every edit, it passes the model the errors found by the language server: f
 - **Your keys.** The MCP and language servers vipcode starts don't get your keys: if one of their packages were compromised, it couldn't take them. "Always yes to this command" doesn't apply either if the command writes to a file (`>`) or contains `$(…)`: that's always asked.
 - **Summaries.** Long-conversation summaries are written by a model from everything before (including websites or command outputs), so they're marked as context, not as your instructions.
 - **Files with secrets.** What the agent reads is sent to the model, which may belong to a provider with no account. So `.env`, `.ssh`, `.aws`, `.npmrc`, `*.pem`, `*.key` and the like aren't read without asking, not even with `/yolo` (`permission.secrets` changes this), and `grep` doesn't show what's in them. If you attach them yourself with `@`, it doesn't ask: you're the one asking.
-- **Background commands.** What the agent leaves running (a server, a watcher) is approved like any other command, shows in the bottom bar and in `/procesos`, and stops when you close vipcode. What you approved for one folder doesn't apply to another.
+- **Background commands.** What the agent leaves running (a server, a watcher) is approved like any other command, shows in the bottom bar and in `/procesos`, and stops when you close vipcode. When it ends (fine, with an error or because it crashed) vipcode tells you its exit code and how long it ran, and the agent gets the last lines it wrote: right away if it is working, or else with your next message. What you approved for one folder doesn't apply to another.
 - **Your data.** vipcode sends no usage data: the counts in `/usage` stay on your computer and `/bug` only puts them in the form that you review and send. It only talks to the AI providers you use, the websites the agent looks up, your MCP servers, LLM Stats if you give it your key and, at most once an hour, npm and GitHub to check for a new version.
 - **Free plans.** Keyless providers and several free plans may store what you send or use it to train their models. Don't send passwords or confidential code; for that, use a local model (Ollama, LM Studio) and set `"keyless": false` in the configuration.
 

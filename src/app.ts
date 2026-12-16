@@ -26,7 +26,7 @@ import { cleanForClipboard, copyToClipboard, lastCodeBlock } from "./clipboard.j
 import { bugReportUrl, doctorReport, gitAdvice } from "./doctor.js";
 import { type Session, deleteSession, listSessions, newSession, saveExport, saveSession, sessionMarkdownPath, statsReport } from "./session.js";
 import { Snapshots } from "./snapshot.js";
-import { allJobs, jobState, runningJobs, stopAllJobs, stopJob } from "./background.js";
+import { type BackgroundJob, allJobs, jobAgo, jobFailed, jobState, jobSummary, onJobFinished, runningJobs, stopAllJobs, stopJob } from "./background.js";
 import { spawnGroup, stopAllProcesses, watchChild } from "./process.js";
 import { commandShell, findProgram } from "./shell.js";
 import { type UpdateStep, compareVersions, updateVipcode } from "./update.js";
@@ -187,6 +187,10 @@ export class App {
   tutorialStep: number | null = null;
   // Proveedores a los que ya se les ha sugerido otra cuenta porque se les acaban las peticiones (una vez cada uno)
   private quotaTips = new Set<string>();
+  // Cómo enseña la interfaz que ha terminado algo que el agente dejó en segundo plano («failed»: ha ido mal). La de serie usa
+  // los avisos del agente; la interfaz completa lo pone en el historial sin cortar lo que se está escribiendo
+  jobNotice: (text: string, failed: boolean) => void = (text, failed) => (failed ? this.agent.events.onNotice?.(text) : this.agent.events.onInfo?.(text));
+  private unwatchJobs = onJobFinished((job) => this.jobFinished(job));
   // La interfaz pone aquí cómo preguntar los permisos
   promptPermission: (request: PermissionRequest, agent: AgentDefinition) => Promise<PermissionReply> = async () => ({
     allow: false,
@@ -503,7 +507,20 @@ export class App {
     }
   }
 
+  // Ha terminado algo que dejó el agente en segundo plano sin que nadie lo estuviera esperando: te lo dice (y queda en el
+  // historial de la conversación). Si lo has parado tú, o el agente, ya lo sabéis
+  private jobFinished(job: BackgroundJob) {
+    if (job.stopped && !job.timedOut) {
+      return;
+    }
+    const failed = jobFailed(job);
+    const text = `Segundo plano: ${jobSummary(job)}`;
+    this.agent.logEntry({ role: "info", text });
+    this.jobNotice(this.agent.running ? text : `${text} (el agente lo sabrá con tu próximo mensaje)`, failed);
+  }
+
   async shutdown() {
+    this.unwatchJobs();
     saveSession(this.agent.session);
     // Con límite: un servidor MCP o de lenguaje que no contesta no puede impedir que vipcode se cierre. Lo que quede lo para
     // process.ts al salir
@@ -1325,7 +1342,14 @@ export class App {
           ui.info("No hay nada en segundo plano. Aquí sale lo que el agente deja en marcha, como unas pruebas largas.");
           return {};
         }
-        ui.block(jobs.map((job) => `  ${job.id.padEnd(6)} ${jobState(job).padEnd(28)} ${showControl(`${job.workdir ? `(en ${job.workdir}) ` : ""}${job.command}`).slice(0, 100)}`).join("\n"));
+        const line = (job: BackgroundJob) => `  ${job.id.padEnd(6)} ${`${jobState(job)}${job.finished !== null ? ` (${jobAgo(job)})` : ""}`.padEnd(40)} ${showControl(`${job.workdir ? `(en ${job.workdir}) ` : ""}${job.command}`).slice(0, 100)}`;
+        // Primero lo que sigue en marcha; después lo que ha terminado, lo último arriba
+        const done = jobs.filter((job) => job.finished !== null).sort((a, b) => b.finished! - a.finished!);
+        const parts = [...runningJobs().map(line)];
+        if (done.length > 0) {
+          parts.push(`${parts.length > 0 ? "\n" : ""}  Terminados hace poco:`, ...done.map(line));
+        }
+        ui.block(parts.join("\n"));
         if (runningJobs().length > 0) {
           ui.info("/procesos parar los para todos; /procesos parar bg1, solo ese. Al cerrar vipcode se paran solos.");
         }

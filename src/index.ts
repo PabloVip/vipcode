@@ -7,6 +7,7 @@ import readline from "node:readline/promises";
 import pc from "picocolors";
 import { agentName } from "./agents.js";
 import { App, BUILTIN_COMMANDS, type RunOptions, type UiAdapter } from "./app.js";
+import { jobSummary, runningJobs } from "./background.js";
 import { setInterruptHandler } from "./process.js";
 import { removeAuth } from "./auth.js";
 import { configNotices, loadConfig } from "./config.js";
@@ -417,6 +418,12 @@ async function runOnce(app: App, options: Options, root: string) {
       process.exitCode = 1;
     }
   } finally {
+    // Lo que el agente dejó en marcha se para al terminar: que quede dicho (y en la conversación guardada)
+    for (const job of runningJobs()) {
+      const text = `Segundo plano: ${jobSummary(job)}; se para porque vipcode run ha terminado`;
+      app.agent.logEntry({ role: "info", text });
+      ui.notice(text);
+    }
     rl.close();
   }
 }
