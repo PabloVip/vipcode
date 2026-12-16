@@ -744,6 +744,28 @@ test("vipcode doctor: qué funciona y qué falta, sin enseñar las claves", asyn
   ws.cleanup();
 });
 
+test("vipcode doctor dice qué servidores de lenguaje no arrancan hasta que confías en la carpeta, y vipcode trust vale también sin configuración", async () => {
+  const mock = await startMock(() => ({ status: 404, json: {} }));
+  const ws = tempWorkspace({ "main.rs": "fn main() {}\n" });
+  ws.writeConfig({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false });
+  // Un rust-analyzer instalado en el ordenador (que no hace nada): ejecutaría los build.rs de la carpeta
+  const bin = path.join(ws.dir, "bin");
+  fs.mkdirSync(bin);
+  const name = process.platform === "win32" ? "rust-analyzer.cmd" : "rust-analyzer";
+  fs.writeFileSync(path.join(bin, name), process.platform === "win32" ? "@exit /b 0\r\n" : "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, VIPCODE_UPDATE_URL: `${mock.url}/gh`, VIPCODE_REGISTRY_URL: `${mock.url}/npm` };
+  let result = await runVip(["doctor"], { cwd: ws.proj, home: ws.home, env });
+  assert.match(result.output, /Hasta que confíes en esta carpeta no arranco los que pueden ejecutar código de ella: .*rust-analyzer \(ejecuta sus build\.rs y sus macros\).*Si te fías, vipcode trust/, result.output);
+  result = await runVip(["trust"], { cwd: ws.proj, home: ws.home, env });
+  assert.match(result.output, /confías en esta carpeta/);
+  result = await runVip(["doctor"], { cwd: ws.proj, home: ws.home, env });
+  assert.doesNotMatch(result.output, /Hasta que confíes/);
+  result = await runVip(["untrust"], { cwd: ws.proj, home: ws.home, env });
+  assert.match(result.output, /ni arranco los servidores de lenguaje/);
+  await mock.close();
+  ws.cleanup();
+});
+
 test("si se cierra vipcode (por ejemplo cerrando la ventana de la terminal), se paran los comandos que estaban en marcha", { skip: process.platform === "win32" && "en Windows lo para la propia consola" }, async () => {
   // Un comando que lanza un programa que apunta su número de proceso y se queda esperando
   const command = `node -e "require('fs').writeFileSync('largo.pid', String(process.pid)); setInterval(() => {}, 1000)" && echo fin`;

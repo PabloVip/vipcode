@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { type PermissionAction, type PermissionConfig, deepMerge } from "./config.js";
 import { wildcardMatch } from "./match.js";
-import { HOME_DIR, INSTALL_DIR } from "./paths.js";
+import { HOME_DIR, INSTALL_DIR, isInside } from "./paths.js";
 import { mentionsSecret } from "./secrets.js";
 import { splitArgs } from "./shell.js";
 
@@ -207,14 +207,14 @@ const RISKY_GIT = /\b(difftool|mergetool)\b|--(no-index|ext-diff|extcmd|textconv
 // Rutas que salen del proyecto: absolutas, ~, .., la carpeta personal
 const OUTSIDE_PATH = /^(\/|~|\.\.([/\\]|$)|[a-z]:[/\\]|\\\\|\$home\b|\$\{home\}|%userprofile%|\$env:)/i;
 
-// La configuración de git y sus hooks: lo que se escriba ahí se ejecuta después, cuando uses git
-export function touchesGitInternals(kind: Permission, subject: string): boolean {
-  const text = subject.replace(/\\/g, "/").toLowerCase();
+// La configuración de git y sus hooks: lo que se escriba ahí se ejecuta después, cuando uses git. Con «root» se mira
+// también el disco (repositorios anidados, enlaces, core.hooksPath); «workdir» es la carpeta donde se ejecuta el comando
+export function touchesGitInternals(kind: Permission, subject: string, root?: string, workdir?: string): boolean {
   if (kind === "write") {
-    return /^\.git(\/|$)/.test(text);
+    return gitInternalPath(subject, root, { writing: true });
   }
   if (kind === "bash") {
-    return /\.git\/(hooks|config|info\/attributes)\b/.test(text) || /\bgit\s+(-c\s+\S+\s+)*config\b/.test(text) || /core\.(hookspath|fsmonitor|sshcommand|pager|editor)/.test(text);
+    return gitCommandRisk(subject, root, workdir);
   }
   return false;
 }
@@ -224,6 +224,215 @@ export function touchesGitInternals(kind: Permission, subject: string): boolean 
 // usaría hasta que volvieras a confiar en la carpeta (trust.ts)
 export function touchesVipcodeConfig(kind: Permission, subject: string): boolean {
   return kind === "write" && /^(\.\/)?(vipcode\.json|\.vipcode\/config\.json)$/i.test(subject.replace(/\\/g, "/"));
+}
+
+// Lo que hace que git ejecute programas sin que se lo pidas: la carpeta .git (o el fichero .git que apunta a otra, en
+// submódulos y worktrees), .gitmodules y las carpetas de hooks que se suelen poner en core.hooksPath (husky y otros)
+const GIT_NAMES = [".git", ".gitmodules", ".husky", ".githooks"];
+// Caracteres invisibles que el sistema de ficheros de los Mac antiguos (HFS+) ignora: «.g\u200cit» es .git
+const IGNORABLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+// Un trozo de ruta como lo entiende el sistema: sin distinguir mayúsculas (macOS y Windows), sin los puntos y espacios
+// del final ni los flujos de NTFS (para Windows «.git.» y «.git::$INDEX_ALLOCATION» son .git) y con los nombres cortos
+// de Windows («GIT~1» es .git)
+function cleanSegment(segment: string): string {
+  let text = segment.toLowerCase().replace(IGNORABLE, "");
+  if (text === "." || text === "..") {
+    return text;
+  }
+  text = text.replace(/:.*$/, "").replace(/[. ]+$/, "");
+  const short = /^([^.~]{1,6})~\d+$/.exec(text);
+  if (short) {
+    return GIT_NAMES.find((name) => name.slice(1).startsWith(short[1])) || text;
+  }
+  return text;
+}
+
+// ¿Un comodín («.g?t», «.gi[t]», «.g*») que puede ser uno de esos nombres? Un «*» solo no cuenta: sería cualquier comando
+function globReachesGit(segment: string): boolean {
+  if (!/[*?[]/.test(segment) || /^\*+$/.test(segment)) {
+    return false;
+  }
+  const source = segment
+    .replace(/\[[^\]]*\]?/g, "\u0000")
+    .split("")
+    .map((letter) => (letter === "\u0000" || letter === "?" ? "." : letter === "*" ? ".*" : letter.replace(/[.+^${}()|\\]/g, "\\$&")))
+    .join("");
+  const pattern = new RegExp(`^${source}$`);
+  return GIT_NAMES.some((name) => pattern.test(name));
+}
+
+// ¿La ruta pasa por alguno de esos nombres? (con / o con \, «./», «..» o mayúsculas, da igual)
+function namesGitPath(file: string, globs = false): boolean {
+  return file
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((segment) => GIT_NAMES.includes(cleanSegment(segment)) || (globs && globReachesGit(segment.toLowerCase())));
+}
+
+// Ruta real siguiendo los enlaces simbólicos, aunque el final todavía no exista
+function realPath(file: string): string {
+  const missing: string[] = [];
+  let current = file;
+  for (let i = 0; i < 100; i++) {
+    try {
+      return path.join(fs.realpathSync.native(current), ...missing.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        break;
+      }
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+  return file;
+}
+
+function statOf(file: string): fs.Stats | null {
+  try {
+    return fs.statSync(file);
+  } catch {
+    return null;
+  }
+}
+
+// La carpeta interna de un repositorio, aunque no se llame .git: un repositorio «desnudo» metido en el proyecto o la
+// carpeta a la que apunta un fichero .git («gitdir: …»). Git la reconoce por su HEAD y sus objects, refs o config.
+// «adding» es lo que se va a crear en ella: si un fichero nuevo la completa, también cuenta
+function looksLikeGitDir(dir: string, adding?: string): boolean {
+  const has = (name: string, folder: boolean) => {
+    if (adding === name.toLowerCase()) {
+      return true;
+    }
+    const stat = statOf(path.join(dir, name));
+    return stat !== null && (folder ? stat.isDirectory() : stat.isFile());
+  };
+  return has("HEAD", false) && (has("config", false) || has("objects", true) || has("refs", true) || has("commondir", false));
+}
+
+// Carpetas de hooks de un repositorio (core.hooksPath en su configuración o en la tuya; relativa, es desde el repositorio)
+function hooksPaths(repo: string, gitEntry: string): string[] {
+  let gitDir = gitEntry;
+  const configs: string[] = [];
+  try {
+    if (fs.statSync(gitEntry).isFile()) {
+      const pointer = /gitdir:\s*(.+)/.exec(fs.readFileSync(gitEntry, "utf8"));
+      gitDir = pointer ? path.resolve(repo, pointer[1].trim()) : "";
+    }
+    if (gitDir) {
+      configs.push(path.join(gitDir, "config"), path.join(gitDir, "config.worktree"));
+      const common = statOf(path.join(gitDir, "commondir")) ? fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim() : "";
+      if (common) {
+        configs.push(path.join(path.resolve(gitDir, common), "config"));
+      }
+    }
+  } catch {
+    // no se puede leer: no hay hooksPath que mirar
+  }
+  const home = os.homedir();
+  configs.push(path.join(home, ".gitconfig"), path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config"));
+  const found: string[] = [];
+  for (const config of configs) {
+    let section = "";
+    let text = "";
+    try {
+      text = fs.readFileSync(config, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const header = /^\s*\[\s*([^\]\s"]+)/.exec(line);
+      if (header) {
+        section = header[1].toLowerCase();
+        continue;
+      }
+      const value = /^\s*hookspath\s*=\s*"?([^"#;]*)"?/i.exec(line);
+      if (section === "core" && value && value[1].trim() !== "") {
+        const hooks = value[1].trim().replace(/^~(?=[/\\]|$)/, home);
+        found.push(path.resolve(repo, hooks));
+      }
+    }
+  }
+  return found;
+}
+
+// ¿Escribir en esta ruta (relativa al proyecto, o una palabra de un comando) puede hacer que git ejecute programas después?
+// Con «root» se mira además el disco: enlaces simbólicos, core.hooksPath y carpetas internas de git con otro nombre
+export function gitInternalPath(subject: string, root?: string, options: { writing?: boolean; cwd?: string; globs?: boolean } = {}): boolean {
+  if (namesGitPath(subject, options.globs)) {
+    return true;
+  }
+  if (!root) {
+    return false;
+  }
+  const base = path.resolve(root, options.cwd || ".");
+  const file = path.resolve(base, process.platform === "win32" ? subject : subject.replace(/\\/g, "/"));
+  const realRoot = realPath(root);
+  const real = realPath(file);
+  const inside = isInside(file, root) || isInside(real, realRoot);
+  // Un enlace simbólico del proyecto que lleva a .git
+  if (inside && namesGitPath(path.relative(realRoot, real))) {
+    return true;
+  }
+  // Los hooks de cada repositorio que la contiene (también uno anidado o el de una carpeta superior)
+  for (let dir = path.dirname(real); ; dir = path.dirname(dir)) {
+    const entry = path.join(dir, ".git");
+    if (statOf(entry) && hooksPaths(dir, entry).some((hooks) => isInside(real, realPath(hooks)))) {
+      return true;
+    }
+    if (path.dirname(dir) === dir) {
+      break;
+    }
+  }
+  if (!inside || !isInside(real, realRoot)) {
+    return false;
+  }
+  // Una carpeta interna de git dentro del proyecto, aunque se llame de otra forma (o la propia ruta, si es una carpeta)
+  let child = "";
+  for (let dir = real; isInside(dir, realRoot); dir = path.dirname(dir)) {
+    if (dir !== real || statOf(real)?.isDirectory()) {
+      if (looksLikeGitDir(dir, options.writing ? child.toLowerCase() : undefined)) {
+        return true;
+      }
+    }
+    child = path.basename(dir);
+    if (path.dirname(dir) === dir) {
+      break;
+    }
+  }
+  return false;
+}
+
+// Opciones de git que van antes del subcomando
+const GIT_OPTIONS = String.raw`(?:-C\s+\S+\s+|-c\s+\S+\s+|--?[\w-]+(?:=\S*)?\s+)*`;
+// Variables de entorno con las que git usa otra configuración, otra carpeta interna u otros programas
+const GIT_ENV = /\bgit_(dir|work_tree|common_dir|index_file|object_directory|config\w*|exec_path|ssh\w*|editor|sequence_editor|pager|external_diff|askpass|proxy_command|template_dir)\b/;
+
+// ¿El comando toca la configuración de git, sus hooks o su carpeta interna? Se mira cada palabra como una ruta, sin
+// comillas ni escapes (las shells las quitan: «.g''it» y «.g\it» son .git) y con las llaves como comodines
+export function gitCommandRisk(command: string, root?: string, workdir?: string): boolean {
+  // Las opciones de git distinguen mayúsculas (-C es «en esta carpeta», -c cambia la configuración); el programa no en Windows
+  const raw = command.replace(IGNORABLE, "");
+  const git = String.raw`\b[Gg][Ii][Tt](\.[Ee][Xx][Ee])?\s+${GIT_OPTIONS}`;
+  if (new RegExp(`${git}config\\b`).test(raw) || new RegExp(`${git}(-c|--config-env)\\b`).test(raw)) {
+    return true;
+  }
+  const text = raw.toLowerCase();
+  if (/core\.(hookspath|fsmonitor|sshcommand|pager|editor|gitproxy|askpass)/.test(text) || GIT_ENV.test(text)) {
+    return true;
+  }
+  if (workdir && gitInternalPath(workdir, root)) {
+    return true;
+  }
+  let clean = text.replace(/['"`^]/g, "").replace(/\$\{[^}]*\}|\$\w+/g, "*");
+  // {a,b} se expande a varias palabras: lo tratamos como un comodín
+  for (let i = 0; i < 5 && /\{[^{}]*\}/.test(clean); i++) {
+    clean = clean.replace(/\{[^{}]*\}/g, "*");
+  }
+  const words = clean.split(/[\s=:;&|<>(),]+/).filter((word) => word !== "");
+  // La barra \ es un separador en Windows y un escape en bash: se mira de las dos formas
+  return words.some((word) => [word, word.replace(/\\/g, "")].some((form) => gitInternalPath(form, root, { cwd: workdir, globs: true })));
 }
 
 // Un repositorio cuya configuración local hace que git ejecute programas (filtros clean/smudge, textconv, diff
@@ -364,6 +573,8 @@ export function createAsker(
   getConfig: () => PermissionConfig,
   grants: SessionGrants,
   prompt: (request: PermissionRequest) => Promise<PermissionReply>,
+  // La carpeta del proyecto: con ella se reconocen también los repositorios anidados y las carpetas de hooks
+  root?: string,
 ): (request: PermissionRequest) => Promise<PermissionReply> {
   return async (request) => {
     const action = evaluate(getConfig(), request.kind, request.subject);
@@ -373,7 +584,8 @@ export function createAsker(
     if (request.kind === "bash" && touchesVipcode(request.subject)) {
       return prompt({ ...request, title: `${request.title} (toca la carpeta de vipcode)` });
     }
-    if (touchesGitInternals(request.kind, request.subject)) {
+    // Ni las reglas allow, ni «sí siempre», ni /yolo: solo deny lo para antes
+    if (touchesGitInternals(request.kind, request.subject, root, request.workdir)) {
       return prompt({ ...request, title: `${request.title} (toca la configuración de git: puede hacer que git ejecute programas)` });
     }
     if (touchesVipcodeConfig(request.kind, request.subject)) {

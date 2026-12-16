@@ -48,7 +48,7 @@ Uso:
   vipcode skills new <nombre>      crea una skill vacía para rellenar
   vipcode skills remove <nombre>   borra una skill instalada con vipcode
   vipcode update                   actualiza vipcode (del repositorio o a la última versión publicada)
-  vipcode trust                    confiar en la configuración que trae esta carpeta (vipcode untrust lo deshace)
+  vipcode trust                    confiar en esta carpeta y en la configuración que trae (vipcode untrust lo deshace)
   vipcode sessions                 sesiones guardadas de esta carpeta (con su número y su id)
   vipcode export [id]              guarda una sesión en Markdown (por defecto la última)
 
@@ -652,17 +652,19 @@ async function main() {
   }
   if (options.command === "trust") {
     const trust = projectTrust(root);
+    // Sin configuración también vale: es lo que deja arrancar los servidores de lenguaje que ejecutan código de la carpeta
     if (!trust.fingerprint) {
-      ui.info("Esta carpeta no trae configuración de vipcode: no hace falta confiar en ella.");
+      trustProject(root, trust);
+      ui.info("Hecho: confías en esta carpeta. vipcode arrancará también los servidores de lenguaje que ejecutan código de ella (rust-analyzer, gopls, pyright…).");
       return;
     }
     showTrust(trust);
     trustProject(root, trust);
-    ui.info("Hecho: vipcode usará esa configuración en esta carpeta. Si cambia, te volverá a preguntar.");
+    ui.info("Hecho: vipcode usará esa configuración en esta carpeta, y los servidores de lenguaje que ejecutan código de ella. Si la configuración cambia, te volverá a preguntar.");
     return;
   }
   if (options.command === "untrust") {
-    ui.info(untrustProject(root) ? "Hecho: ya no uso la configuración de esta carpeta." : "No confiabas en esta carpeta.");
+    ui.info(untrustProject(root) ? "Hecho: ya no uso la configuración de esta carpeta ni arranco los servidores de lenguaje que ejecutan su código." : "No confiabas en esta carpeta.");
     return;
   }
   if (options.command === "update") {

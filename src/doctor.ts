@@ -176,6 +176,12 @@ export async function doctorReport(app: App): Promise<string> {
   }
   const servers = installedLanguageServers();
   lines.push(note(`Servidores de lenguaje: ${servers.length > 0 ? servers.join(", ") : "ninguno"}`));
+  // Los que pueden ejecutar código de la carpeta no arrancan hasta que confías en ella: que se sepa por qué no dan errores
+  const blocked = (await app.lsp?.blockedServers()) || [];
+  if (blocked.length > 0) {
+    const list = blocked.map(({ id, reason }) => `${id} (${reason})`).join(", ");
+    lines.push(note(`Hasta que confíes en esta carpeta no arranco los que pueden ejecutar código de ella: ${list}. Si te fías, vipcode trust`));
+  }
 
   lines.push("", pc.dim("Si abres un issue, puedes pegar este informe: no lleva tus claves."));
   return lines.join("\n");

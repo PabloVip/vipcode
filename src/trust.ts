@@ -27,6 +27,10 @@ export interface ProjectTrust {
   fingerprint: string | null;
   // true si no trae nada de eso o si ya confiaste en esta misma versión
   trusted: boolean;
+  // true si has dicho que confías en esta carpeta (con «vipcode trust» o al abrirla), traiga configuración o no. Hace
+  // falta para lo que ejecuta código del proyecto aunque no venga en su configuración, como los servidores de lenguaje
+  // que cargan sus dependencias (rust-analyzer y los build.rs, por ejemplo)
+  folderTrusted: boolean;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -103,25 +107,26 @@ export function projectTrust(root: string): ProjectTrust {
     }
   }
   const files = sources.map((source) => source.file);
+  const entry = readStore()[key(root)];
   if (files.length === 0) {
-    return { files, sources, fingerprint: null, trusted: true };
+    // Si ya no trae configuración, la confianza que diste sigue valiendo: quitarla no la hace más peligrosa
+    return { files, sources, fingerprint: null, trusted: true, folderTrusted: entry !== undefined };
   }
   const parts = sources.map((source) => `${source.file}\u0000${source.text}`);
   const fingerprint = crypto.createHash("sha256").update(parts.join("\u0000\u0000")).digest("hex");
-  return { files, sources, fingerprint, trusted: readStore()[key(root)]?.fingerprint === fingerprint };
+  // Si la configuración ha cambiado desde que confiaste, tampoco vale para la carpeta hasta que vuelvas a confiar
+  const trusted = entry?.fingerprint === fingerprint;
+  return { files, sources, fingerprint, trusted, folderTrusted: trusted };
 }
 
-// Confías en la configuración que trae la carpeta tal como la has visto: si ha cambiado desde entonces, no vale y se
-// te vuelve a preguntar
+// Confías en la carpeta y en la configuración que trae tal como la has visto: si cambia después, no vale y se te vuelve
+// a preguntar. Sin configuración, se apunta igual (con la huella vacía): es confiar en la carpeta
 export function trustProject(root: string, seen: ProjectTrust = projectTrust(root)): ProjectTrust {
-  if (!seen.fingerprint) {
-    return seen;
-  }
   const store = readStore();
-  store[key(root)] = { fingerprint: seen.fingerprint, date: new Date().toISOString() };
+  store[key(root)] = { fingerprint: seen.fingerprint ?? "", date: new Date().toISOString() };
   ensureHomeDir();
   writeFileAtomic(TRUST_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
-  return { ...seen, trusted: true };
+  return { ...seen, trusted: true, folderTrusted: true };
 }
 
 export function untrustProject(root: string): boolean {

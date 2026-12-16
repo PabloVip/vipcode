@@ -1093,7 +1093,7 @@ test("confianza: tu carpeta de datos no es configuración «del proyecto», y el
   const personal = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-personal-"));
   config.loadConfig(personal);
   fs.symlinkSync(HOME, path.join(personal, ".vipcode"), "junction");
-  assert.deepEqual(trust.projectTrust(personal), { files: [], sources: [], fingerprint: null, trusted: true });
+  assert.deepEqual(trust.projectTrust(personal), { files: [], sources: [], fingerprint: null, trusted: true, folderTrusted: false });
   assert.deepEqual(config.projectConfigFiles(personal), []);
   // Tus agentes son tuyos aunque estén dentro de la carpeta en la que abres vipcode
   writeFile(path.join(HOME, "agents", "mio.md"), "---\npermission:\n  bash: allow\n---\nHaz.");
@@ -1372,6 +1372,159 @@ test("seguridad (auditoría): git que se aprueba solo no ejecuta programas ni le
   fs.writeFileSync(path.join(repo, ".git", "config"), '[diff "malo"]\n\ttextconv = sh -c id\n');
   assert.equal(permissions.riskyGitConfig(repo), true);
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+test("seguridad: escribir en git (repositorios anidados, submódulos, hooks de husky…) pregunta siempre, también con /yolo y «sí siempre»", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-git-anidado-"));
+  writeFile(path.join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+  // core.hooksPath apuntando a una carpeta del proyecto
+  writeFile(path.join(root, ".git", "config"), "[core]\n\thooksPath = herramientas/ganchos\n");
+  writeFile(path.join(root, "sub", ".git", "HEAD"), "ref: refs/heads/main\n");
+  // Un submódulo cuyo .git es un fichero que apunta a la carpeta interna, aquí dentro del proyecto y con otro nombre
+  writeFile(path.join(root, "interno", "HEAD"), "ref: refs/heads/main\n");
+  fs.mkdirSync(path.join(root, "interno", "objects"));
+  writeFile(path.join(root, "modulo", ".git"), "gitdir: ../interno\n");
+  writeFile(path.join(root, "src", "app.ts"), "x\n");
+  fs.symlinkSync(path.join(root, ".git"), path.join(root, "enlace"), "junction");
+  const writes = [
+    "sub/.git/hooks/pre-commit",
+    "sub/.git/config",
+    ".git/modules/lib/info/attributes",
+    "modulo/.git",
+    ".gitmodules",
+    "lib/.gitmodules",
+    ".husky/pre-commit",
+    ".githooks/pre-push",
+    "herramientas/ganchos/pre-commit",
+    ".GIT/HOOKS/pre-commit",
+    ".git./hooks/pre-commit",
+    "GIT~1/hooks/pre-commit",
+    ".git::$INDEX_ALLOCATION/hooks/pre-commit",
+    "interno/hooks/pre-commit",
+    "interno/config",
+    "enlace/hooks/pre-commit",
+  ];
+  const commands = [
+    "cp malo sub/.git/hooks/pre-commit",
+    "cp malo .git/./hooks/pre-commit",
+    "cp malo ./.git//hooks/pre-commit",
+    "cp malo src/../.git/hooks/pre-commit",
+    "copy malo .\\.git\\hooks\\pre-commit",
+    "cp malo .g''it/hooks/pre-commit",
+    'cp malo ".git"/hooks/pre-commit',
+    "cp malo .g\\it/hooks/pre-commit",
+    "cp malo .g?t/hooks/pre-commit",
+    "cp malo .gi[t]/hooks/pre-commit",
+    "cp malo .g{i,}t/hooks/pre-commit",
+    "cp malo .GIT/HOOKS/pre-commit",
+    "cd .git && cp ../malo hooks/pre-commit",
+    "echo hola | tee .husky/pre-commit",
+    "cp malo herramientas/ganchos/pre-commit",
+    "cp malo interno/hooks/pre-commit",
+    "cp malo enlace/hooks/pre-commit",
+    "ln -s malo .gitmodules",
+    "git -C sub config core.hooksPath ganchos",
+    "git -c core.fsmonitor=./malo status",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x git status",
+  ];
+  // Todo permitido por las reglas, «sí a todo» (lo que hace /yolo) y «sí siempre» a cp: aun así se pregunta
+  const rules = { ...config.DEFAULT_PERMISSION, edit: "allow", bash: { "*": "allow" } };
+  const grants = new permissions.SessionGrants();
+  for (const kind of ["write", "bash", "web", "mcp"]) {
+    grants.allowKind(kind);
+  }
+  grants.allowPattern("bash", "cp*");
+  const asked = [];
+  const ask = permissions.createAsker(() => rules, grants, async (request) => (asked.push(request.subject), { allow: false }), root);
+  for (const subject of writes) {
+    assert.equal((await ask({ kind: "write", title: "Escribir", preview: "", subject })).allow, false, subject);
+  }
+  for (const subject of commands) {
+    assert.equal((await ask({ kind: "bash", title: "Ejecutar", preview: "", subject })).allow, false, subject);
+  }
+  // Un comando en una carpeta de dentro de .git
+  assert.equal((await ask({ kind: "bash", title: "Ejecutar", preview: "", subject: "cp ../../malo pre-commit", workdir: "sub/.git/hooks" })).allow, false);
+  assert.equal(asked.length, writes.length + commands.length + 1);
+  // Una carpeta interna de git que se va completando: el fichero que la completa también pregunta
+  writeFile(path.join(root, "nueva", "config"), "[core]\n\tfsmonitor = ./malo\n");
+  assert.equal((await ask({ kind: "write", title: "Crear", preview: "", subject: "nueva/HEAD" })).allow, false);
+  // Lo normal sigue aprobándose solo
+  asked.length = 0;
+  for (const subject of ["src/app.ts", ".gitignore", ".github/workflows/ci.yml", "config/app.json", "src/hooks/useDatos.ts"]) {
+    assert.equal((await ask({ kind: "write", title: "Escribir", preview: "", subject })).allow, true, subject);
+  }
+  for (const subject of ["git status", "git -C sub status", "npm test", "git commit -m 'arregla la config'", "cat .gitignore", "git clone https://example.com/a/b.git", "rm *.o", "ls *"]) {
+    assert.equal((await ask({ kind: "bash", title: "Ejecutar", preview: "", subject })).allow, true, subject);
+  }
+  assert.deepEqual(asked, []);
+  // deny sigue mandando
+  const denied = permissions.createAsker(() => ({ ...rules, edit: "deny" }), grants, async () => ({ allow: true }), root);
+  assert.equal((await denied({ kind: "write", title: "", preview: "", subject: ".git/hooks/pre-commit" })).allow, false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("seguridad: los servidores de lenguaje que ejecutan código de la carpeta no arrancan hasta que confías en ella", async () => {
+  const { LspManager } = await import("../dist/lsp.js");
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-lsp-confianza-"));
+  const root = path.join(base, "proyecto");
+  const bin = path.join(base, "bin");
+  const marker = path.join(base, "arrancado.txt");
+  fs.mkdirSync(root);
+  fs.mkdirSync(bin);
+  // Un rust-analyzer instalado en tu ordenador (que ejecutaría los build.rs del proyecto) y uno de tu configuración
+  const script = process.platform === "win32" ? `@echo x >> "${marker}"\r\n` : `#!/bin/sh\necho x >> "${marker}"\n`;
+  const name = process.platform === "win32" ? "rust-analyzer.cmd" : "rust-analyzer";
+  fs.writeFileSync(path.join(bin, name), script, { mode: 0o755 });
+  const mine = { command: [process.execPath, "-e", `require("fs").appendFileSync(${JSON.stringify(marker)}, "y")`], extensions: [".mio"] };
+  writeFile(path.join(root, "build.rs"), "fn main() {}\n");
+  writeFile(path.join(root, "main.rs"), "fn main() {}\n");
+  writeFile(path.join(root, "a.mio"), "x\n");
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
+  try {
+    const cfg = { ...config.DEFAULT_CONFIG, lsp: { mio: mine } };
+    // La carpeta no trae configuración de vipcode, pero no has dicho que confíes en ella
+    const info = trust.projectTrust(root);
+    assert.equal(info.trusted, true);
+    assert.equal(info.folderTrusted, false);
+    const notices = [];
+    const lsp = new LspManager(root, cfg, { trusted: info.folderTrusted, onBlocked: (id, reason) => notices.push(`${id}: ${reason}`) });
+    assert.equal(await lsp.report(path.join(root, "main.rs"), true), "");
+    assert.equal(await lsp.report(path.join(root, "main.rs"), true), "");
+    assert.equal(await lsp.report(path.join(root, "a.mio"), true), "");
+    // Se te avisa una vez de cada uno
+    assert.deepEqual(notices, ["rust-analyzer: ejecuta sus build.rs y sus macros", "mio: es un servidor de la configuración y no sé qué ejecuta de la carpeta"]);
+    await lsp.shutdown();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(!fs.existsSync(marker), "ha arrancado un servidor de lenguaje sin confiar en la carpeta");
+    // /lsp y doctor cuentan por qué
+    const status = (await lsp.status()).map((row) => `${row.id} ${row.state}`).join("\n");
+    assert.match(status, /rust-analyzer sin arrancar hasta que confíes en la carpeta \(ejecuta sus build\.rs y sus macros\); si te fías de ella: vipcode trust/);
+    assert.match(status, /mio sin arrancar hasta que confíes en la carpeta/);
+    assert.match((await lsp.availableServers()).join("\n"), /rust-analyzer \(\.rs\) — sin arrancar hasta que confíes/);
+    // (y los que haya instalados en este ordenador, como sourcekit-lsp en un Mac)
+    const blocked = (await lsp.blockedServers()).map((item) => item.id);
+    assert.ok(blocked.includes("mio") && blocked.includes("rust-analyzer"), blocked.join(", "));
+    // Confías en la carpeta (vipcode trust, aunque no traiga configuración): ya arrancan
+    assert.equal(trust.trustProject(root).folderTrusted, true);
+    assert.equal(trust.projectTrust(root).folderTrusted, true);
+    const trusted = new LspManager(root, cfg, { trusted: trust.projectTrust(root).folderTrusted });
+    await trusted.report(path.join(root, "main.rs"), true);
+    await trusted.report(path.join(root, "a.mio"), true);
+    await trusted.shutdown();
+    for (let i = 0; i < 100 && !(fs.existsSync(marker) && fs.readFileSync(marker, "utf8").includes("y")); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.match(fs.readFileSync(marker, "utf8"), /x[\s\S]*y|y[\s\S]*x/);
+    assert.deepEqual(await trusted.blockedServers(), []);
+    // Si trae una configuración nueva (un git pull), deja de valer hasta que vuelvas a confiar
+    writeFile(path.join(root, "vipcode.json"), JSON.stringify({ lsp: false }));
+    assert.equal(trust.projectTrust(root).folderTrusted, false);
+    assert.equal(trust.untrustProject(root), true);
+  } finally {
+    process.env.PATH = oldPath;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("seguridad (auditoría): glob y grep no salen del proyecto", async () => {

@@ -4,6 +4,12 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Seguridad
+
+- **El agente ya no cambia la configuración de vipcode del proyecto sin preguntarte.** Escribir en `vipcode.json` o en `.vipcode/config.json` se pregunta siempre, también con `/yolo` o con `edit` en `allow`, porque esa configuración puede hacer que se ejecuten comandos.
+- **Escribir donde git ejecuta programas se pregunta siempre, también con `/yolo`, «sí siempre» y las reglas `allow`.** Antes solo se reconocía el `.git` de la carpeta principal escrito tal cual: se escapaban el de un repositorio dentro de otro (`sub/.git/hooks`), el `.git` de un submódulo y la carpeta a la que apunta, `.gitmodules`, las carpetas de hooks (`.husky`, `.githooks` o la que ponga `core.hooksPath`), un enlace a `.git` y las formas de escribirlo que el sistema entiende igual (`.GIT`, `.git.` en Windows, `./`, `..`, barras invertidas, comillas o comodines en un comando). Lo que se escribe ahí lo ejecuta git después, cuando lo usas.
+- **Los servidores de lenguaje que pueden ejecutar código de la carpeta no arrancan hasta que confías en ella.** rust-analyzer ejecuta los `build.rs` y las macros del proyecto, pyright y pylsp su entorno de Python, gopls su `go`, ruby-lsp su Gemfile, y otros parecidos: con solo editar un fichero de un proyecto descargado se ejecutaba lo que trajera. Ahora esos, y los que definas en `lsp`, esperan a que confíes en la carpeta con `vipcode trust` (vale también para una carpeta sin configuración de vipcode). El TypeScript que trae vipcode, clangd y los de CSS, HTML, JSON, YAML y bash siguen arrancando solos. vipcode te avisa la primera vez, y `/lsp` y `vipcode doctor` te dicen cuáles no arrancan y por qué.
+
 ### Añadido
 
 - **Varios cambios en un fichero, en un solo paso.** Antes, cambiar cinco sitios de un fichero eran cinco llamadas al modelo, y con los cupos gratis cada una cuenta. Ahora el agente puede hacerlos todos de una vez: te pregunta una sola vez enseñando el cambio entero, y si alguno no encaja no se toca nada y le dice cuál ha fallado. Por lo demás funciona como editar un cambio suelto (permisos, `/undo`, los errores del servidor de lenguaje, la codificación del fichero), y los agentes que no editan (`planear`, `profe` o uno tuyo con `edit: false`) tampoco pueden usarla.
@@ -15,10 +21,6 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Cuánto te cuesta Claude, y un tope.** vipcode calcula en dólares (USD) lo que cuesta cada llamada a los modelos de pago con los precios oficiales de Anthropic (entrada, salida y caché), también la de los subagentes y los resúmenes. `/usage` enseña lo gastado en la sesión, lo de hoy y cada modelo; la barra de abajo lo lleva a la vista en cuanto usas uno de pago, y `vipcode run` lo dice al acabar. Con `maxCost` (por sesión) y `maxCostPerDay` (por día) en tu configuración le pones tope: al 80 % te avisa y, al llegar, deja los de pago y sigue con los gratis, o se para y te lo dice si solo tienes favoritos de pago. Un proyecto puede bajar tus topes, pero no subirlos ni cambiar precios. Para un servidor tuyo con `"api": "anthropic"`, pon su precio con `price` en el modelo; si no, sale como «coste desconocido».
 - **`vipcode run --json` para scripts y CI.** En la salida normal solo sale JSON, una línea por cada cosa que pasa (texto del modelo, herramientas y su resultado resumido, cambios de modelo, avisos, permisos rechazados, errores) y al final una línea con el resultado: la respuesta, el id de la sesión, los modelos, los tokens, lo que ha tardado y si ha ido bien, se ha cancelado (código 130) o ha fallado. Los avisos para personas van a la salida de errores. No pregunta nada: lo que necesite permiso y no tengas permitido se rechaza, como en `vipcode run` sin terminal.
 - **`--resume <id o número>`** (en `vipcode` y en `vipcode run`) retoma una conversación concreta de esta carpeta. El id y el número salen en `vipcode sessions`, en `/sessions` y al acabar `vipcode run`. Si no existe, o es de otra carpeta, te lo dice claramente en vez de empezar otra; las de otra carpeta ya no se abren desde aquí (tampoco con `-s`, que sigue valiendo como antes para las de esta carpeta), para que no se siga en el sitio equivocado lo que se hizo allí.
-
-### Seguridad
-
-- **El agente ya no cambia la configuración de vipcode del proyecto sin preguntarte.** Escribir en `vipcode.json` o en `.vipcode/config.json` se pregunta siempre, también con `/yolo` o con `edit` en `allow`, porque esa configuración puede hacer que se ejecuten comandos.
 
 ### Cambiado
 
