@@ -121,7 +121,12 @@ export function resolvePath(root: string, p: string | undefined, options: { writ
   }
   const abs = path.resolve(root, input);
   if (!isInside(abs, root)) {
-    throw new Error(`La ruta ${p} está fuera del proyecto (${root})`);
+    // Los modelos pequeños piden «/» creyendo que es la carpeta del proyecto: se les dice cómo es, para que lo corrijan
+    let hint = "";
+    if (path.isAbsolute(input)) {
+      hint = ". Usa rutas relativas al proyecto: «.» es la carpeta del proyecto";
+    }
+    throw new Error(`La ruta ${p} está fuera del proyecto (${root})${hint}`);
   }
   // Un enlace simbólico dentro del proyecto tampoco puede llevar fuera (por ejemplo a ~/.ssh o a tus claves)
   const real = realPathOf(abs);
@@ -949,7 +954,7 @@ const listDir: Tool = {
   description: "Lista el contenido de una carpeta (las carpetas terminan en /).",
   parameters: {
     type: "object",
-    properties: { path: { type: "string", description: "Carpeta relativa (por defecto la raíz)" } },
+    properties: { path: { type: "string", description: "Carpeta relativa al proyecto, por ejemplo «src» (por defecto «.», la carpeta del proyecto)" } },
   },
   permission: "none",
   readOnly: true,
@@ -980,7 +985,7 @@ const globTool: Tool = {
     type: "object",
     properties: {
       pattern: { type: "string" },
-      path: { type: "string", description: "Carpeta donde buscar (por defecto la raíz)" },
+      path: { type: "string", description: "Carpeta donde buscar, relativa al proyecto (por defecto «.», la carpeta del proyecto)" },
     },
     required: ["pattern"],
   },

@@ -15,6 +15,7 @@ import { debugLog } from "./debug.js";
 import { wildcardMatch } from "./match.js";
 import { STATE_PATH, writeFileAtomic } from "./paths.js";
 import type { Ranking } from "./ranking.js";
+import { couldBeTextCall, parseTextCalls } from "./textcalls.js";
 
 // Una combinación proveedor + modelo
 export interface Slot {
@@ -1216,6 +1217,14 @@ export class Router {
       params.tools = request.tools;
       params.tool_choice = "auto";
     }
+    // Para reconocer las llamadas que algunos modelos escriben como texto en vez de mandarlas aparte (textcalls.ts)
+    const toolNames = new Set<string>();
+    for (const tool of request.tools || []) {
+      const name = (tool as { function?: { name?: unknown } }).function?.name;
+      if (typeof name === "string") {
+        toolNames.add(name);
+      }
+    }
     if (request.temperature !== undefined) {
       params.temperature = request.temperature;
     }
@@ -1252,6 +1261,8 @@ export class Router {
     };
 
     let content = "";
+    // Lo que empieza como una llamada escrita como texto no se enseña hasta saber si lo es
+    let holding = toolNames.size > 0;
     let usage: Usage | null = null;
     interface PartialCall {
       id: string;
@@ -1298,7 +1309,13 @@ export class Router {
         if (typeof delta.content === "string" && delta.content.length > 0) {
           bump(true);
           content += delta.content;
-          handlers.onText(delta.content);
+          if (!holding) {
+            handlers.onText(delta.content);
+          } else if (!couldBeTextCall(content)) {
+            // No era una llamada: sale de golpe lo guardado y lo demás según llega
+            holding = false;
+            handlers.onText(content);
+          }
         }
 
         if (Array.isArray(delta.tool_calls)) {
@@ -1363,6 +1380,20 @@ export class Router {
         toolCall.extra_content = call.extra;
       }
       toolCalls.push(toolCall);
+    }
+
+    if (holding && content.trim() !== "") {
+      const written = toolCalls.length === 0 ? parseTextCalls(content, toolNames) : null;
+      if (written) {
+        debugLog("llamadas escritas como texto", slot.key, written.map((call) => call.name).join(", "));
+        for (const call of written) {
+          const toolCall: any = { id: shortId(), type: "function", function: { name: call.name, arguments: call.arguments } };
+          toolCalls.push(toolCall);
+        }
+        content = "";
+      } else {
+        handlers.onText(content);
+      }
     }
 
     if (toolCalls.length === 0 && content.trim() === "") {

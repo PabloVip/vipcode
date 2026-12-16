@@ -819,3 +819,36 @@ test("vipcode run: lo que el agente deja en segundo plano se para al terminar", 
   await mock.close();
   ws.cleanup();
 });
+
+test("llamadas escritas como texto (qwen2.5-coder por Ollama): se ejecutan y no se enseña el JSON", async () => {
+  const mock = await startMock(({ body }) => {
+    const last = lastMessage(body);
+    if (last.role === "tool") {
+      return { text: "Pone hola mundo." };
+    }
+    if (lastUserText(body).includes("inventada")) {
+      return { text: '{"name": "skills", "arguments": {}}' };
+    }
+    return { text: '{"name": "read_file", "arguments": {"path": "hello.txt"}}' };
+  });
+  const ws = tempWorkspace({ "hello.txt": "hola mundo\n" });
+  ws.writeConfig({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"] });
+  const result = await runVip(["run", "qué pone en hello.txt"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /● read_file hello\.txt/);
+  assert.match(result.output, /Pone hola mundo\./);
+  assert.doesNotMatch(result.output, /"arguments"/);
+  const second = mock.chats()[1].body;
+  const call = second.messages.find((m) => m.role === "assistant").tool_calls[0];
+  assert.equal(call.function.name, "read_file");
+  assert.deepEqual(JSON.parse(call.function.arguments), { path: "hello.txt" });
+  assert.equal(lastMessage(second).role, "tool");
+  assert.match(contentText(lastMessage(second).content), /hola mundo/);
+
+  // Si la herramienta no existe, es texto y se enseña tal cual
+  const other = await runVip(["run", "usa una herramienta inventada"], { cwd: ws.proj, home: ws.home });
+  assert.equal(other.code, 0, other.output);
+  assert.match(other.output, /\{"name": "skills", "arguments": \{\}\}/);
+  await mock.close();
+  ws.cleanup();
+});

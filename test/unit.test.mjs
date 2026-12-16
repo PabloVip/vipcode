@@ -32,6 +32,7 @@ const trust = await import("../dist/trust.js");
 const trustinfo = await import("../dist/trustinfo.js");
 const { evaluate } = await import("../dist/permissions.js");
 const { showControl, stripControl, stripUnsafe } = await import("../dist/sanitize.js");
+const textcalls = await import("../dist/textcalls.js");
 const { RANKING_FIXTURE } = await import("./fixtures/ranking-data.mjs");
 
 test("diff por líneas con contexto", () => {
@@ -1678,4 +1679,55 @@ test("licencia: cada fichero de código lleva su aviso (y el de arranque, despu�
     }
   }
   assert.deepEqual(missing, []);
+});
+
+test("llamadas escritas como texto: se reconocen solo si la respuesta entera es eso", () => {
+  const tools = new Set(["read_file", "list_dir"]);
+  const { parseTextCalls } = textcalls;
+  // Como las escribe qwen2.5-coder por Ollama
+  assert.deepEqual(parseTextCalls('{"name": "read_file", "arguments": {"path": "a.txt"}}', tools), [
+    { name: "read_file", arguments: '{"path":"a.txt"}' },
+  ]);
+  // Con las etiquetas de Qwen/Hermes, varias seguidas y la última sin cerrar
+  assert.deepEqual(
+    parseTextCalls('<tool_call>\n{"name": "list_dir", "arguments": {"path": "."}}\n</tool_call>\n<tool_call>{"name": "read_file", "arguments": "{\\"path\\": \\"b\\"}"}', tools),
+    [
+      { name: "list_dir", arguments: '{"path":"."}' },
+      { name: "read_file", arguments: '{"path":"b"}' },
+    ],
+  );
+  // En un bloque ```json, en lista, una por línea, con "parameters" y dentro de {"type": "function", "function": ...}
+  assert.equal(parseTextCalls('```json\n{"name": "list_dir", "arguments": {}}\n```', tools).length, 1);
+  assert.equal(parseTextCalls('[{"name": "list_dir", "arguments": {}}, {"name": "read_file", "parameters": {"path": "a"}}]', tools).length, 2);
+  assert.equal(parseTextCalls('{"name": "list_dir", "arguments": {}}\n{"name": "list_dir", "arguments": {"path": "src"}}', tools).length, 2);
+  assert.deepEqual(parseTextCalls('{"type": "function", "function": {"name": "read_file", "arguments": {"path": "x"}}}', tools), [
+    { name: "read_file", arguments: '{"path":"x"}' },
+  ]);
+  // Lo que no es una llamada se queda como texto
+  assert.equal(parseTextCalls('{"name": "skills", "arguments": {}}', tools), null, "herramienta que no existe");
+  assert.equal(parseTextCalls('Voy a leerlo: {"name": "read_file", "arguments": {"path": "a"}}', tools), null, "con texto alrededor");
+  assert.equal(parseTextCalls('{"name": "read_file", "contenido": "hola"}', tools), null, "un JSON cualquiera");
+  assert.equal(parseTextCalls('{"name": "read_file"}', tools), null, "sin argumentos");
+  assert.equal(parseTextCalls('{"name": "read_file", "arguments": [1]}', tools), null, "argumentos que no son un objeto");
+  assert.equal(parseTextCalls('```python\nprint(1)\n```', tools), null);
+  assert.equal(parseTextCalls("Hola, ¿en qué te ayudo?", tools), null);
+  assert.equal(parseTextCalls('{"name": "read_file", "arguments": {}}', new Set()), null, "sin herramientas");
+});
+
+test("llamadas escritas como texto: mientras llegan, solo se guarda lo que aún puede serlo", () => {
+  const { couldBeTextCall } = textcalls;
+  for (const text of ["", "  ", "{", ' {"name"', "[", "<tool", "<tool_call>", "`", "```", "```js", "```json", "```json\n", "```\n{"]) {
+    assert.equal(couldBeTextCall(text), true, JSON.stringify(text));
+  }
+  for (const text of ["Hola", "Voy a leerlo", "```python", "```py\n", "```json\nprint", "<b>", "- uno"]) {
+    assert.equal(couldBeTextCall(text), false, JSON.stringify(text));
+  }
+});
+
+test("rutas absolutas fuera del proyecto: el error le dice al modelo que use rutas relativas", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-rutas-"));
+  assert.throws(() => tools.resolvePath(root, "/"), /fuera del proyecto .*Usa rutas relativas al proyecto: «\.» es la carpeta del proyecto/);
+  assert.throws(() => tools.resolvePath(root, "../otra"), (err) => /fuera del proyecto/.test(err.message) && !/Usa rutas relativas/.test(err.message));
+  assert.equal(tools.resolvePath(root, "."), root);
+  fs.rmSync(root, { recursive: true, force: true });
 });

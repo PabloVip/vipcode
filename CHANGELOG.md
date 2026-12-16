@@ -4,6 +4,11 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.
+- **Los modelos pequeños ya no se pierden con «/».** Pedían `list_dir` con `/` creyendo que era la carpeta del proyecto (la descripción decía «por defecto la raíz»), y al ver el error se rendían. Ahora las herramientas dicen «por defecto `.`, la carpeta del proyecto» y, si piden una ruta absoluta fuera del proyecto, el error les dice que usen rutas relativas.
+
 ## [0.5.0] - 2026-11-09
 
 ### Añadido
