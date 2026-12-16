@@ -13,6 +13,7 @@ import { discoveryIsStale } from "../discovery.js";
 import { isImagePath, readClipboardImage, toDataUrl } from "../images.js";
 import { providerName, quotaFor } from "../limits.js";
 import { renderMarkdown } from "../markdown.js";
+import { type Notifier, createNotifier, watchTerminal } from "../notify.js";
 import type { PermissionReply, PermissionRequest } from "../permissions.js";
 import { NoSlotError } from "../router.js";
 import { showControl, stripControl } from "../sanitize.js";
@@ -441,6 +442,8 @@ function Main(props: { app: App; initial: string }) {
   const lastCtrlC = useRef(0);
   const dialogRef = useRef<Dialog | null>(null);
   dialogRef.current = dialog;
+  // Avisos de la terminal cuando no estás mirando (null si están quitados)
+  const notifier = useRef<Notifier | null>(null);
 
   const refresh = () => setVersion((v) => v + 1);
 
@@ -576,6 +579,7 @@ function Main(props: { app: App; initial: string }) {
     const ranAs = options.agent || app.agent.agent.name;
     setBusy(true);
     startedAt.current = Date.now();
+    const started = startedAt.current;
     answered.current = "";
     tokensAtStart.current = sessionTokens();
     live.current.model = "";
@@ -623,6 +627,8 @@ function Main(props: { app: App; initial: string }) {
       const next = quitting.current ? undefined : app.agent.queue.shift();
       if (next) {
         void runAgent(next, {});
+      } else if (!quitting.current) {
+        notifier.current?.finished(started);
       }
     }
   };
@@ -631,6 +637,7 @@ function Main(props: { app: App; initial: string }) {
   const runShell = async (command: string) => {
     setBusy(true);
     startedAt.current = Date.now();
+    const started = startedAt.current;
     const abort = new AbortController();
     controller.current = abort;
     live.current.shell = { command, output: "" };
@@ -652,6 +659,9 @@ function Main(props: { app: App; initial: string }) {
       controller.current = null;
       setBusy(false);
       refresh();
+      if (!quitting.current) {
+        notifier.current?.finished(started);
+      }
     }
   };
 
@@ -815,6 +825,20 @@ function Main(props: { app: App; initial: string }) {
     void submit(`/${choice.name}`);
   };
 
+  // Los avisos: la terminal dice cuándo tiene el foco y lo que llega cuenta como que estás delante
+  useEffect(() => {
+    const current = createNotifier(app.config);
+    if (!current) {
+      return;
+    }
+    notifier.current = current;
+    const stop = watchTerminal(current);
+    return () => {
+      notifier.current = null;
+      stop();
+    };
+  }, []);
+
   // Conectamos el agente con la pantalla
   useEffect(() => {
     app.agent.events = {
@@ -893,12 +917,15 @@ function Main(props: { app: App; initial: string }) {
         if (request.kind === "bash" && request.preview.split("\n").length > permissionRoom(process.stdout.rows || 24)) {
           push({ kind: "block", text: `${pc.yellow("Comando entero que pide ejecutar:")}\n${colorPreview(request.preview)}` });
         }
+        // Si no estás mirando, la terminal te avisa de que vipcode te espera
+        const stopNotice = notifier.current?.waiting();
         setDialog({
           kind: "permission",
           id: ++permissionSeq,
           request,
           agent: agent.name,
           resolve: (choice) => {
+            stopNotice?.();
             if (choice.grant === "kind") {
               app.grants.allowKind(request.kind);
             } else if (choice.grant === "pattern" && choice.pattern) {

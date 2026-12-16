@@ -39,6 +39,8 @@ const SETTINGS: Record<string, string> = {
   ranking: "el orden por puntuación",
   showReasoning: "si se ve lo que piensa el modelo",
   interfaz: "la interfaz",
+  notify: "los avisos de la terminal",
+  notifyAfterSeconds: "cuándo avisa la terminal",
 };
 
 function isObject(value: unknown): value is Json {

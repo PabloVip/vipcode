@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Avisos cuando no estás mirando.** Si una tarea dura más de 30 s y no has tocado la terminal, vipcode te avisa al terminar; y si se queda esperando tu permiso, también. Usa la notificación de tu terminal (iTerm2, WezTerm, Ghostty, Windows Terminal, kitty, foot, Konsole…) o, si no la reconoce o estás en tmux o screen, el pitido. Si la terminal dice que la tienes delante, no avisa. Se cambia con `"notify"` (`"auto"`, `"bell"` u `"off"`) y `"notifyAfterSeconds"` en tu configuración. El aviso es siempre un texto fijo de vipcode, nunca algo que escriba el modelo.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.
