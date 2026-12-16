@@ -18,11 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # Aquí se ejecuta código escrito por modelos de fuera: que el token de GitHub no se quede guardado en la carpeta
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           # Desde Node 25 el modelo de permisos también corta la salida a internet del código de los modelos
           node-version: 26
@@ -34,7 +34,7 @@ jobs:
         run: node scripts/banco-tareas.mjs --out banco.json >> "$GITHUB_STEP_SUMMARY"
       - name: Guardar el resultado
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: banco-de-tareas
           path: banco.json
