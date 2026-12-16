@@ -175,6 +175,9 @@ export interface Config {
   favorites: string[];
   // Modelo preferido ("" = rotación automática)
   model: string;
+  // Modelo (o patrón) para los resúmenes de la conversación y para los subagentes ("" o sin poner = rotación, que deja los
+  // mejores para el trabajo principal). Se usa aunque no esté entre tus favoritos; si está agotado, sigue la rotación
+  models: { summary?: string; subagent?: string };
   // Máximo de pasos (llamadas al modelo) por cada mensaje tuyo
   maxSteps: number;
   // A partir de estos tokens estimados se resume la conversación automáticamente
@@ -251,6 +254,7 @@ export const DEFAULT_CONFIG: Config = {
   order: [],
   favorites: [],
   model: "",
+  models: {},
   maxSteps: 50,
   autoCompactTokens: 90000,
   bashTimeoutMs: 120000,
@@ -392,7 +396,7 @@ function mergeConfig(base: Config, override: Record<string, unknown>): Config {
       target[key] = [...new Set([...(target[key] as string[]), ...value])];
     } else if (key === "lsp" && value === false) {
       result.lsp = false;
-    } else if (["permission", "mcp", "lsp", "agents", "commands", "ranking", "skills"].includes(key) && isObject(value)) {
+    } else if (["permission", "mcp", "lsp", "agents", "commands", "ranking", "skills", "models"].includes(key) && isObject(value)) {
       target[key] = deepMerge(target[key] || {}, value);
     } else {
       target[key] = value;

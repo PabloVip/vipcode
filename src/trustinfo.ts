@@ -22,6 +22,7 @@ type Json = Record<string, unknown>;
 
 const SETTINGS: Record<string, string> = {
   model: "el modelo",
+  models: "qué modelo hace los resúmenes y los subagentes",
   order: "el orden de los modelos",
   favorites: "qué modelos se usan",
   enabledProviders: "qué IAs se usan",

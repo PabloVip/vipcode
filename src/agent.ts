@@ -27,7 +27,7 @@ import type { LspManager } from "./lsp.js";
 import type { McpManager } from "./mcp.js";
 import { type PermissionReply, type PermissionRequest, permissionsFor, splitCommand } from "./permissions.js";
 import { systemPrompt } from "./prompt.js";
-import { type ChatResult, NoSlotError, type Router, type Usage, estimateTokens } from "./router.js";
+import { type ChatResult, NoSlotError, type Router, type Slot, type Usage, type WorkKind, estimateTokens, matchesModel } from "./router.js";
 import { type LogEntry, type Session, type SessionStats, type Turn, newStats, saveSession } from "./session.js";
 import { type SkillDefinition, skillTool } from "./skills.js";
 import type { Snapshots } from "./snapshot.js";
@@ -583,14 +583,26 @@ export class Agent {
     return view;
   }
 
-  // Resumen nuevo a partir del anterior y de unos mensajes. Lo escribe el modelo libre que admite más; si los mensajes no
-  // caben de una vez, por trozos seguidos (resumen + trozo 1, ese resumen + trozo 2…). «maxTokens»: lo que puede ocupar.
-  // «strict» (/compact): si no sale un resumen de verdad, error; si no, se sigue con uno sencillo hecho aquí
+  // Quién escribe un resumen: el primero libre, en el orden de los resúmenes (el fijado en "models", o uno rápido y con cupo
+  // que deja los mejores para el trabajo principal), en el que quepa todo de una vez («needed»: lo que ocupa todo, sin
+  // contar la parte fija «overhead»). El fijado se usa aunque haya que ir por trozos; si no cabe en ninguno, el libre que
+  // admite más, por trozos
+  private summaryTarget(needed: number, overhead: number, fixed: string): { key: string; context: number } | null {
+    const free = this.deps.router.contextOptions(false, "summary", fixed || undefined).filter((option) => option.waitMs === 0);
+    const chosen = free.find((option) => (fixed && matchesModel(fixed, option.key) && this.usable(option.context) - overhead >= 2000) || this.usable(option.context) >= needed);
+    return chosen ?? this.bestAvailable(false);
+  }
+
+  // Resumen nuevo a partir del anterior y de unos mensajes. Lo escribe un modelo rápido con sitio para todo (summaryTarget);
+  // si los mensajes no caben de una vez, por trozos seguidos (resumen + trozo 1, ese resumen + trozo 2…). «maxTokens»: lo
+  // que puede ocupar. «strict» (/compact): si no sale un resumen de verdad, error; si no, se sigue con uno sencillo hecho aquí
   private async summarize(previous: string, messages: Message[], maxTokens: number, signal?: AbortSignal, strict = false): Promise<string> {
-    const target = this.bestAvailable(false);
-    // Lo que cabe de mensajes en cada petición: lo que admite el modelo menos las instrucciones, el resumen y la respuesta
-    const capacity = this.usable(target ? target.context : 8000) - estimateTokens(SUMMARY_SYSTEM + SUMMARY_PROMPT) - maxTokens - 200;
     const entries = transcript(messages);
+    const fixed = this.deps.router.workModel("summary");
+    const overhead = estimateTokens(SUMMARY_SYSTEM + SUMMARY_PROMPT) + maxTokens + 200;
+    const target = this.summaryTarget(overhead + estimateTokens(previous) + estimateTokens(entries.join("\n\n")), overhead, fixed);
+    // Lo que cabe de mensajes en cada petición: lo que admite el modelo menos las instrucciones, el resumen y la respuesta
+    const capacity = this.usable(target ? target.context : 8000) - overhead;
     let text = previous;
     let index = 0;
     do {
@@ -610,7 +622,7 @@ export class Agent {
         room -= estimateTokens(entry);
         index++;
       }
-      text = await this.summaryCall(text, chunk.join("\n\n"), messages.slice(first, index), maxTokens, target?.key, strict, signal);
+      text = await this.summaryCall(text, chunk.join("\n\n"), messages.slice(first, index), maxTokens, target?.key, fixed, strict, signal);
     } while (index < entries.length);
     return text;
   }
@@ -624,6 +636,7 @@ export class Agent {
     chunk: Message[],
     maxTokens: number,
     prefer: string | undefined,
+    fixed: string,
     strict: boolean,
     signal?: AbortSignal,
   ): Promise<string> {
@@ -640,10 +653,16 @@ export class Agent {
       let text = "";
       try {
         const result = await this.deps.router.chat(
-          { messages: [{ role: "system", content: SUMMARY_SYSTEM }, { role: "user", content: parts.join("\n\n") }], prefer },
+          {
+            messages: [{ role: "system", content: SUMMARY_SYSTEM }, { role: "user", content: parts.join("\n\n") }],
+            prefer,
+            work: "summary",
+            fixed: fixed || undefined,
+          },
           signal,
           { onNotice: (notice) => this.events.onNotice?.(notice) },
         );
+        this.noteWork("summary", result.slot);
         text = (result.message.content || "").trim();
       } catch (err) {
         if (strict || signal?.aborted) {
@@ -789,6 +808,25 @@ export class Agent {
     };
   }
 
+  // Qué modelo prefiere cada petición: el del agente si tiene uno; si no, en los subagentes, el fijado en "models" de tu
+  // configuración (y si no hay ninguno, la rotación, que deja los mejores para el trabajo principal)
+  private route(agent: AgentDefinition, depth: number): { prefer?: string; work: WorkKind; fixed?: string } {
+    if (depth === 0) {
+      return { prefer: agent.model, work: "main" };
+    }
+    return { prefer: agent.model, work: "subagent", fixed: agent.model ? undefined : this.deps.router.workModel("subagent") || undefined };
+  }
+
+  // Apunta para /usage qué modelo ha hecho cada tipo de trabajo. Un proveedor tuyo puede decir algo de ti (el nombre de tu
+  // empresa): en las cuentas va sin nombre. Devuelve el nombre con el que se apunta
+  private noteWork(work: WorkKind, slot: Slot): string {
+    const model = slot.provider.custom ? "modelo propio" : slot.key;
+    const table = (this.stats.work ??= {});
+    const counts = (table[work] ??= {});
+    counts[model] = (counts[model] || 0) + 1;
+    return model;
+  }
+
   // Una llamada al modelo, con el texto y el razonamiento en directo
   private async step(
     messages: Message[],
@@ -808,7 +846,7 @@ export class Agent {
         messages,
         tools: toolDefinitions(tools),
         temperature: agent.temperature,
-        prefer: agent.model,
+        ...this.route(agent, depth),
         previousSlot: relay.previousSlot,
         handoff: relay.handoff,
         stickyWaitMs,
@@ -839,9 +877,8 @@ export class Agent {
       this.lastSlot = result.slot.key;
       this.lastTokens = tokens;
     }
-    // Un proveedor tuyo puede decir algo de ti (el nombre de tu empresa): en las cuentas va sin nombre
-    const model = result.slot.provider.custom ? "modelo propio" : result.slot.key;
     this.stats.steps++;
+    const model = this.noteWork(depth === 0 ? "main" : "subagent", result.slot);
     this.stats.models[model] = (this.stats.models[model] || 0) + 1;
     if (relay.previousSlot && relay.previousSlot !== result.slot.key) {
       this.stats.switches++;
@@ -1298,10 +1335,11 @@ export class Agent {
     this.repairHistory(messages);
     const last: Message[] = [...messages, { role: "user", content: "Se acabaron los pasos. Escribe ya tu informe final con lo que hayas averiguado o hecho, y di claramente qué ha quedado sin hacer." }];
     const final = await this.deps.router.chat(
-      { messages: await this.prepare(this.systemFor(agent, tools, 1), last, [], holder, "", signal) },
+      { messages: await this.prepare(this.systemFor(agent, tools, 1), last, [], holder, "", signal), ...this.route(agent, 1) },
       signal,
       { onNotice: (notice) => this.events.onNotice?.(notice) },
     );
+    this.noteWork("subagent", final.slot);
     return `[Subagente INCOMPLETO: se le acabaron los ${maxSteps} pasos]\n${final.message.content || "(el subagente no devolvió ningún informe)"}`;
   }
 
