@@ -404,6 +404,9 @@ async function runOnce(app: App, options: Options, root: string) {
     if (controller.signal.aborted) {
       ui.info("(cancelado)");
       process.exitCode = 130;
+    } else if (app.agent.cutOff) {
+      // La tarea se ha quedado a medias (ya se ha dicho por qué): un script tiene que poder saberlo
+      process.exitCode = 1;
     }
   } catch (err) {
     if (controller.signal.aborted) {

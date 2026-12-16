@@ -303,6 +303,9 @@ export interface ClaudeReply {
   // Lo que contestó tal cual, con los ids de vipcode, para devolvérselo en el paso siguiente
   content: Block[];
   usage: { prompt: number; completion: number } | null;
+  // Se ha cortado por max_tokens: las llamadas pueden ir con los argumentos a medias (el SDK completa el JSON parcial, así
+  // que parecen válidas) y no se deben ejecutar
+  truncated: boolean;
 }
 
 // Una respuesta en streaming. «alive» se llama con cada evento (también los «ping» con los que la API dice que sigue ahí
@@ -334,9 +337,7 @@ export async function streamClaude(
     throw new Error("Claude no ha querido contestar a esta petición (refusal)");
   }
   const blocks: Block[] = Array.isArray(message.content) ? message.content : [];
-  if (message.stop_reason === "max_tokens" && blocks.some((block) => block.type === "tool_use")) {
-    throw new Error("la respuesta se ha cortado por largo (max_tokens) a mitad de una llamada a una herramienta");
-  }
+  const truncated = message.stop_reason === "max_tokens";
   // Ids propios para que el historial funcione al cambiar de proveedor; en lo guardado van los mismos
   const content: Block[] = [];
   const toolCalls: ChatCompletionMessageToolCall[] = [];
@@ -359,5 +360,5 @@ export async function streamClaude(
         completion: message.usage.output_tokens || 0,
       }
     : null;
-  return { text, toolCalls, content, usage };
+  return { text, toolCalls, content, usage, truncated };
 }

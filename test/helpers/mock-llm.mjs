@@ -32,7 +32,7 @@ export function systemText(body) {
 }
 
 // Servidor que imita la API de OpenAI; "handler" decide qué contestar en cada petición:
-// { text, tools: [{ name, args }], reasoning, usage, headers } en streaming, { status, json, headers } para errores,
+// { text, tools: [{ name, args (o rawArgs, el texto tal cual) }], reasoning, usage, headers, finishReason } en streaming, { status, json, headers } para errores,
 // { json } para /models. Con pauseMs, el razonamiento sale enseguida y el texto tarda eso (una IA que ya contesta)
 export async function startMock(handler) {
   const requests = [];
@@ -91,9 +91,13 @@ export async function startMock(handler) {
       }
       (reply.tools || []).forEach((tool, index) => {
         send({
-          choices: [{ delta: { tool_calls: [{ index, id: `c${index}`, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args || {}) } }] } }],
+          choices: [{ delta: { tool_calls: [{ index, id: `c${index}`, type: "function", function: { name: tool.name, arguments: tool.rawArgs ?? JSON.stringify(tool.args || {}) } }] } }],
         });
       });
+      // Por qué ha terminado («length»: se ha quedado sin tokens de salida), en su propio trozo como los proveedores
+      if (reply.finishReason) {
+        send({ choices: [{ index: 0, delta: {}, finish_reason: reply.finishReason }] });
+      }
       if (reply.usage) {
         send({ choices: [], usage: reply.usage });
       }
@@ -137,7 +141,7 @@ async function sendClaude(res, reply) {
   }
   (reply.tools || []).forEach((tool, n) => {
     send({ type: "content_block_start", index, content_block: { type: "tool_use", id: `toolu_${n}`, name: tool.name, input: {} } });
-    send({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: JSON.stringify(tool.args || {}) } });
+    send({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: tool.rawArgs ?? JSON.stringify(tool.args || {}) } });
     send({ type: "content_block_stop", index });
     index++;
   });

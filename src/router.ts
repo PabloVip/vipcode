@@ -66,6 +66,19 @@ export interface ChatResult {
   slot: Slot;
   // Tokens que dice el proveedor (null si no lo dice)
   usage: Usage | null;
+  // La respuesta se ha cortado por el límite de tokens de salida del modelo. Las llamadas a herramientas de una respuesta
+  // cortada no vienen en «message» (sus argumentos pueden estar a medias aunque parezcan válidos): «calls» dice cuáles eran
+  truncated?: Truncated;
+}
+
+export interface Truncated {
+  calls: string[];
+}
+
+// finish_reason de la API compatible con OpenAI cuando el modelo se queda sin tokens de salida («max_tokens» lo usa algún
+// proveedor en vez de «length»)
+export function cutByLength(reason: unknown): boolean {
+  return reason === "length" || reason === "max_tokens";
 }
 
 type ErrorKind = "rate" | "daily" | "context" | "unsupported" | "auth" | "server" | "params" | "other";
@@ -1083,6 +1096,9 @@ export class Router {
         this.countTokens(slot, result.usage);
         this.learnTokens(estTokens, result.usage, messages);
         this.saveState();
+        if (result.truncated) {
+          debugLog("cortada", slot.key, `llamadas sin ejecutar: ${result.truncated.calls.join(", ") || "ninguna"}`);
+        }
         return { ...result, slot };
       } catch (err) {
         this.noteLimits(slot, (err as { headers?: unknown })?.headers);
@@ -1176,7 +1192,7 @@ export class Router {
     request: ChatRequest,
     signal: AbortSignal,
     handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void; alive: (answer: boolean) => void },
-  ): Promise<{ message: ChatResult["message"]; usage: Usage | null }> {
+  ): Promise<{ message: ChatResult["message"]; usage: Usage | null; truncated?: Truncated }> {
     const plain = Boolean(this.claudePlain[slot.provider.name]);
     const send = (simple: boolean) => streamClaude(slot.claude!, claudeParams(slot.model, request, { plain: simple }), signal, handlers, shortId);
     let reply;
@@ -1189,6 +1205,13 @@ export class Router {
       debugLog("claude sin extras", String((err as Error).message));
       this.claudePlain[slot.provider.name] = true;
       reply = await send(true);
+    }
+    if (reply.truncated) {
+      // Cortada por max_tokens: las llamadas no se ejecutan, y lo que contestó tampoco vuelve tal cual (llevaría las llamadas)
+      if (reply.toolCalls.length === 0 && reply.text.trim() === "") {
+        throw new Error("se ha quedado sin tokens de salida antes de contestar");
+      }
+      return { message: { role: "assistant", content: reply.text }, usage: reply.usage, truncated: { calls: reply.toolCalls.map((call) => toolName(call)) } };
     }
     if (reply.toolCalls.length === 0 && reply.text.trim() === "") {
       throw new Error("respuesta vacía del modelo");
@@ -1207,7 +1230,7 @@ export class Router {
     request: ChatRequest,
     signal: AbortSignal | undefined,
     handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void },
-  ): Promise<{ message: ChatResult["message"]; usage: Usage | null }> {
+  ): Promise<{ message: ChatResult["message"]; usage: Usage | null; truncated?: Truncated }> {
     const params: Record<string, unknown> = {
       model: slot.model.id,
       messages: prepareMessages(slot, request.messages),
@@ -1264,6 +1287,8 @@ export class Router {
     // Lo que empieza como una llamada escrita como texto no se enseña hasta saber si lo es
     let holding = toolNames.size > 0;
     let usage: Usage | null = null;
+    // Por qué ha terminado de escribir: «length» es que se ha quedado sin tokens de salida
+    let finish: unknown = null;
     interface PartialCall {
       id: string;
       name: string;
@@ -1295,6 +1320,9 @@ export class Router {
           usage = { prompt: reported.prompt_tokens || 0, completion: reported.completion_tokens || 0 };
         }
         const choice = chunk?.choices?.[0];
+        if (choice?.finish_reason) {
+          finish = choice.finish_reason;
+        }
         if (!choice || !choice.delta) {
           continue;
         }
@@ -1382,6 +1410,10 @@ export class Router {
       toolCalls.push(toolCall);
     }
 
+    if (cutByLength(finish)) {
+      return this.cutReply(content, holding, toolCalls, toolNames, usage);
+    }
+
     if (holding && content.trim() !== "") {
       const written = toolCalls.length === 0 ? parseTextCalls(content, toolNames) : null;
       if (written) {
@@ -1409,4 +1441,30 @@ export class Router {
     }
     return { message: { role: "assistant", content }, usage };
   }
+
+  // Una respuesta cortada por el límite de tokens de salida: lo escrito se queda, y las llamadas a herramientas se quitan
+  // (también las escritas como texto) para que nada las ejecute con los argumentos a medias
+  private cutReply(
+    content: string,
+    holding: boolean,
+    toolCalls: ChatCompletionMessageToolCall[],
+    toolNames: ReadonlySet<string>,
+    usage: Usage | null,
+  ): { message: ChatResult["message"]; usage: Usage | null; truncated: Truncated } {
+    const calls = toolCalls.map((call) => toolName(call));
+    if (holding && content.trim() !== "") {
+      // Lo guardado sin enseñar empieza como una llamada escrita como texto: es una llamada a medias, no texto para ti
+      const named = /"name"\s*:\s*"([^"]+)"/.exec(content)?.[1];
+      calls.push(named && toolNames.has(named) ? named : "?");
+      content = "";
+    }
+    if (calls.length === 0 && content.trim() === "") {
+      throw new Error("se ha quedado sin tokens de salida antes de contestar");
+    }
+    return { message: { role: "assistant", content }, usage, truncated: { calls } };
+  }
+}
+
+function toolName(call: ChatCompletionMessageToolCall): string {
+  return call.type === "function" ? call.function.name : "?";
 }
