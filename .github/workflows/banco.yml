@@ -3,11 +3,25 @@ name: Banco de tareas
 # Una vez a la semana mide cómo terminan el trabajo los modelos gratis (scripts/banco-tareas.mjs): cuántas tareas resuelven,
 # con pruebas que decide el script y no el modelo, y cuántas veces dicen que está hecho sin estarlo. El informe sale en el
 # resumen de la tarea y el resultado se guarda para compararlo con --comparar. No abre avisos: es una medida, no una alarma.
-# También se puede lanzar a mano desde la pestaña Actions.
+# También se puede lanzar a mano desde la pestaña Actions, y entonces compararla con una versión publicada: las dos se
+# intercalan tarea a tarea y se alterna cuál va primero, para que ninguna se quede con el cupo de los mejores modelos.
 on:
   schedule:
     - cron: "41 7 * * 1"
   workflow_dispatch:
+    inputs:
+      contra:
+        description: "Versión publicada con la que comparar, por ejemplo 0.4.1 (vacío: solo esta)"
+        required: false
+        default: ""
+      modelo:
+        description: "Un modelo fijo para todas, proveedor/modelo (vacío: los que elija vipcode)"
+        required: false
+        default: ""
+      veces:
+        description: "Cuántas veces pasar cada tarea"
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -16,7 +30,8 @@ jobs:
   banco:
     name: Tareas con los modelos gratis
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Comparando dos versiones, cada tarea se pasa dos veces o más
+    timeout-minutes: ${{ (inputs.contra != '' || inputs.veces > 1) && 240 || 90 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,9 +44,43 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      # Lo que se escribe a mano va por variables de entorno, nunca pegado en el comando, y se comprueba antes de usarlo
+      - name: Instalar la versión con la que comparar
+        if: inputs.contra != ''
+        env:
+          CONTRA: ${{ inputs.contra }}
+        run: |
+          if ! [[ "$CONTRA" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "«$CONTRA» no es un número de versión (por ejemplo 0.4.1)"
+            exit 1
+          fi
+          npm install --prefix "$RUNNER_TEMP/contra" --ignore-scripts --no-audit --no-fund "vipcode@$CONTRA"
       # Sin claves ni secretos, y el script deja el entorno sin nada que no haga falta
       - name: Pasar las tareas
-        run: node scripts/banco-tareas.mjs --out banco.json >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CONTRA: ${{ inputs.contra }}
+          MODELO: ${{ inputs.modelo }}
+          VECES: ${{ inputs.veces }}
+        run: |
+          args=(--out banco.json)
+          if [ -n "$CONTRA" ]; then
+            args+=(--contra "$RUNNER_TEMP/contra")
+          fi
+          if [ -n "$MODELO" ]; then
+            if ! [[ "$MODELO" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]*/[A-Za-z0-9._:/@-]+$ ]]; then
+              echo "«$MODELO» no es proveedor/modelo"
+              exit 1
+            fi
+            args+=(--modelo "$MODELO")
+          fi
+          if [ -n "$VECES" ] && [ "$VECES" != "1" ]; then
+            if ! [[ "$VECES" =~ ^[1-9][0-9]?$ ]]; then
+              echo "«$VECES» no es un número de veces"
+              exit 1
+            fi
+            args+=(--veces "$VECES")
+          fi
+          node scripts/banco-tareas.mjs "${args[@]}" >> "$GITHUB_STEP_SUMMARY"
       - name: Guardar el resultado
         if: always()
         uses: actions/upload-artifact@v7

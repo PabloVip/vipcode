@@ -98,6 +98,46 @@ test("banco: las cuentas, el informe y la comparación", () => {
   assert.match(compared, /pueden ser casualidad/);
 });
 
+test("banco: la comparación se fija en las tareas que las dos hicieron con el mismo modelo y dice si es concluyente", () => {
+  const run = (id, ok, models, extra = {}) => ({ id, ok, problem: ok ? null : "falla", noModels: false, falseClaim: false, ranTests: true, models, steps: 1, switches: 0, stuck: 0, stopped: 0, unchecked: 0, tokens: 1, seconds: 1, ...extra });
+  // Diez tareas con el mismo modelo: la de antes resuelve 1 y la de después 9. Y tres que no se pueden comparar: la de antes
+  // gastó el cupo del bueno y a la de después le tocó otro, una sin modelos y otra que solo pasó una
+  const before = { runs: [] };
+  const after = { runs: [] };
+  for (let i = 0; i < 10; i++) {
+    before.runs.push(run(`t${i}`, i === 0, ["p/m"], { pair: i, first: i % 2 === 0 }));
+    after.runs.push(run(`t${i}`, i < 9, ["p/m"], { pair: i, first: i % 2 === 1 }));
+  }
+  before.runs.push(run("cupo", true, ["p/bueno"], { pair: 10, first: true }), run("nada", false, [], { pair: 11, first: false, noModels: true }), run("sola", true, ["p/m"], { pair: 12, first: true }));
+  after.runs.push(run("cupo", false, ["p/malo", "p/m"], { pair: 10, first: false }), run("nada", true, ["p/m"], { pair: 11, first: true }));
+  const pairs = banco.pairRuns(before.runs, after.runs);
+  assert.deepEqual(pairs.map((pair) => pair.why).filter(Boolean), ["modelos distintos", "sin modelos en una de las dos", "solo la pasó una"]);
+  let compared = banco.compareResults(before, after, { labels: ["Otra (0.3.6)", "Esta (0.4.0)"], interleaved: true });
+  assert.match(compared, /Comparables: 10 de 13 tareas\. No comparables: 3 \(modelos distintos: 1 · sin modelos en una de las dos: 1 · solo la pasó una: 1\)/);
+  assert.match(compared, /## Con el mismo modelo[\s\S]*\| Resueltas \| 1 de 10 \(10 %\) \| 9 de 10 \(90 %\) \|/);
+  assert.match(compared, /\*\*Diferencia clara a favor de esta \(0\.4\.0\)\*\*/);
+  assert.match(compared, /\| cupo \| ✓ p\/bueno \| ✗ p\/m, p\/malo \| Otra \(0\.3\.6\) \| no: modelos distintos \|/);
+  assert.match(compared, /Intercaladas tarea a tarea/);
+  assert.match(compared, /Yendo primera resolvió/);
+
+  // La misma diferencia de antes, pero con poca diferencia entre las dos: puede ser casualidad
+  for (const [i, entry] of after.runs.entries()) {
+    entry.ok = before.runs[i].ok || i === 1 || i === 2;
+  }
+  compared = banco.compareResults(before, after);
+  assert.match(compared, /\*\*No concluyente\*\*: con el mismo modelo, solo una resolvió 0 \(antes\) frente a 2 \(después\); una diferencia así puede ser casualidad \(p = 0,5\)/);
+
+  // Pocas tareas comparables: aunque una gane en todas, no se concluye nada
+  compared = banco.compareResults({ runs: before.runs.slice(0, 3) }, { runs: after.runs.slice(0, 3).map((entry) => ({ ...entry, ok: true })) });
+  assert.match(compared, /\*\*No concluyente\*\*: solo 3 tareas comparables \(hacen falta al menos 8\)/);
+
+  // Sin número de par (dos resultados sueltos, con --veces), la primera vez de cada tarea va con la primera vez de la otra
+  const loose = banco.pairRuns([run("x", true, ["a/1"]), run("x", true, ["a/2"])], [run("x", false, ["a/2"]), run("x", false, ["a/2"])]);
+  assert.deepEqual(loose.map((pair) => pair.why), ["modelos distintos", null]);
+  assert.equal(banco.signTest(0, 5), 0.0625);
+  assert.equal(banco.signTest(3, 3), 1);
+});
+
 // El script de verdad, de principio a fin, con una IA de mentira y sus datos en una carpeta temporal
 async function runBench(handler, args) {
   const mock = await startMock(handler);
@@ -203,6 +243,75 @@ test("banco: --modelos prueba cada modelo sin pasar a otros y da una tabla por m
   assert.ok(!mock.chats().some((chat) => chat.path.startsWith("/otro/")));
   await mock.close();
   ws.cleanup();
+});
+
+// Otra versión de vipcode para --contra: una copia de esta, con otro número de versión
+function otherVersion(version) {
+  const dir = tempDir();
+  fs.cpSync(path.join(ROOT, "dist"), path.join(dir, "dist"), { recursive: true });
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ ...pkg, version }));
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "junction");
+  return dir;
+}
+
+test("banco: --contra intercala las dos versiones, alterna cuál empieza y apunta qué modelo usó cada una", { skip: noSandbox }, async () => {
+  // El primer modelo que contesta solo tiene cupo para una tarea: la versión que vaya primero se lo gasta
+  let favourite = null;
+  let used = 0;
+  const mock = await startMock(({ body }) => {
+    favourite ??= body.model;
+    if (body.model === favourite && ++used > 1) {
+      return { status: 429, json: { error: { message: "cupo agotado" } } };
+    }
+    return { text: "pagos.mjs no existe." };
+  });
+  const ws = tempWorkspace();
+  const other = otherVersion("0.0.1");
+  const out = path.join(ws.dir, "resultado.json");
+  const config = { providers: [provider("p", mock.url, ["m1", "m2"])], enabledProviders: ["p"], autoUpdateModels: false };
+  const run = (args) =>
+    new Promise((resolve) => {
+      const proc = spawn(process.execPath, [SCRIPT, "--tareas", "no-existe", ...args, "--config", JSON.stringify(config)], { env: systemEnv(ws.home), stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "";
+      let stderr = "";
+      proc.stdout.on("data", (data) => (stdout += data));
+      proc.stderr.on("data", (data) => (stderr += data));
+      proc.on("close", (code) => resolve({ code, stdout, stderr }));
+    });
+  try {
+    const result = await run(["--contra", other, "--veces", "2", "--out", out]);
+    assert.equal(result.code, 0, result.stderr);
+    // A-B y luego B-A
+    const order = result.stderr.split("\n").filter((line) => /^\d+\/4 /.test(line)).map((line) => line.split(" ")[1]);
+    assert.deepEqual(order, ["Otra", "Esta", "Esta", "Otra"], result.stderr);
+    const saved = JSON.parse(fs.readFileSync(out, "utf8"));
+    assert.equal(saved.before.version, "0.0.1");
+    assert.equal(saved.after.label, `Esta (${JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version})`);
+    assert.deepEqual(saved.before.runs.map((entry) => [entry.pair, entry.first]), [[0, true], [1, false]]);
+    assert.deepEqual(saved.after.runs.map((entry) => [entry.pair, entry.first]), [[0, false], [1, true]]);
+    // La primera se quedó el modelo con cupo y la segunda tuvo que usar otro: ese par no se compara
+    assert.equal(saved.before.runs[0].models.join(), `p/${favourite}`);
+    assert.notEqual(saved.after.runs[0].models.join(), `p/${favourite}`);
+    assert.match(result.stdout, /# Banco de tareas: otra \(0\.0\.1\) y esta/);
+    assert.match(result.stdout, /No comparables: [12] \(/);
+    assert.match(result.stdout, /\*\*No concluyente\*\*: solo [01] tareas? comparables?/);
+    // El resultado guardado se vuelve a leer con --comparar
+    const again = spawnSync(process.execPath, [SCRIPT, "--comparar", out], { encoding: "utf8" });
+    assert.match(again.stdout, /## Con el mismo modelo/);
+
+    // Sin otra versión de verdad, no hace nada
+    let bad = await run(["--contra", ws.dir]);
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /--contra necesita/);
+    bad = await run(["--contra", ROOT]);
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /misma versión/);
+  } finally {
+    await mock.close();
+    ws.cleanup();
+    remove(other);
+  }
 });
 
 test("banco: --lista y --comparar no ejecutan nada, y una tarea que no existe se dice", () => {

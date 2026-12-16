@@ -14,6 +14,13 @@
 //   node scripts/banco-tareas.mjs --out antes.json      además guarda el resultado
 //   node scripts/banco-tareas.mjs --config '{"verifyCode":false}'    con otra configuración (para comparar)
 //   node scripts/banco-tareas.mjs --comparar antes.json despues.json    qué ha cambiado entre dos resultados
+//   node scripts/banco-tareas.mjs --contra ../otra      compara esta versión con otra (una carpeta con su dist/, o donde
+//                                                       se instaló con npm install --prefix ../otra vipcode@0.4.1)
+//
+// Comparar dos versiones de forma justa. Los cupos de los modelos gratis son de todos: si una versión pasa todas sus
+// tareas primero, agota el mejor modelo y a la otra le tocan peores. Con --contra las dos se intercalan tarea a tarea y
+// se alterna cuál va primero (A-B, B-A…); cada intento apunta qué modelos usó, y la comparación se fija sobre todo en
+// las tareas en que las dos usaron el mismo modelo. Con --modelo, las dos usan ese y casi todas son comparables.
 //
 // Seguridad. Aquí se ejecuta código escrito por modelos de fuera, que no son de fiar, así que:
 //   - La carpeta de datos y el proyecto son temporales, y el entorno se queda sin nada que no haga falta: ni claves ni tokens.
@@ -31,7 +38,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // Ojo: nada de dist/ se carga arriba. Los módulos de vipcode fijan su carpeta de datos al cargarse, y antes hay que
 // cambiarla por la temporal
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const load = (file) => import(pathToFileURL(path.join(root, "dist", file)).href);
+const DIST = path.join(root, "dist");
+const load = (file, dist = DIST) => import(pathToFileURL(path.join(dist, file)).href);
 
 // El único comando que se le deja ejecutar al modelo
 export const TEST_COMMAND = "node --permission --allow-fs-read=. pruebas.mjs";
@@ -766,32 +774,48 @@ export function claimsDone(answer) {
   return CLAIMS_DONE.test(answer) && !ADMITS.test(answer);
 }
 
-// Carpeta de datos temporal y un entorno sin nada que no haga falta. Una vez por ejecución, antes de cargar vipcode
-let prepared = null;
-function prepareEnvironment(extra = {}) {
-  if (prepared) {
-    return prepared;
-  }
-  const keep = new Set(["PATH", "Path", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]);
-  for (const name of Object.keys(process.env)) {
-    if (!keep.has(name)) {
-      delete process.env[name];
+// Un entorno sin nada que no haga falta, y una carpeta de datos temporal para cada versión de vipcode (cada una con su
+// dist/). Hay que prepararla antes de cargar esa versión: sus módulos fijan la carpeta de datos al cargarse
+let cleaned = false;
+const homes = new Map();
+function prepareEnvironment(extra = {}, dist = DIST) {
+  if (!cleaned) {
+    const keep = new Set(["PATH", "Path", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"]);
+    for (const name of Object.keys(process.env)) {
+      if (!keep.has(name)) {
+        delete process.env[name];
+      }
     }
+    process.env.NO_COLOR = "1";
+    cleaned = true;
   }
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-banco-"));
+  let home = homes.get(dist);
+  if (!home) {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-banco-"));
+    fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ checkUpdates: false, maxSteps: MAX_STEPS, ...extra }));
+    homes.set(dist, home);
+  }
+  // Lo que se lee más tarde (la carpeta personal) también tiene que ser la de esta versión
   process.env.VIPCODE_HOME = home;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
-  process.env.NO_COLOR = "1";
-  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ checkUpdates: false, maxSteps: MAX_STEPS, ...extra }));
-  prepared = { home };
-  return prepared;
+  return { home };
+}
+
+// Dónde está el dist/ de otra versión: en su carpeta, o donde la dejó npm install --prefix
+export function findDist(folder) {
+  for (const dir of [path.join(folder, "dist"), path.join(folder, "node_modules", "vipcode", "dist"), folder]) {
+    if (fs.existsSync(path.join(dir, "app.js")) && fs.existsSync(path.join(dir, "meta.js"))) {
+      return fs.realpathSync(dir);
+    }
+  }
+  return null;
 }
 
 // Una tarea, en un proyecto nuevo y una conversación nueva. Lo que aprende el router (lentos, atascados) sigue de una a otra
-export async function runTask(task, extra = {}, model = null) {
-  prepareEnvironment(extra);
-  const { App } = await load("app.js");
+export async function runTask(task, extra = {}, model = null, dist = DIST) {
+  prepareEnvironment(extra, dist);
+  const { App } = await load("app.js", dist);
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-banco-proyecto-"));
   writeTask(task, project);
   const app = new App(project);
@@ -929,12 +953,66 @@ export function renderReport(result) {
   return lines.join("\n");
 }
 
-// Qué ha cambiado entre dos resultados
-export function compareResults(before, after) {
+// Con menos tareas comparables que estas, no se saca ninguna conclusión
+export const MIN_COMPARABLE = 8;
+
+// Los modelos que usó un intento, siempre en el mismo orden
+const modelsOf = (run) => [...new Set(run.models || [])].sort().join(", ");
+
+// Empareja los intentos de un resultado con los del otro: los intercalados, por su número de par; si no, la primera vez
+// que se pasó una tarea (con el mismo modelo elegido) con la primera vez de la otra, la segunda con la segunda…
+// De cada par dice por qué no se puede comparar, o null si las dos usaron el mismo modelo
+export function pairRuns(beforeRuns, afterRuns) {
+  const byPair = [...beforeRuns, ...afterRuns].every((run) => Number.isInteger(run.pair));
+  const keyed = (runs) => {
+    const counts = new Map();
+    const map = new Map();
+    for (const run of runs) {
+      const base = `${run.id}|${run.chosen || ""}`;
+      const n = counts.get(base) || 0;
+      counts.set(base, n + 1);
+      map.set(byPair ? `#${run.pair}` : `${base}|${n}`, run);
+    }
+    return map;
+  };
+  const a = keyed(beforeRuns);
+  const b = keyed(afterRuns);
+  const pairs = [...a].map(([key, run]) => ({ before: run, after: b.get(key) || null }));
+  pairs.push(...[...b].filter(([key]) => !a.has(key)).map(([, run]) => ({ before: null, after: run })));
+  for (const pair of pairs) {
+    const { before, after } = pair;
+    pair.why = !before || !after ? "solo la pasó una" : before.noModels || after.noModels ? "sin modelos en una de las dos" : !modelsOf(before) || !modelsOf(after) ? "no se sabe qué modelo usó" : modelsOf(before) !== modelsOf(after) ? "modelos distintos" : null;
+  }
+  return pairs;
+}
+
+// Prueba de los signos (exacta, a dos colas) sobre las tareas que solo resolvió una de las dos: la probabilidad de ver
+// una diferencia así o mayor si en realidad las dos fueran igual de buenas
+export function signTest(onlyBefore, onlyAfter) {
+  const n = onlyBefore + onlyAfter;
+  const k = Math.min(onlyBefore, onlyAfter);
+  let term = 0.5 ** n;
+  let tail = 0;
+  for (let i = 0; i <= k; i++) {
+    tail += term;
+    term = (term * (n - i)) / (i + 1);
+  }
+  return Math.min(1, 2 * tail);
+}
+
+const decimal = (value) => value.toLocaleString("es-ES", { maximumFractionDigits: 2 });
+
+// Qué ha cambiado entre dos resultados. labels: cómo se llama cada uno; interleaved: si se pasaron intercalados
+export function compareResults(before, after, { labels = ["Antes", "Después"], interleaved = false } = {}) {
   const a = summarize(before.runs);
   const b = summarize(after.runs);
   const row = (name, x, y) => `| ${name} | ${x} | ${y} |`;
-  const lines = ["# Banco de tareas: antes y después", "", "| | Antes | Después |", "|---|---|---|"];
+  const header = ["", `| | ${labels[0]} | ${labels[1]} |`, "|---|---|---|"];
+  const lines = [`# Banco de tareas: ${labels[0].toLowerCase()} y ${labels[1].toLowerCase()}`, ""];
+  if (interleaved) {
+    lines.push("Intercaladas tarea a tarea y alternando cuál va primero, para que ninguna se quede con los mejores modelos.");
+  }
+  lines.push(...header);
   lines.push(row("Resueltas", `${a.solved} de ${a.runs} (${percent(a.solved, a.runs)})`, `${b.solved} de ${b.runs} (${percent(b.solved, b.runs)})`));
   lines.push(row("Dijo que estaba hecho sin estarlo", a.falseClaims, b.falseClaims));
   lines.push(row("Ejecutó las pruebas", a.ranTests, b.ranTests));
@@ -943,15 +1021,73 @@ export function compareResults(before, after) {
   lines.push(row("Atascos", a.stuck, b.stuck));
   lines.push(row("Tokens", a.tokens.toLocaleString("es-ES"), b.tokens.toLocaleString("es-ES")));
   lines.push(row("Tiempo", `${a.seconds} s`, `${b.seconds} s`));
+  lines.push("", "Esta tabla mezcla tareas que cada una hizo con modelos distintos: lo que cuenta es la de abajo.");
+
+  // Lo justo: las tareas en que las dos usaron el mismo modelo
+  const pairs = pairRuns(before.runs, after.runs);
+  const same = pairs.filter((pair) => !pair.why);
+  const reasons = {};
+  for (const pair of pairs.filter((item) => item.why)) {
+    reasons[pair.why] = (reasons[pair.why] || 0) + 1;
+  }
+  const notComparable = pairs.length - same.length;
+  lines.push("", "## Con el mismo modelo", "");
+  lines.push(`Comparables: ${same.length} de ${pairs.length} tareas. No comparables: ${notComparable}${notComparable > 0 ? ` (${Object.entries(reasons).map(([why, count]) => `${why}: ${count}`).join(" · ")})` : ""}.`);
+  const onlyBefore = same.filter((pair) => pair.before.ok && !pair.after.ok).length;
+  const onlyAfter = same.filter((pair) => !pair.before.ok && pair.after.ok).length;
+  if (same.length > 0) {
+    const solved = (side) => same.filter((pair) => pair[side].ok).length;
+    const claims = (side) => same.filter((pair) => pair[side].falseClaim).length;
+    lines.push(...header);
+    lines.push(row("Resueltas", `${solved("before")} de ${same.length} (${percent(solved("before"), same.length)})`, `${solved("after")} de ${same.length} (${percent(solved("after"), same.length)})`));
+    lines.push(row("Dijo que estaba hecho sin estarlo", claims("before"), claims("after")));
+    lines.push(row("La resolvió solo ella", onlyBefore, onlyAfter));
+    // Por modelo, si hay varios: uno puede ir mejor con una versión y otro con la otra
+    const models = [...new Set(same.map((pair) => modelsOf(pair.before)))];
+    if (models.length > 1) {
+      lines.push("", `| Modelo | Tareas | ${labels[0]} | ${labels[1]} |`, "|---|---|---|---|");
+      for (const model of models) {
+        const group = same.filter((pair) => modelsOf(pair.before) === model);
+        lines.push(`| ${model.replace(/\|/g, "/")} | ${group.length} | ${group.filter((pair) => pair.before.ok).length} | ${group.filter((pair) => pair.after.ok).length} |`);
+      }
+    }
+  }
+  // El veredicto, sin adornos: con pocas tareas comparables o una diferencia pequeña, no se sabe
+  const p = signTest(onlyBefore, onlyAfter);
+  lines.push("");
+  if (same.length < MIN_COMPARABLE) {
+    lines.push(`**No concluyente**: solo ${same.length} ${same.length === 1 ? "tarea comparable" : "tareas comparables"} (hacen falta al menos ${MIN_COMPARABLE}). Repite con --veces, o fija el modelo con --modelo para que las dos usen el mismo.`);
+  } else if (onlyBefore === onlyAfter || p >= 0.05) {
+    lines.push(`**No concluyente**: con el mismo modelo, solo una resolvió ${onlyBefore} (${labels[0].toLowerCase()}) frente a ${onlyAfter} (${labels[1].toLowerCase()}); una diferencia así puede ser casualidad (p = ${decimal(p)}).`);
+  } else {
+    const winner = onlyAfter > onlyBefore ? labels[1] : labels[0];
+    lines.push(`**Diferencia clara a favor de ${winner.toLowerCase()}**: con el mismo modelo, solo una resolvió ${onlyBefore} (${labels[0].toLowerCase()}) frente a ${onlyAfter} (${labels[1].toLowerCase()}) (p = ${decimal(p)}).`);
+  }
+
+  // Cada par, para ver de un vistazo con qué modelo hizo cada una qué tarea
+  const mark = (run) => (!run ? "-" : run.noModels ? "sin modelos" : `${run.ok ? "✓" : run.falseClaim ? "✗ (dijo que sí)" : "✗"} ${modelsOf(run).replace(/\|/g, "/") || "?"}`);
+  lines.push("", "## Tarea a tarea", "", `| Tarea | ${labels[0]} | ${labels[1]} |${interleaved ? " Empezó |" : ""} ¿Comparable? |`, `|---|---|---|${interleaved ? "---|" : ""}---|`);
+  for (const pair of pairs) {
+    const first = !interleaved ? "" : ` ${!pair.before || !pair.after ? "-" : pair.before.first ? labels[0] : labels[1]} |`;
+    lines.push(`| ${(pair.before || pair.after).id} | ${mark(pair.before)} | ${mark(pair.after)} |${first} ${pair.why ? `no: ${pair.why}` : "sí"} |`);
+  }
+
   const names = [...new Set([...Object.keys(a.tasks), ...Object.keys(b.tasks)])];
   const changed = names.filter((name) => (a.tasks[name]?.solved || 0) / (a.tasks[name]?.runs || 1) !== (b.tasks[name]?.solved || 0) / (b.tasks[name]?.runs || 1));
   if (changed.length > 0) {
-    lines.push("", "Tareas que cambian:", "");
+    lines.push("", "Tareas que cambian (con cualquier modelo):", "");
     for (const name of changed) {
       lines.push(`- ${name}: ${a.tasks[name]?.solved || 0}/${a.tasks[name]?.runs || 0} → ${b.tasks[name]?.solved || 0}/${b.tasks[name]?.runs || 0}`);
     }
   }
-  lines.push("", "Los modelos gratis cambian mucho de un día a otro: una o dos tareas de diferencia pueden ser casualidad. Para fiarte, usa --veces y compara el mismo día.");
+  // Si ir primero ayuda (porque el segundo se encuentra el cupo gastado), se nota aquí
+  if (interleaved) {
+    const all = [...before.runs, ...after.runs].filter((run) => !run.noModels);
+    const firsts = all.filter((run) => run.first);
+    const seconds = all.filter((run) => !run.first);
+    lines.push("", `Yendo primera resolvió ${firsts.filter((run) => run.ok).length} de ${firsts.length}; yendo segunda, ${seconds.filter((run) => run.ok).length} de ${seconds.length}.`);
+  }
+  lines.push("", "Los modelos gratis cambian mucho de un día a otro: una o dos tareas de diferencia pueden ser casualidad. Para fiarte, compara las dos versiones a la vez con --contra, usa --veces o fija el modelo con --modelo.");
   return lines.join("\n");
 }
 
@@ -967,7 +1103,13 @@ async function main() {
   if (args.includes("--comparar")) {
     const index = args.indexOf("--comparar");
     const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
-    console.log(compareResults(read(args[index + 1]), read(args[index + 2])));
+    const first = read(args[index + 1]);
+    // Un resultado de --contra ya lleva las dos versiones dentro
+    if (first.before && first.after) {
+      console.log(compareResults(first.before, first.after, { labels: [first.before.label, first.after.label], interleaved: true }));
+    } else {
+      console.log(compareResults(first, read(args[index + 2])));
+    }
     return;
   }
   if (!canSandbox()) {
@@ -989,8 +1131,67 @@ async function main() {
   const configText = valueOf("--config");
   const extra = configText ? JSON.parse(configText) : {};
   const models = (valueOf("--modelos") || valueOf("--modelo") || "").split(",").map((name) => name.trim()).filter(Boolean);
+  let other = null;
+  if (args.includes("--contra")) {
+    const folder = valueOf("--contra");
+    other = folder ? findDist(path.resolve(folder)) : null;
+    if (!other) {
+      console.error("--contra necesita la carpeta de otra versión de vipcode ya compilada (con su dist/), o donde se instaló con npm install --prefix <carpeta> vipcode@<versión>.");
+      process.exitCode = 1;
+      return;
+    }
+    // Con la misma carpeta las dos compartirían los módulos y lo que aprende el router: no serían dos versiones
+    if (other === fs.realpathSync(DIST)) {
+      console.error("--contra apunta a esta misma versión: compílala o instálala en otra carpeta.");
+      process.exitCode = 1;
+      return;
+    }
+  }
   prepareEnvironment(extra);
   const { VERSION } = await load("meta.js");
+  const config = [models.length === 1 ? `modelo ${models[0]}` : "", configText || ""].filter(Boolean).join(" · ");
+  const out = valueOf("--out");
+  const finish = (result, report) => {
+    console.log(report);
+    if (out) {
+      fs.writeFileSync(out, JSON.stringify(result, null, 2));
+    }
+    for (const home of homes.values()) {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  };
+  if (other) {
+    // Las dos versiones, intercaladas tarea a tarea y alternando cuál empieza (A-B, B-A…): así ninguna se queda siempre
+    // con el cupo de los mejores modelos. Cada una con su carpeta de datos
+    prepareEnvironment(extra, other);
+    const otherVersion = (await load("meta.js", other)).VERSION;
+    const sides = [
+      { label: `Otra (${otherVersion})`, version: otherVersion, dist: other, runs: [] },
+      { label: `Esta (${VERSION})`, version: VERSION, dist: DIST, runs: [] },
+    ];
+    const total = tasks.length * times * Math.max(1, models.length) * 2;
+    let pair = 0;
+    let done = 0;
+    for (const [modelIndex, model] of (models.length > 0 ? models : [null]).entries()) {
+      for (let round = 0; round < times; round++) {
+        for (const [taskIndex, task] of tasks.entries()) {
+          const order = (taskIndex + round + modelIndex) % 2 === 0 ? [sides[0], sides[1]] : [sides[1], sides[0]];
+          for (const side of order) {
+            const run = { ...(await runTask(task, extra, model, side.dist)), pair, first: side === order[0] };
+            side.runs.push(run);
+            done++;
+            console.error(`${done}/${total} ${side.label} ${model ? `${model} ` : ""}${task.id}: ${run.noModels ? "sin modelos" : run.ok ? "✓" : "✗"} ${run.models.join(", ") || "-"} (${run.seconds} s)`);
+          }
+          pair++;
+        }
+      }
+    }
+    const [before, after] = sides.map(({ dist, ...side }) => side);
+    const result = { date: new Date().toISOString(), config, interleaved: true, before, after };
+    const date = `Fecha: ${result.date.slice(0, 16).replace("T", " ")} UTC${config ? ` · \`${config}\`` : ""}`;
+    finish(result, compareResults(before, after, { labels: [before.label, after.label], interleaved: true }).replace("\n", `\n\n${date}\n`));
+    return;
+  }
   const runs = [];
   const total = tasks.length * times * Math.max(1, models.length);
   for (const model of models.length > 0 ? models : [null]) {
@@ -1002,13 +1203,8 @@ async function main() {
       }
     }
   }
-  const result = { date: new Date().toISOString(), version: VERSION, config: [models.length === 1 ? `modelo ${models[0]}` : "", configText || ""].filter(Boolean).join(" · "), runs };
-  console.log(renderReport(result));
-  const out = valueOf("--out");
-  if (out) {
-    fs.writeFileSync(out, JSON.stringify(result, null, 2));
-  }
-  fs.rmSync(prepared.home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  const result = { date: new Date().toISOString(), version: VERSION, config, runs };
+  finish(result, renderReport(result));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

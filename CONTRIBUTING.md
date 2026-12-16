@@ -87,9 +87,10 @@ node scripts/banco-tareas.mjs --modelo proveedor/modelo  # solo con ese modelo, 
 node scripts/banco-tareas.mjs --modelos a/x,b/y          # varios, con una tabla por modelo (para elegir tus /favoritos)
 node scripts/banco-tareas.mjs --out antes.json           # guarda el resultado
 node scripts/banco-tareas.mjs --comparar antes.json despues.json
+node scripts/banco-tareas.mjs --contra ../otra --veces 3 # esta versión contra otra, intercaladas (ver abajo)
 ```
 
-Antes de dar por buena una mejora del agente, pásalo antes y después: si no mejora nada, quizá no haga falta. Los modelos gratis cambian mucho de un día a otro, así que una o dos tareas de diferencia pueden ser casualidad: usa `--veces` y compara el mismo día. Una vez a la semana lo pasa GitHub (`.github/workflows/banco.yml`), y el informe sale en el resumen de la tarea.
+Antes de dar por buena una mejora del agente, compárala con la versión anterior: si no mejora nada, quizá no haga falta. Hazlo con `--contra`, no con dos pasadas seguidas: los cupos de los modelos gratis son de todos, y la versión que pasa primero sus tareas gasta el del mejor modelo y deja peores a la otra. Con `--contra <carpeta>` (otra versión compilada, o donde la dejó `npm install --prefix <carpeta> vipcode@0.4.1`) las dos se intercalan tarea a tarea y se alterna cuál va primero; cada intento apunta qué modelos usó, y el informe compara sobre todo las tareas en que las dos usaron el mismo modelo, dice cuántas no se pueden comparar y avisa cuando la diferencia **no es concluyente** (menos de 8 comparables, o una diferencia que puede ser casualidad). Para que casi todas sean comparables, fija el modelo con `--modelo` y repite con `--veces`. Una vez a la semana lo pasa GitHub (`.github/workflows/banco.yml`), y el informe sale en el resumen de la tarea; lanzándolo a mano desde Actions se puede comparar con una versión publicada, fijar el modelo y elegir cuántas veces.
 
 Aquí se ejecuta código escrito por modelos de fuera. El script deja el entorno sin nada que no haga falta, el único comando permitido es el de las pruebas, y ese código va con el modelo de permisos de Node (sin leer fuera de su carpeta, escribir, lanzar programas ni, desde Node 25, salir a internet). Si añades una tarea, ponle su solución de referencia: `test/banco.test.mjs` comprueba que de partida falla y que con la solución pasa.
 
