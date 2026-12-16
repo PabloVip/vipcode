@@ -151,6 +151,7 @@ vipcode "arregla el test"    # y empieza con ese mensaje
 vipcode -c                   # sigue con la última conversación de esta carpeta
 vipcode --plan               # empieza con el agente planear (solo lectura)
 vipcode run "tarea"          # hace la tarea sin interfaz y termina (útil en scripts)
+vipcode run --json "tarea"   # igual, con la salida en JSON para scripts y CI
 vipcode limites              # cuánto te queda hoy de cada plan gratis
 vipcode models               # modelos disponibles (refresh busca modelos gratis nuevos)
 vipcode doctor               # comprueba que todo funciona
@@ -158,7 +159,7 @@ vipcode bug                  # avisa de un fallo en GitHub con el informe de vip
 vipcode tutorial             # aprende lo básico en 5 pasos, en una carpeta de prácticas
 ```
 
-Otras opciones: `-s <id>` abre una conversación concreta, `-m <proveedor/modelo>` elige el modelo preferido, `--agent <nombre>` el agente con el que empezar, `--image <fichero>` adjunta una imagen, `--plain` usa una interfaz de texto simple y `--yolo` aprueba todo sin preguntar. `vipcode --help` las enseña todas.
+Otras opciones: `--resume <id o número>` retoma una conversación concreta de esta carpeta, `-m <proveedor/modelo>` elige el modelo preferido, `--agent <nombre>` el agente con el que empezar, `--image <fichero>` adjunta una imagen, `--plain` usa una interfaz de texto simple y `--yolo` aprueba todo sin preguntar. `vipcode --help` las enseña todas.
 
 ### En la interfaz
 
@@ -229,7 +230,25 @@ Puedes crear los tuyos: mira [Agentes y comandos propios](#agentes-y-comandos-pr
 
 ### Conversaciones
 
-Cada conversación se guarda sola en `~/.vipcode/sessions/`, también en Markdown (`.md`) para leerla o compartirla. Para volver a una: `vipcode -c` (la última de esta carpeta), `/sessions` (eliges de la lista) o `vipcode -s <id>`. Ves toda la conversación anterior y el modelo sigue donde lo dejasteis.
+Cada conversación se guarda sola en `~/.vipcode/sessions/`, también en Markdown (`.md`) para leerla o compartirla. Para volver a una: `vipcode -c` (la última de esta carpeta), `/sessions` (eliges de la lista) o `vipcode --resume <id o número>` (también con `vipcode run`). El id y el número salen en `vipcode sessions`, en `/sessions` y al acabar `vipcode run`; el número 1 es la más reciente. Ves toda la conversación anterior y el modelo sigue donde lo dejasteis.
+
+Solo se retoman las conversaciones de la carpeta en la que estás: una de otra carpeta trae lo que se hizo allí (rutas, tareas a medias, lo que leyó de ese proyecto) y seguirla aquí lo haría en el sitio equivocado. Si lo intentas, vipcode te dice de qué carpeta es para que vayas a ella.
+
+### En scripts y CI
+
+`vipcode run --json "tarea"` escribe en la salida normal (stdout) solo JSON, una línea por cada cosa que pasa ([JSON Lines](https://jsonlines.org/)), sin colores. Los avisos para personas van a la salida de errores (stderr). La última línea es siempre el resultado:
+
+```json
+{"type":"result","status":"ok","exitCode":0,"answer":"Hecho.","model":"groq/openai/gpt-oss-120b","models":["groq/openai/gpt-oss-120b"],"sessionId":"20261029-174512-k3x","tokens":{"input":1830,"output":95},"durationMs":5120}
+```
+
+- **status**: `ok`, `cancelled` (Ctrl+C, código 130) o `error` (código 1, con el motivo en `error`).
+- **answer**: la respuesta final; **model**, el modelo que la dio, y **models**, todos los que han contestado. **tokens**: los que cuentan los proveedores (los que no lo dicen no suman).
+- **sessionId**: para seguir con `vipcode run --resume <id> --json "…"` (`null` si no llegó a guardarse nada).
+
+Antes van los eventos, cada uno con su `type`: `start` (con `sessionId` y `resumed`), `model` (el modelo al que se pregunta, cada vez que cambia), `text` (lo que escribe el modelo en cada paso), `tool_call` (herramienta y `summary`, sus argumentos resumidos), `tool_result` (`isError` y el principio de `output`), `permission`, `todos`, `notice`, `info` y `error`. Las claves van en inglés, como las del `config.json`: son para programas y no cambian aunque cambien los textos de vipcode; los mensajes siguen en español.
+
+Con `--json` no se puede preguntar nada: lo que necesite permiso y no esté permitido por tus reglas `permission` (o por `--yolo`) se rechaza, igual que con `vipcode run` sin terminal, y sale como un evento `permission` con `"allowed": false`.
 
 ### Cuánto te queda
 

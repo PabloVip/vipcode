@@ -291,12 +291,40 @@ export function listSessions(cwd?: string): Session[] {
   return sessions;
 }
 
+// Los ids son como 20261029-174512-k3x: sin barras ni nada que pueda salir de la carpeta de las sesiones
+function validId(id: string): boolean {
+  return /^[\w.-]+$/.test(id) && !/^\.+$/.test(id);
+}
+
 export function loadSession(id: string): Session | null {
+  if (!validId(id)) {
+    return null;
+  }
   try {
     return normalize(JSON.parse(fs.readFileSync(path.join(SESSIONS_DIR, `${id}.json`), "utf8")));
   } catch {
     return null;
   }
+}
+
+// La sesión de «vipcode --resume»: por su id o por su número en la lista de /sessions y «vipcode sessions» (1 = la más
+// reciente). Solo las de esta carpeta: una conversación de otra trae lo que se hizo allí (rutas, órdenes a medias, las
+// instantáneas de /undo de otro repositorio y lo que leyó de ese proyecto), y seguirla aquí haría esas cosas en el sitio
+// equivocado. Para retomarla hay que ir a su carpeta
+export function resolveSession(ref: string, cwd: string): { session: Session } | { error: string } {
+  const wanted = ref.trim();
+  if (/^\d+$/.test(wanted)) {
+    const session = listSessions(cwd)[Number(wanted) - 1];
+    return session ? { session } : { error: `No hay ninguna sesión con el número ${wanted} en esta carpeta. Mira «vipcode sessions».` };
+  }
+  const session = wanted ? loadSession(wanted) : null;
+  if (!session) {
+    return { error: `No existe la sesión «${wanted}». Mira «vipcode sessions».` };
+  }
+  if (session.cwd !== cwd) {
+    return { error: `La sesión ${session.id} es de otra carpeta (${session.cwd || "desconocida"}): solo se retoman las de la carpeta en la que estás. Para seguirla, ve a su carpeta y abre vipcode allí.` };
+  }
+  return { session };
 }
 
 export function deleteSession(id: string): boolean {

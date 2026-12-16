@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ROOT, contentText, lastMessage, lastUserText, provider, runVip, startMock, tempWorkspace } from "./helpers/mock-llm.mjs";
+import { CLI, ROOT, contentText, lastMessage, lastUserText, provider, runVip, startMock, systemEnv, tempWorkspace } from "./helpers/mock-llm.mjs";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 
@@ -849,6 +849,194 @@ test("llamadas escritas como texto (qwen2.5-coder por Ollama): se ejecutan y no 
   const other = await runVip(["run", "usa una herramienta inventada"], { cwd: ws.proj, home: ws.home });
   assert.equal(other.code, 0, other.output);
   assert.match(other.output, /\{"name": "skills", "arguments": \{\}\}/);
+  await mock.close();
+  ws.cleanup();
+});
+
+// Las líneas de stdout de «vipcode run --json»: todas tienen que ser JSON
+function jsonLines(stdout) {
+  return stdout
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        assert.fail(`línea de stdout que no es JSON: ${line}`);
+      }
+    });
+}
+
+test("vipcode run --json: en stdout solo JSON, un evento por línea y el resultado al final", async () => {
+  const mock = await startMock(({ path: url, body }) => {
+    if (url.startsWith("/a/")) {
+      return { status: 429, json: { error: { message: "Rate limit reached for model on requests per day (RPD)" } } };
+    }
+    if (lastMessage(body).role === "user") {
+      return { text: "Voy a leerlo. ", tools: [{ name: "read_file", args: { path: "hola.txt" } }], usage: { prompt_tokens: 100, completion_tokens: 10 } };
+    }
+    return { text: "Dice \u001b[31mhola\u009b y nada más.", usage: { prompt_tokens: 120, completion_tokens: 7 } };
+  });
+  const ws = tempWorkspace({ "hola.txt": "hola mundo\n" });
+  ws.writeConfig({ providers: [provider("a", mock.url, ["ma"]), provider("b", mock.url, ["mb"])], enabledProviders: ["a", "b"], autoUpdateModels: false, checkUpdates: false });
+  const result = await runVip(["run", "--json", "qué pone en hola.txt"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 0, result.output);
+  assert.doesNotMatch(result.stdout, /[\u001b\u009b]/, "secuencias de terminal en stdout");
+  const events = jsonLines(result.stdout);
+  const types = events.map((event) => event.type);
+  assert.equal(types[0], "start");
+  assert.ok(types.includes("notice"), types.join(","));
+  assert.deepEqual(
+    events.filter((event) => event.type === "model").map((event) => event.model),
+    ["a/ma", "b/mb"],
+  );
+  const call = events.find((event) => event.type === "tool_call");
+  assert.equal(call.name, "read_file");
+  assert.match(call.summary, /hola\.txt/);
+  const done = events.find((event) => event.type === "tool_result");
+  assert.equal(done.id, call.id);
+  assert.equal(done.isError, false);
+  assert.match(done.output, /hola mundo/);
+  assert.deepEqual(
+    events.filter((event) => event.type === "text").map((event) => event.text),
+    ["Voy a leerlo. ", "Dice \u001b[31mhola\u009b y nada más."],
+  );
+  const last = events[events.length - 1];
+  assert.equal(last.type, "result");
+  assert.equal(last.status, "ok");
+  assert.equal(last.exitCode, 0);
+  assert.equal(last.answer, "Dice \u001b[31mhola\u009b y nada más.");
+  assert.equal(last.model, "b/mb");
+  assert.deepEqual(last.models, ["b/mb"]);
+  assert.deepEqual(last.tokens, { input: 220, output: 17 });
+  assert.ok(last.durationMs >= 0);
+  assert.equal(last.sessionId, events[0].sessionId);
+  assert.equal(sessionFile(ws).id, last.sessionId);
+  await mock.close();
+  ws.cleanup();
+});
+
+test("vipcode run --json: no pregunta permisos (dice que no y lo cuenta) y los errores acaban en un resultado", async () => {
+  const mock = await startMock(({ body }) => {
+    if (lastMessage(body).role === "user") {
+      return { tools: [{ name: "write_file", args: { path: "nuevo.txt", content: "x" } }] };
+    }
+    return { text: "No me han dejado." };
+  });
+  const ws = tempWorkspace();
+  ws.writeConfig({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, checkUpdates: false });
+  // Aunque haya alguien escribiendo en la entrada, no se lee: stdout es para el JSON
+  let result = await runVip(["run", "--json", "crea nuevo.txt"], { cwd: ws.proj, home: ws.home, input: "s\n" });
+  assert.equal(result.code, 0, result.output);
+  let events = jsonLines(result.stdout);
+  const permission = events.find((event) => event.type === "permission");
+  assert.equal(permission?.allowed, false, result.stdout);
+  assert.equal(permission.kind, "write");
+  assert.ok(!ws.exists("nuevo.txt"));
+  assert.equal(events.at(-1).answer, "No me han dejado.");
+
+  // Sin modelos: error y resultado
+  ws.writeConfig({ providers: [], enabledProviders: [], keyless: false, autoUpdateModels: false, checkUpdates: false });
+  result = await runVip(["run", "--json", "hola"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 1);
+  events = jsonLines(result.stdout);
+  assert.deepEqual(events.at(-1).type, "result");
+  assert.equal(events.at(-1).status, "error");
+  assert.equal(events.at(-1).exitCode, 1);
+  assert.match(events.at(-1).error, /ningún modelo/);
+  assert.equal(events.at(-1).sessionId, null);
+  assert.match(result.stderr, /vipcode auth login/);
+
+  // --json fuera de vipcode run
+  result = await runVip(["sessions", "--json"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 1);
+  assert.match(result.output, /--json solo vale con vipcode run/);
+  await mock.close();
+  ws.cleanup();
+});
+
+test("vipcode run --json: Ctrl+C cancela y el resultado dice que se ha cancelado (código 130)", { skip: process.platform === "win32" && "en Windows no hay SIGINT entre procesos" }, async () => {
+  let asked = false;
+  const mock = await startMock(() => {
+    asked = true;
+    return { text: "tarde", pauseMs: 5000 };
+  });
+  const ws = tempWorkspace();
+  ws.writeConfig({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, checkUpdates: false });
+  const child = spawn(process.execPath, [CLI, "run", "--json", "tarea larga"], {
+    cwd: ws.proj,
+    env: { ...systemEnv(ws.home), VIPCODE_HOME: ws.home, NO_COLOR: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  child.stderr.resume();
+  const closed = new Promise((resolve) => child.on("close", resolve));
+  for (let i = 0; i < 400 && !asked; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  child.kill("SIGINT");
+  const code = await closed;
+  assert.equal(code, 130, stdout);
+  const last = jsonLines(stdout).at(-1);
+  assert.equal(last.type, "result");
+  assert.equal(last.status, "cancelled");
+  assert.equal(last.exitCode, 130);
+  await mock.close();
+  ws.cleanup();
+});
+
+test("--resume: retoma una sesión de esta carpeta por su id o su número, y no las de otras carpetas", async () => {
+  const mock = await startMock(({ body }) => ({ text: `Respuesta a: ${lastUserText(body)}` }));
+  const ws = tempWorkspace();
+  ws.writeConfig({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, checkUpdates: false });
+  let result = await runVip(["run", "primera pregunta"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 0, result.output);
+  const id = sessionFile(ws).id;
+  // vipcode run enseña el id para seguir
+  assert.match(result.output, new RegExp(`vipcode run --resume ${id}`));
+  await runVip(["run", "otra conversación"], { cwd: ws.proj, home: ws.home });
+
+  // vipcode sessions: número e id
+  result = await runVip(["sessions"], { cwd: ws.proj, home: ws.home });
+  assert.match(result.output, new RegExp(`2  ${id}  primera pregunta`));
+  assert.match(result.output, /1  \S+  otra conversación/);
+
+  // Por id: el modelo ve la conversación anterior
+  result = await runVip(["run", "--resume", id, "segunda pregunta"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 0, result.output);
+  let body = mock.chats().at(-1).body;
+  assert.ok(body.messages.some((m) => m.role === "user" && contentText(m.content).includes("primera pregunta")), "no ha retomado la conversación");
+  assert.equal(lastUserText(body), "segunda pregunta");
+  // Por número (la de «otra conversación» es ahora la 2: la 1 es la que acabamos de seguir)
+  result = await runVip(["run", "--json", "--resume", "2", "y tercera"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 0, result.output);
+  body = mock.chats().at(-1).body;
+  assert.ok(body.messages.some((m) => m.role === "user" && contentText(m.content).includes("otra conversación")), "no ha retomado la número 2");
+  const events = jsonLines(result.stdout);
+  assert.equal(events[0].resumed, true);
+  assert.notEqual(events.at(-1).sessionId, id);
+
+  // Las que no existen, con error claro (y sin salir de la carpeta de las sesiones)
+  for (const wrong of ["no-existe", "../config", "9"]) {
+    result = await runVip(["run", "--resume", wrong, "hola"], { cwd: ws.proj, home: ws.home });
+    assert.equal(result.code, 1, wrong);
+    assert.match(result.output, /No existe la sesión|No hay ninguna sesión con el número 9/, wrong);
+  }
+  result = await runVip(["run", "--resume"], { cwd: ws.proj, home: ws.home });
+  assert.equal(result.code, 1);
+  assert.match(result.output, /Falta qué sesión retomar/);
+
+  // Desde otra carpeta no se retoma (tampoco con -s, el nombre de antes)
+  const other = path.join(ws.dir, "otra");
+  fs.mkdirSync(other);
+  const chats = mock.chats().length;
+  for (const flag of ["--resume", "-s"]) {
+    result = await runVip(["run", flag, id, "hola"], { cwd: other, home: ws.home });
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /es de otra carpeta/);
+  }
+  assert.equal(mock.chats().length, chats, "no debería haber preguntado nada al modelo");
   await mock.close();
   ws.cleanup();
 });
