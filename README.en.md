@@ -194,6 +194,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/connect`, `/disconnect`, `/providers` | Add, remove and see provider keys |
 | `/agents`, `/agent <name>`, `/planear`, `/programar`, `/profe` | Switch agents |
 | `/undo`, `/redo`, `/diff [all]` | Undo and redo the last message (files and conversation; only what that message changed, without overwriting what you did afterwards); see the changes |
+| `/commit [message]` | Commits what you have staged in git (if nothing is staged, it offers to stage all changes). The AI suggests the message in the style of your latest commits and you confirm, edit or cancel it; `/commit <message>` uses yours. It does not send the content of files that usually hold keys (`.env`, `*.pem`…), it respects your git hooks and it never pushes. `/undo` does not undo a commit |
 | `/todos` | The agent's task list |
 | `/skills` | Installed skills; pick one to use it (or type `/skill-name task`) |
 | `/compact` | Summarize the conversation |

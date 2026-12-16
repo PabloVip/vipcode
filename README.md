@@ -192,6 +192,7 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/connect`, `/disconnect`, `/providers` | Añadir, quitar y ver las claves de los proveedores |
 | `/agents`, `/agent <nombre>`, `/planear`, `/programar`, `/profe` | Cambiar de agente |
 | `/undo`, `/redo`, `/diff [all]` | Deshacer y rehacer el último mensaje (ficheros y conversación; solo lo que cambió ese mensaje, sin pisar lo que hayas hecho después); ver los cambios |
+| `/commit [mensaje]` | Hace un commit de lo que tienes preparado en git (si no hay nada, te ofrece preparar todos los cambios). La IA propone el mensaje con el estilo de tus últimos commits y tú lo confirmas, lo editas o cancelas; con `/commit <mensaje>` usa el tuyo. No le manda el contenido de los ficheros que suelen guardar claves (`.env`, `*.pem`…), respeta tus hooks de git y nunca hace push. `/undo` no deshace un commit |
 | `/todos` | Lista de tareas del agente |
 | `/skills` | Skills instaladas; elige una para usarla (o escribe `/nombre-de-la-skill tarea`) |
 | `/compact` | Resumir la conversación |
