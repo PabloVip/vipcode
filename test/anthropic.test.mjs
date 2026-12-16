@@ -199,3 +199,155 @@ test("anthropic: está en el catálogo como de pago y /connect comprueba la clav
   await mock.close();
   ws.cleanup();
 });
+
+// Lo que cuesta cada llamada de las pruebas de gasto en Claude Opus 5.5 (4 $ la entrada, 5 $ escribir en caché, 0,20 $
+// leerla y 20 $ la salida, por millón): 1.000×4 + 2.000×5 + 10.000×0,2 + 500×20 = 26.000 millonésimas = 0,026 $
+const CARA = { input_tokens: 1000, cache_creation_input_tokens: 2000, cache_read_input_tokens: 10000, output_tokens: 500 };
+// La API oficial de Anthropic (la del catálogo), pero contra el servidor de mentira y solo con Opus
+const oficial = (url) => ({ name: "anthropic", baseURL: `${url}/`, apiKey: "sk-ant-prueba", replaceModels: true, models: [{ id: "claude-opus-5-5", context: 200000 }] });
+
+function gastoDeHoy(ws) {
+  return JSON.parse(fs.readFileSync(path.join(ws.home, "spend.json"), "utf8"));
+}
+
+test("coste: precios reales de Claude, caché aparte, tramo largo de Haiku y precios de tu configuración", async () => {
+  const cost = await import("../dist/cost.js");
+  const anthropic = { name: "anthropic", baseURL: "https://api.anthropic.com", api: "anthropic", paid: true, models: [] };
+  const opus = cost.priceFor(anthropic, { id: "claude-opus-5-5", context: 1 });
+  assert.deepEqual(
+    [opus.input, opus.cacheWrite, opus.cacheWrite1h, opus.cacheRead, opus.output],
+    [4, 5, 8, 0.2, 20],
+  );
+  const sonnet = cost.priceFor(anthropic, { id: "claude-sonnet-5-5", context: 1 });
+  assert.deepEqual([sonnet.input, sonnet.cacheWrite, sonnet.cacheRead, sonnet.output], [2, 2.5, 0.1, 10]);
+  const haiku = cost.priceFor(anthropic, { id: "claude-haiku-5-5", context: 1 });
+  assert.deepEqual([haiku.input, haiku.cacheWrite, haiku.cacheRead, haiku.output], [0.1, 0.125, 0.01, 0.5]);
+  // Entrada, escritura y lectura de caché y salida, cada una a su precio
+  const usage = { prompt: 13000, completion: 500, input: 1000, cacheWrite: 2000, cacheWrite1h: 0, cacheRead: 10000 };
+  assert.ok(Math.abs(cost.costOf(opus, usage) - 0.026) < 1e-12);
+  // La caché de 1 hora cuesta el doble de la entrada
+  assert.ok(Math.abs(cost.costOf(opus, { prompt: 1000, completion: 0, input: 0, cacheWrite1h: 1000 }) - 0.008) < 1e-12);
+  // Haiku 5.5: hasta 100.000 tokens de entrada (con la caché) a un precio; por encima, toda la petición al otro
+  assert.ok(Math.abs(cost.costOf(haiku, { prompt: 100000, completion: 1000, input: 50000, cacheRead: 50000 }) - (50000 * 0.1 + 50000 * 0.01 + 1000 * 0.5) / 1e6) < 1e-12);
+  assert.ok(Math.abs(cost.costOf(haiku, { prompt: 100001, completion: 1000, input: 50001, cacheRead: 50000 }) - (50001 * 0.5 + 50000 * 0.05 + 1000 * 2.5) / 1e6) < 1e-12);
+  // Con el relevo del servidor contesta otro Claude: se cobra al precio del que contestó
+  assert.equal(cost.priceFor(anthropic, { id: "claude-opus-5-5", context: 1 }, "claude-opus-5").input, 5);
+  // Un servidor propio que habla como Anthropic: sin precio en la configuración, coste desconocido (no 0)
+  const propio = { name: "empresa", baseURL: "https://pasarela.example", api: "anthropic", custom: true, models: [] };
+  assert.equal(cost.priceFor(propio, { id: "claude-opus-5-5", context: 1 }), null);
+  assert.equal(cost.isPaid(propio, { id: "x", context: 1 }), true);
+  // Con precio: lo de la caché que no se diga, como cobra Anthropic
+  const own = cost.priceFor(propio, { id: "x", context: 1, price: { input: 3, output: 15 } });
+  assert.deepEqual([own.input, own.cacheWrite, own.output], [3, 3.75, 15]);
+  assert.ok(Math.abs(own.cacheRead - 0.3) < 1e-12);
+  assert.ok(Math.abs(cost.costOf(own, { prompt: 1000, completion: 1000 }) - 0.018) < 1e-12);
+  // Un precio mal escrito no vale como 0
+  assert.equal(cost.priceFor(propio, { id: "x", context: 1, price: { input: "3", output: 15 } }), null);
+  assert.equal(cost.priceFor(propio, { id: "x", context: 1, price: { input: -1, output: 15 } }), null);
+  // «paid: false» vale para un servidor tuyo, pero la API oficial de Anthropic es siempre de pago
+  assert.equal(cost.isPaid({ ...propio, paid: false }, { id: "x", context: 1 }), false);
+  assert.equal(cost.isPaid({ ...anthropic, paid: false }, { id: "claude-opus-5-5", context: 1 }), true);
+  assert.equal(cost.isPaid({ name: "groq", baseURL: "https://api.groq.com/openai/v1", models: [] }, { id: "m", context: 1 }), false);
+  // Topes: el del proyecto puede bajar el tuyo, pero no subirlo ni quitarlo
+  assert.equal(cost.stricterCap(5, 20), 5);
+  assert.equal(cost.stricterCap(5, 2), 2);
+  assert.equal(cost.stricterCap(5, 0), 5);
+  assert.equal(cost.stricterCap(0, 3), 3);
+  assert.equal(cost.capValue(-4), 0);
+  assert.equal(cost.capValue("2,5"), 2.5);
+  assert.equal(cost.formatUSD(0.026), "0,03 $");
+  assert.equal(cost.formatUSD(0.0012), "0,0012 $");
+  assert.equal(cost.formatUSD(0), "0,00 $");
+});
+
+test("coste: /usage y el resumen dicen lo gastado en Claude, con los subagentes", async () => {
+  const mock = await startMock(({ body }) => {
+    if (String(body.system || "").includes("You are a subagent")) {
+      return { text: "informe del subagente", usage: CARA };
+    }
+    const results = body.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [])).filter((block) => block.type === "tool_result");
+    if (results.length === 0) {
+      return { tools: [{ name: "task", args: { description: "mirar", prompt: "mira algo", subagent_type: "general" } }], usage: CARA };
+    }
+    return { text: "Terminado.", usage: CARA };
+  });
+  const ws = tempWorkspace();
+  ws.writeConfig({ providers: [oficial(mock.url)], enabledProviders: ["anthropic"] });
+  const result = await runVip(["run", "haz la tarea"], { cwd: ws.proj, home: ws.home });
+  assert.match(result.output, /Terminado/);
+  // Tres llamadas: la del agente que lanza el subagente, la del subagente y la última
+  assert.equal(mock.claude().length, 3);
+  assert.ok(Math.abs(gastoDeHoy(ws).total - 0.078) < 1e-9, JSON.stringify(gastoDeHoy(ws)));
+  assert.match(result.output, /Gasto en modelos de pago: 0,08 \$ en esta sesión, 0,08 \$ hoy/);
+  // Otra vez, con topes: /usage enseña lo de hoy (también lo de la vez anterior) y los topes
+  ws.writeConfig({ providers: [oficial(mock.url)], enabledProviders: ["anthropic"], maxCost: 1, maxCostPerDay: 5 });
+  const usage = await runVip(["run", "/usage"], { cwd: ws.proj, home: ws.home });
+  assert.match(usage.output, /En esta sesión: 0,00 \$ \(tope: 1,00 \$, maxCost\) · incluye subagentes y resúmenes/);
+  assert.match(usage.output, /Hoy: 0,08 \$ \(tope: 5,00 \$, maxCostPerDay\)/);
+  await mock.close();
+  ws.cleanup();
+});
+
+test("coste: al acercarse al tope avisa y al llegar deja Claude y sigue con los gratis", async () => {
+  let claudeCalls = 0;
+  const mock = await startMock(({ path: url }) => {
+    if (url.endsWith("/v1/messages")) {
+      claudeCalls++;
+      return { tools: [{ name: "read_file", args: { path: "hola.txt" } }], usage: CARA };
+    }
+    return { text: "sigo yo, que soy gratis" };
+  });
+  const ws = tempWorkspace({ "hola.txt": "hola\n" });
+  ws.writeConfig({ providers: [oficial(mock.url), provider("otro", mock.url, ["m"])], enabledProviders: ["anthropic", "otro"], order: ["anthropic/*"], maxCost: 0.06 });
+  const result = await runVip(["run", "lee hola.txt", "--yolo"], { cwd: ws.proj, home: ws.home });
+  assert.match(result.output, /sigo yo, que soy gratis/);
+  // 0,026 $ (43 %), 0,052 $ (86 %: aviso) y 0,078 $ (tope): la cuarta ya va al gratis
+  assert.equal(claudeCalls, 3);
+  assert.match(result.output, /Aviso de gasto: llevas 0,05 \$ de 0,06 \$ en esta sesión \(86 % de maxCost\)/);
+  assert.match(result.output, /Tope de gasto alcanzado: 0,08 \$ de 0,06 \$ en esta sesión \(maxCost\)\. Ya no uso los modelos de pago: sigo con los modelos gratis/);
+  assert.equal(result.code, 0);
+  await mock.close();
+  ws.cleanup();
+});
+
+test("coste: con solo Claude, al llegar al tope del día se para y lo dice, también en la siguiente vez", async () => {
+  const mock = await startMock(() => ({ tools: [{ name: "read_file", args: { path: "hola.txt" } }], usage: CARA }));
+  const ws = tempWorkspace({ "hola.txt": "hola\n" });
+  ws.writeConfig({ providers: [oficial(mock.url)], enabledProviders: ["anthropic"], favorites: ["anthropic/*"], maxCostPerDay: 0.03 });
+  const first = await runVip(["run", "lee hola.txt", "--yolo"], { cwd: ws.proj, home: ws.home });
+  // 0,026 $ (87 % del día: aviso) y 0,052 $ (tope): no hay una tercera
+  assert.equal(mock.claude().length, 2);
+  assert.match(first.output, /Aviso de gasto: llevas 0,03 \$ de 0,03 \$ hoy/);
+  assert.match(first.output, /Tope de gasto alcanzado: 0,05 \$ de 0,03 \$ hoy \(maxCostPerDay\)\. Ya no uso los modelos de pago: tus favoritos son de pago/);
+  assert.match(first.output, /Has llegado a tu tope de gasto de hoy/);
+  assert.equal(first.code, 1);
+  // Otra vez el mismo día: ni una llamada más
+  const second = await runVip(["run", "otra cosa"], { cwd: ws.proj, home: ws.home });
+  assert.equal(mock.claude().length, 2);
+  assert.match(second.output, /Has llegado a tu tope de gasto de hoy \(0,05 \$ de 0,03 \$, maxCostPerDay\)/);
+  assert.equal(second.code, 1);
+  await mock.close();
+  ws.cleanup();
+});
+
+test("coste: un servidor propio con la API de Anthropic sin precio es «coste desconocido», y con tope no se usa", async () => {
+  const mock = await startMock(({ path: url }) => (url.endsWith("/v1/messages") ? { text: "soy Claude por una pasarela", usage: CARA } : { text: "soy el gratis" }));
+  const ws = tempWorkspace();
+  ws.writeConfig({ providers: [claude(mock.url, ["claude-opus-5-5"]), provider("otro", mock.url, ["m"])], enabledProviders: ["claude", "otro"], order: ["claude/*"] });
+  const free = await runVip(["run", "hola"], { cwd: ws.proj, home: ws.home });
+  assert.match(free.output, /soy Claude por una pasarela/);
+  assert.match(free.output, /claude\/claude-opus-5-5 es de pago y no sé su precio: su coste no se cuenta/);
+  assert.match(free.output, /Gasto en modelos de pago: 0,00 \$ en esta sesión \(más lo de algún modelo sin precio conocido\)/);
+  // Con un tope, no hay forma de respetarlo sin saber el precio: va al gratis
+  ws.writeConfig({ providers: [claude(mock.url, ["claude-opus-5-5"]), provider("otro", mock.url, ["m"])], enabledProviders: ["claude", "otro"], order: ["claude/*"], maxCost: 1 });
+  const capped = await runVip(["run", "hola"], { cwd: ws.proj, home: ws.home });
+  assert.match(capped.output, /soy el gratis/);
+  assert.equal(mock.claude().length, 1);
+  // Con su precio en la configuración, sí se usa y se cuenta: 1.000×1 + 2.000×1,25 + 10.000×0,1 + 500×2 = 0,0055 $
+  ws.writeConfig({ providers: [claude(mock.url, [{ id: "claude-opus-5-5", context: 200000, price: { input: 1, output: 2 } }]), provider("otro", mock.url, ["m"])], enabledProviders: ["claude", "otro"], order: ["claude/*"], maxCost: 1 });
+  const priced = await runVip(["run", "hola"], { cwd: ws.proj, home: ws.home });
+  assert.match(priced.output, /soy Claude por una pasarela/);
+  assert.match(priced.output, /Gasto en modelos de pago: 0,0055 \$ en esta sesión/);
+  await mock.close();
+  ws.cleanup();
+});

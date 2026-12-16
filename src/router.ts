@@ -10,6 +10,7 @@ import type {
 } from "openai/resources/chat/completions";
 import { CLAUDE_CONTENT, claudeClient, claudeParams, rejectsExtras, streamClaude } from "./anthropic.js";
 import { readAuth, resolveCredentials } from "./auth.js";
+import { addSpend, capValue, costOf, formatUSD, isPaid, priceFor, readSpend } from "./cost.js";
 import type { Config, ModelConfig, ProviderConfig } from "./config.js";
 import { debugLog } from "./debug.js";
 import { wildcardMatch } from "./match.js";
@@ -57,6 +58,36 @@ export interface ChatHandlers {
 export interface Usage {
   prompt: number;
   completion: number;
+  // Solo la API de Anthropic: la entrada sin caché, la escrita en la caché (5 minutos y 1 hora) y la leída de ella, y el
+  // modelo que contestó de verdad (con el relevo del servidor puede ser otro Claude). Sirve para calcular el coste
+  input?: number;
+  cacheWrite?: number;
+  cacheWrite1h?: number;
+  cacheRead?: number;
+  model?: string;
+}
+
+// Lo gastado en un modelo de pago en esta sesión. cost es null si no se sabe su precio
+export interface SpendRow {
+  key: string;
+  requests: number;
+  cost: number | null;
+}
+
+// Cómo va el gasto en los modelos de pago: el de esta sesión (desde que abriste vipcode, con subagentes y resúmenes), el de
+// hoy (todas las ventanas) y los topes de tu configuración (0 = sin tope)
+export interface SpendStatus {
+  session: number;
+  today: number;
+  maxCost: number;
+  maxCostPerDay: number;
+  // Se ha llegado a un tope: qué tope es («en esta sesión», «hoy») o null
+  reached: string | null;
+  // Se está cerca (80 % o más) de alguno
+  near: boolean;
+  // Se ha usado algún modelo de pago en esta sesión
+  used: boolean;
+  rows: SpendRow[];
 }
 
 export interface ChatResult {
@@ -520,6 +551,12 @@ export class Router {
   // Si no es null, se usa ese slot primero
   pinned: string | null = null;
   lastSlot: Slot | null = null;
+  // Lo gastado en los modelos de pago en esta sesión (con subagentes y resúmenes: todo pasa por aquí), por modelo, y lo de
+  // hoy según ~/.vipcode/spend.json
+  private spent: Record<string, { requests: number; cost: number; unknown: number }> = {};
+  private spentToday = readSpend().total;
+  // Avisos de gasto que ya se han dado en esta sesión (cada uno, una vez)
+  private spendWarned = new Set<string>();
 
   constructor(
     private config: Config,
@@ -881,6 +918,11 @@ export class Router {
       if (this.isStuck(slot, now)) {
         status += " (se atascó hace poco: va detrás de los demás)";
       }
+      const blocked = this.spendBlock(slot);
+      if (blocked) {
+        status = blocked;
+        available = false;
+      }
       if (this.pinned === slot.key) {
         status += " (fijado)";
       }
@@ -918,7 +960,7 @@ export class Router {
   private candidates(estTokens: number, excluded: Set<string>, needsVision: boolean, needsTools: boolean, prefer?: string): Slot[] {
     const now = Date.now();
     let list = this.slots.filter((slot) => {
-      if (this.skipped.has(slot.key) || excluded.has(slot.key)) {
+      if (this.skipped.has(slot.key) || excluded.has(slot.key) || this.spendBlock(slot)) {
         return false;
       }
       if ((this.unsupported[slot.key] || 0) > now || (this.cooldowns[slot.key] || 0) > now) {
@@ -956,7 +998,7 @@ export class Router {
     const now = Date.now();
     let soonest = Infinity;
     for (const slot of this.slots) {
-      if (this.skipped.has(slot.key) || excluded.has(slot.key) || this.effectiveContext(slot) < estTokens) {
+      if (this.skipped.has(slot.key) || excluded.has(slot.key) || this.effectiveContext(slot) < estTokens || this.spendBlock(slot)) {
         continue;
       }
       if ((needsVision && !slot.model.vision) || (needsTools && slot.model.tools === false)) {
@@ -979,7 +1021,7 @@ export class Router {
   contextOptions(needsTools = false): { key: string; context: number; waitMs: number }[] {
     const now = Date.now();
     return this.slots
-      .filter((slot) => !this.skipped.has(slot.key) && (this.unsupported[slot.key] || 0) <= now && !(needsTools && slot.model.tools === false))
+      .filter((slot) => !this.skipped.has(slot.key) && (this.unsupported[slot.key] || 0) <= now && !(needsTools && slot.model.tools === false) && !this.spendBlock(slot))
       .map((slot) => ({ key: slot.key, context: this.effectiveContext(slot), waitMs: Math.max(0, (this.cooldowns[slot.key] || 0) - now) }));
   }
 
@@ -995,6 +1037,106 @@ export class Router {
     return max;
   }
 
+  // Si se ha llegado a un tope de gasto, cuál («en esta sesión (tope de 5,00 $, maxCost)»); null si no
+  spendReached(): string | null {
+    const maxCost = capValue(this.config.maxCost);
+    const maxCostPerDay = capValue(this.config.maxCostPerDay);
+    if (maxCost > 0 && this.sessionCost() >= maxCost) {
+      return `en esta sesión (${formatUSD(this.sessionCost())} de ${formatUSD(maxCost)}, maxCost)`;
+    }
+    if (maxCostPerDay > 0 && this.spentToday >= maxCostPerDay) {
+      return `de hoy (${formatUSD(this.spentToday)} de ${formatUSD(maxCostPerDay)}, maxCostPerDay)`;
+    }
+    return null;
+  }
+
+  // Por qué no se usa ahora un modelo de pago, o null: se ha llegado a un tope, o hay tope y no se sabe su precio (no habría
+  // forma de respetarlo)
+  private spendBlock(slot: Slot): string | null {
+    if (!isPaid(slot.provider, slot.model)) {
+      return null;
+    }
+    if (this.spendReached()) {
+      return "de pago: tope de gasto alcanzado";
+    }
+    const capped = capValue(this.config.maxCost) > 0 || capValue(this.config.maxCostPerDay) > 0;
+    if (capped && !priceFor(slot.provider, slot.model)) {
+      return "de pago sin precio conocido: con tope de gasto no se usa";
+    }
+    return null;
+  }
+
+  private sessionCost(): number {
+    return Object.values(this.spent).reduce((sum, row) => sum + row.cost, 0);
+  }
+
+  // Cómo va el gasto en los modelos de pago (para /usage, la barra de abajo y el resumen al salir)
+  spendStatus(): SpendStatus {
+    const maxCost = capValue(this.config.maxCost);
+    const maxCostPerDay = capValue(this.config.maxCostPerDay);
+    const session = this.sessionCost();
+    const reached = this.spendReached();
+    const near = !reached && ((maxCost > 0 && session >= maxCost * 0.8) || (maxCostPerDay > 0 && this.spentToday >= maxCostPerDay * 0.8));
+    const rows = Object.entries(this.spent).map(([key, row]) => ({ key, requests: row.requests, cost: row.unknown > 0 && row.cost === 0 ? null : row.cost }));
+    return { session, today: this.spentToday, maxCost, maxCostPerDay, reached, near, used: rows.length > 0, rows };
+  }
+
+  // Apunta lo que ha costado una llamada a un modelo de pago y avisa si hace falta
+  private noteSpend(slot: Slot, usage: Usage | null, handlers: ChatHandlers) {
+    if (!isPaid(slot.provider, slot.model)) {
+      return;
+    }
+    const row = (this.spent[slot.key] ??= { requests: 0, cost: 0, unknown: 0 });
+    row.requests++;
+    const price = priceFor(slot.provider, slot.model, usage?.model);
+    if (!price || !usage) {
+      row.unknown++;
+      if (!this.spendWarned.has(`unknown:${slot.key}`)) {
+        this.spendWarned.add(`unknown:${slot.key}`);
+        handlers.onNotice?.(
+          price
+            ? `${slot.key} es de pago y no ha dicho cuántos tokens ha gastado: su coste no se cuenta.`
+            : `${slot.key} es de pago y no sé su precio: su coste no se cuenta. Ponlo en tu configuración («price» en el modelo, en dólares por millón de tokens).`,
+        );
+      }
+      return;
+    }
+    const cost = costOf(price, usage);
+    row.cost += cost;
+    this.spentToday = addSpend(slot.key, cost).total;
+    this.warnSpend(handlers);
+  }
+
+  // Avisa al pasar del 80 % de un tope y al llegar a él (cada aviso, una vez por sesión)
+  private warnSpend(handlers: ChatHandlers) {
+    if (!this.slots.some((slot) => isPaid(slot.provider, slot.model))) {
+      return;
+    }
+    const free = this.slots.some((slot) => !isPaid(slot.provider, slot.model) && !this.skipped.has(slot.key));
+    let after = "no tienes modelos gratis, así que vipcode se para";
+    if (this.favoritesActive() && !free) {
+      after = "tus favoritos son de pago, así que vipcode se para (/favoritos off para usar los gratis)";
+    } else if (free) {
+      after = "sigo con los modelos gratis";
+    }
+    const check = (id: string, spent: number, cap: number, when: string, setting: string) => {
+      if (cap <= 0) {
+        return;
+      }
+      if (spent >= cap && !this.spendWarned.has(`${id}:full`)) {
+        this.spendWarned.add(`${id}:full`).add(`${id}:near`);
+        handlers.onNotice?.(`Tope de gasto alcanzado: ${formatUSD(spent)} de ${formatUSD(cap)} ${when} (${setting}). Ya no uso los modelos de pago: ${after}.`);
+      } else if (spent >= cap * 0.8 && spent < cap && !this.spendWarned.has(`${id}:near`)) {
+        this.spendWarned.add(`${id}:near`);
+        handlers.onNotice?.(
+          `Aviso de gasto: llevas ${formatUSD(spent)} de ${formatUSD(cap)} ${when} (${Math.floor((spent / cap) * 100)} % de ${setting}). Al llegar, dejo de usar los modelos de pago.`,
+        );
+      }
+    };
+    check("session", this.sessionCost(), capValue(this.config.maxCost), "en esta sesión", "maxCost");
+    check("day", this.spentToday, capValue(this.config.maxCostPerDay), "hoy", "maxCostPerDay");
+  }
+
   async chat(request: ChatRequest, signal: AbortSignal | undefined, handlers: ChatHandlers = {}): Promise<ChatResult> {
     if (this.slots.length === 0 && this.favoritesActive()) {
       throw new NoSlotError(`Ninguno de tus favoritos se puede usar en este ordenador (${this.favorites().join(", ")}). Cámbialos con /favoritos, o escribe /favoritos off para usar los demás modelos en esta sesión.`);
@@ -1002,6 +1144,10 @@ export class Router {
     if (this.slots.length === 0) {
       throw new NoSlotError("No hay ningún proveedor configurado. Añade una clave con «vipcode auth login» o exporta, por ejemplo, GEMINI_API_KEY.");
     }
+
+    // Lo gastado hoy también en otras ventanas de vipcode; si ya se ha llegado a un tope, se dice antes de nada
+    this.spentToday = readSpend().total;
+    this.warnSpend(handlers);
 
     let messages = request.messages;
     const needsTools = Boolean(request.tools && request.tools.length > 0);
@@ -1053,11 +1199,22 @@ export class Router {
         if (favorites) {
           reason += " No sigo con otros modelos porque tienes una lista de favoritos: espera, o escribe /favoritos off para usar los demás en esta sesión.";
         }
+        // Los de pago no se usan por el tope de gasto: si no queda ninguno gratis, es lo que hay que decir
+        const blocked = this.slots.filter((slot) => this.spendBlock(slot));
+        if (blocked.length > 0) {
+          const free = this.slots.some((slot) => !isPaid(slot.provider, slot.model));
+          const why = this.spendReached()
+            ? `Has llegado a tu tope de gasto ${this.spendReached()}: ya no uso los modelos de pago. Si quieres seguir con ellos, sube el tope en tu configuración.`
+            : `No sé el precio de ${blocked.map((slot) => slot.key).join(", ")} y tienes un tope de gasto: así no lo uso. Pon su precio en tu configuración («price» en el modelo, en dólares por millón de tokens).`;
+          reason = free ? `${why} ${reason}` : `${why}${favorites ? " Tus favoritos son de pago: escribe /favoritos off para usar los gratis en esta sesión." : " No hay modelos gratis configurados con los que seguir."}`;
+        }
         throw new NoSlotError(reason);
       }
 
       const slot = list[0];
       let streamedText = false;
+      // Lo que lleva gastado esta llamada a un modelo de pago, por si falla a medias (también se cobra)
+      let spentSoFar: Usage | null = null;
       handlers.onAttempt?.(slot.key);
       this.countRequest(slot);
 
@@ -1074,6 +1231,7 @@ export class Router {
             handlers.onText?.(text);
           },
           onReasoning: handlers.onReasoning,
+          spent: (usage) => (spentSoFar = usage),
         });
         if (this.lastSlot && this.lastSlot.key !== slot.key) {
           handlers.onNotice?.(`usando ${slot.key}`);
@@ -1081,9 +1239,13 @@ export class Router {
         this.lastSlot = slot;
         this.countTokens(slot, result.usage);
         this.learnTokens(estTokens, result.usage, messages);
+        this.noteSpend(slot, result.usage, handlers);
         this.saveState();
         return { ...result, slot };
       } catch (err) {
+        if (spentSoFar) {
+          this.noteSpend(slot, spentSoFar, handlers);
+        }
         this.noteLimits(slot, (err as { headers?: unknown })?.headers);
         if (isAbort(err, signal)) {
           this.saveState();
@@ -1174,7 +1336,7 @@ export class Router {
     slot: Slot,
     request: ChatRequest,
     signal: AbortSignal,
-    handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void; alive: (answer: boolean) => void },
+    handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void; alive: (answer: boolean) => void; spent?: (usage: Usage) => void },
   ): Promise<{ message: ChatResult["message"]; usage: Usage | null }> {
     const plain = Boolean(this.claudePlain[slot.provider.name]);
     const send = (simple: boolean) => streamClaude(slot.claude!, claudeParams(slot.model, request, { plain: simple }), signal, handlers, shortId);
@@ -1205,7 +1367,7 @@ export class Router {
     slot: Slot,
     request: ChatRequest,
     signal: AbortSignal | undefined,
-    handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void },
+    handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void; spent?: (usage: Usage) => void },
   ): Promise<{ message: ChatResult["message"]; usage: Usage | null }> {
     const params: Record<string, unknown> = {
       model: slot.model.id,

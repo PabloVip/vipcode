@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Cuánto te cuesta Claude, y un tope.** vipcode calcula en dólares (USD) lo que cuesta cada llamada a los modelos de pago con los precios oficiales de Anthropic (entrada, salida y caché), también la de los subagentes y los resúmenes. `/usage` enseña lo gastado en la sesión, lo de hoy y cada modelo; la barra de abajo lo lleva a la vista en cuanto usas uno de pago, y `vipcode run` lo dice al acabar. Con `maxCost` (por sesión) y `maxCostPerDay` (por día) en tu configuración le pones tope: al 80 % te avisa y, al llegar, deja los de pago y sigue con los gratis, o se para y te lo dice si solo tienes favoritos de pago. Un proyecto puede bajar tus topes, pero no subirlos ni cambiar precios. Para un servidor tuyo con `"api": "anthropic"`, pon su precio con `price` en el modelo; si no, sale como «coste desconocido».
+
 ## [0.5.0] - 2026-11-09
 
 ### Añadido

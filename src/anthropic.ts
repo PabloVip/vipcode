@@ -7,6 +7,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { ChatCompletionMessageParam, ChatCompletionMessageToolCall, ChatCompletionTool } from "openai/resources/chat/completions";
 import type { ModelConfig } from "./config.js";
+import type { CostUsage } from "./cost.js";
 
 type Block = Record<string, any>;
 interface ClaudeMessage {
@@ -302,20 +303,61 @@ export interface ClaudeReply {
   toolCalls: ChatCompletionMessageToolCall[];
   // Lo que contestó tal cual, con los ids de vipcode, para devolvérselo en el paso siguiente
   content: Block[];
-  usage: { prompt: number; completion: number } | null;
+  usage: CostUsage | null;
+}
+
+// Los tokens que dice la API, con el desglose de la caché para calcular el coste. La escritura en caché va aparte según
+// dure 5 minutos o 1 hora (cuestan distinto); si no lo dice, se cuenta como de 5 minutos, que es la que pide vipcode
+export function claudeUsage(raw: any, model?: string): CostUsage | null {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+  const input = count(raw.input_tokens);
+  const cacheRead = count(raw.cache_read_input_tokens);
+  const written = count(raw.cache_creation_input_tokens);
+  const oneHour = Math.min(written, count(raw.cache_creation?.ephemeral_1h_input_tokens));
+  const usage: CostUsage = {
+    prompt: input + cacheRead + written,
+    completion: count(raw.output_tokens),
+    input,
+    cacheWrite: written - oneHour,
+    cacheWrite1h: oneHour,
+    cacheRead,
+  };
+  if (typeof model === "string" && model) {
+    usage.model = model;
+  }
+  return usage;
 }
 
 // Una respuesta en streaming. «alive» se llama con cada evento (también los «ping» con los que la API dice que sigue ahí
-// mientras prepara una llamada larga a una herramienta), y con true cuando ya contesta algo
+// mientras prepara una llamada larga a una herramienta), y con true cuando ya contesta algo. «spent» recibe los tokens
+// que se llevan gastados: si la respuesta se corta a medias (cancelas, se cae la conexión), esos también se cobran
 export async function streamClaude(
   client: Anthropic,
   params: Record<string, any>,
   signal: AbortSignal,
-  handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void; alive: (answer: boolean) => void },
+  handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void; alive: (answer: boolean) => void; spent?: (usage: CostUsage) => void },
   newId: () => string,
 ): Promise<ClaudeReply> {
   const stream = client.beta.messages.stream(params as any, { signal });
+  let soFar: any = null;
+  let servedBy: string | undefined;
   for await (const event of stream as AsyncIterable<any>) {
+    if ((event.type === "message_start" && event.message?.usage) || (event.type === "message_delta" && event.usage)) {
+      servedBy = event.message?.model || servedBy;
+      // En los avisos de después, lo que no dicen viene vacío: se queda lo de antes
+      for (const [key, value] of Object.entries(event.message?.usage || event.usage)) {
+        if (value !== null && value !== undefined) {
+          soFar = { ...(soFar || {}), [key]: value };
+        }
+      }
+      const usage = claudeUsage(soFar, servedBy);
+      if (usage) {
+        handlers.spent?.(usage);
+      }
+    }
     if (event.type === "content_block_start") {
       handlers.alive(true);
     } else if (event.type === "content_block_delta") {
@@ -353,11 +395,5 @@ export async function streamClaude(
       content.push(block);
     }
   }
-  const usage = message.usage
-    ? {
-        prompt: (message.usage.input_tokens || 0) + (message.usage.cache_read_input_tokens || 0) + (message.usage.cache_creation_input_tokens || 0),
-        completion: message.usage.output_tokens || 0,
-      }
-    : null;
-  return { text, toolCalls, content, usage };
+  return { text, toolCalls, content, usage: claudeUsage(message.usage, message.model) };
 }

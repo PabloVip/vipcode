@@ -110,6 +110,8 @@ Para añadir una clave:
 
 Anthropic es la única excepción de pago, para quien ya tenga su clave: vipcode le habla con su API propia, con la caché de prompts (repetir la conversación en cada paso cuesta mucho menos) y su razonamiento entre pasos. Pagas lo que uses, así que pon un límite de gasto en su consola y, si quieres trabajar solo con uno de sus modelos, elígelo con `/favoritos` (por ejemplo `anthropic/claude-sonnet-5-5`, que cuesta la mitad que Opus).
 
+vipcode calcula lo que te cuesta cada llamada con los precios oficiales de Anthropic (entrada, salida, escritura y lectura de la caché), también la de los subagentes y los resúmenes: `/usage` enseña lo gastado en la sesión, lo de hoy y cada modelo, la barra de abajo lo lleva a la vista y `vipcode run` lo dice al acabar. Con **maxCost** y **maxCostPerDay** en la [configuración](#configuración) le pones tope: al 80 % te avisa y, al llegar, deja los modelos de pago y sigue con los gratis (o se para y te lo dice, si solo trabajas con favoritos de pago). Es una cuenta aproximada: lo que te cobran de verdad lo ves en la consola de Anthropic.
+
 ## Cómo elige el modelo
 
 vipcode empieza por los mejores modelos gratis que tienes disponibles y va cambiando de uno a otro según haga falta:
@@ -202,7 +204,7 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/bug [qué ha pasado]` | Avisa de un fallo: abre un issue en GitHub con el informe de `/doctor` y las cuentas de `/usage` ya puestos (sin tus claves ni lo que hayas escrito) |
 | `/tutorial` | Aprende lo básico en 5 pasos, en una carpeta de prácticas |
 | `/interfaz` | Elige cómo se ve vipcode: pantalla completa, compacta, zen o criaturas |
-| `/usage` | Tokens usados y lo que ha pasado en la conversación: modelos, cambios de modelo, atascos y errores (solo cuentas) |
+| `/usage` | Tokens usados, lo gastado en modelos de pago (en la sesión, hoy y en cada modelo) y lo que ha pasado en la conversación: modelos, cambios de modelo, atascos y errores (solo cuentas) |
 | `/procesos [parar [id]]` | Lo que el agente ha dejado en segundo plano, como unas pruebas largas: verlo y pararlo |
 | `/mcp [login\|logout <servidor>]`, `/lsp` | Estado de los servidores MCP y de lenguaje; iniciar o cerrar sesión en los MCP que lo piden |
 | `/yolo [on\|off]` | Aprobar todo sin preguntar durante la sesión (menos leer ficheros con secretos) |
@@ -267,6 +269,8 @@ La tuya está en `~/.vipcode/config.json`, y un proyecto puede traer la suya en 
 - **stickyWaitMs**: si el modelo que lleva una tarea se queda sin cupo un rato corto (como mucho esto), vipcode le espera en vez de pasarle la tarea a medias a otro modelo (30000, 30 s; 0 para no esperar nunca). No cambia lo que se espera a un modelo lento en contestar: eso es **firstResponseMs**. Si al final cambia de modelo, el nuevo recibe una nota de relevo con los ficheros ya cambiados y las tareas pendientes.
 - **verifyCode**: si el modelo cambia código y termina sin haber ejecutado nada, o con la comprobación fallando, se le pide una vez que lo compruebe o lo arregle, o que diga claramente cómo ha quedado. `false` para no pedírselo.
 - **autoCompactTokens**: el máximo de tokens que se le manda a un modelo aunque admita más (90000). Por encima, le llega la [versión resumida](#conversaciones-largas).
+- **maxCost** y **maxCostPerDay**: tope de gasto en los modelos de pago, en dólares (USD, la moneda en que cobra Anthropic), en cada sesión (desde que abres vipcode hasta que lo cierras) y en el día (desde tu medianoche, sumando todas las ventanas de vipcode); 0 o sin poner, sin tope. Por ejemplo `"maxCost": 2, "maxCostPerDay": 10`. Al 80 % avisa; al llegar, no usa más los de pago (la llamada que estaba en marcha termina). La configuración de un proyecto puede bajarlos, pero no subirlos ni quitarlos, y tampoco cambiar precios. Un modelo de pago sin precio conocido no se usa mientras haya tope.
+- **price** (en un modelo de `providers`): su precio en dólares por millón de tokens, para un servidor tuyo con `"api": "anthropic"` u otro de pago: `{ "input": 3, "output": 15 }`, y si quieres también `cacheWrite`, `cacheWrite1h` y `cacheRead` (si no, 1,25 veces, 2 veces y una décima parte de la entrada, como cobra Anthropic). Los Claude de Anthropic ya lo traen; sin precio, su gasto sale como «coste desconocido».
 
 Variables de entorno: `VIPCODE_HOME` (otra carpeta en lugar de `~/.vipcode`), `VIPCODE_SHELL` (otra shell para los comandos: `pwsh`, `powershell`, `cmd` o un bash), `VIPCODE_BROWSER` (otro navegador) y `VIPCODE_CLIPBOARD` (otro programa para copiar, que reciba el texto por su entrada).
 

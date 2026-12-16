@@ -112,6 +112,8 @@ To add a key:
 
 Anthropic is the one paid exception, for people who already have a key: vipcode talks to it through its own API, with prompt caching (resending the conversation at every step costs much less) and its reasoning kept between steps. You pay for what you use, so set a spending limit in its console and, if you want to work with just one of its models, pick it with `/favoritos` (for example `anthropic/claude-sonnet-5-5`, half the price of Opus).
 
+vipcode works out what each call costs with Anthropic's official prices (input, output, cache writes and cache reads), including subagents and summaries: `/usage` shows what you spent this session, today and on each model, the bottom bar keeps it in sight and `vipcode run` tells you when it finishes. Set a cap with **maxCost** and **maxCostPerDay** in the [configuration](#configuration): at 80 % it warns you and, once reached, it stops using paid models and carries on with the free ones (or stops and tells you, if you only work with paid favorites). It is an estimate: what you are actually charged is in the Anthropic console.
+
 ## How it picks a model
 
 vipcode starts with the best free models you have available and switches between them as needed:
@@ -204,7 +206,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/bug [what happened]` | Reports a bug: opens a GitHub issue with the `/doctor` report and the `/usage` counts already filled in (without your keys or what you wrote) |
 | `/tutorial` | Learn the basics in 5 steps, in a practice folder |
 | `/interfaz` | Choose how vipcode looks: full screen, compact, zen or creatures |
-| `/usage` | Tokens used and what happened in the conversation: models, model switches, stuck models and errors (just counts) |
+| `/usage` | Tokens used, what you spent on paid models (this session, today and per model) and what happened in the conversation: models, model switches, stuck models and errors (just counts) |
 | `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it and stop it |
 | `/mcp [login\|logout <server>]`, `/lsp` | Status of MCP and language servers; sign in or out of the MCP servers that require it |
 | `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets) |
@@ -269,6 +271,8 @@ Yours is in `~/.vipcode/config.json`, and a project can bring its own in `vipcod
 - **stickyWaitMs**: if the model working on a task runs out of quota for a short while (at most this), vipcode waits for it instead of handing a half-done task to another model (30000, 30 s; 0 to never wait). It doesn't change how long a slow model gets to answer: that's **firstResponseMs**. If it does switch, the new model gets a handover note with the files already changed and the pending todos.
 - **verifyCode**: if the model changes code and finishes without running anything, or with its check failing, it's asked once to check or fix it, or to say clearly how things stand. `false` to not ask.
 - **autoCompactTokens**: the most tokens sent to a model even if it takes more (90000). Above that, it gets the [summarized version](#long-conversations).
+- **maxCost** and **maxCostPerDay**: spending cap on paid models, in US dollars (the currency Anthropic bills in), per session (from when you open vipcode until you close it) and per day (from your midnight, adding up every vipcode window); 0 or unset means no cap. For example `"maxCost": 2, "maxCostPerDay": 10`. At 80 % it warns you; once reached, it stops using paid models (a call already running finishes). A project's configuration can lower them, but not raise or remove them, nor change prices. A paid model with no known price isn't used while there is a cap.
+- **price** (on a model in `providers`): its price in dollars per million tokens, for a server of yours with `"api": "anthropic"` or another paid one: `{ "input": 3, "output": 15 }`, optionally with `cacheWrite`, `cacheWrite1h` and `cacheRead` (otherwise 1.25×, 2× and one tenth of the input price, as Anthropic charges). Anthropic's Claude models already have it; without a price, their spending shows as "unknown cost".
 
 Environment variables: `VIPCODE_HOME` (another folder instead of `~/.vipcode`), `VIPCODE_SHELL` (another shell for commands: `pwsh`, `powershell`, `cmd` or a bash), `VIPCODE_BROWSER` (another browser) and `VIPCODE_CLIPBOARD` (another program to copy with, which receives the text on its input).
 

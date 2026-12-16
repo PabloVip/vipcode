@@ -9,6 +9,7 @@ import { envNames, maskKey, readAuth, removeAuth, resolveCredentials, saveAuth, 
 import { claudeBaseURL } from "./anthropic.js";
 import { CATALOG } from "./catalog.js";
 import { type CommandDefinition, expandCommand, loadCommands } from "./commands.js";
+import { formatUSD } from "./cost.js";
 import { CONFIG_PATH, type Config, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, loadConfig, setGlobalConfigValue } from "./config.js";
 import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from "./discovery.js";
 import { isRemoteSession, loginOpenRouter, openBrowser } from "./login.js";
@@ -501,6 +502,41 @@ export class App {
     } else {
       ui.info(`Abre este enlace en tu navegador para avisar del fallo (no se envía nada hasta que pulses «Submit new issue»):\n${url}`);
     }
+  }
+
+  // El gasto en los modelos de pago para /usage: el de la sesión (con subagentes y resúmenes), el de hoy, los topes y cada
+  // modelo. Nada si no se ha usado ninguno de pago ni hay topes
+  spendLines(): string[] {
+    const spend = this.router.spendStatus();
+    if (!spend.used && spend.maxCost === 0 && spend.maxCostPerDay === 0) {
+      return [];
+    }
+    const cap = (value: number, setting: string) => (value > 0 ? ` (tope: ${formatUSD(value)}, ${setting})` : "");
+    const lines = [
+      "Gasto en modelos de pago, en dólares (USD), calculado con los tokens que dice el proveedor (lo que cobra de verdad lo ves en su consola):",
+      `  En esta sesión: ${formatUSD(spend.session)}${cap(spend.maxCost, "maxCost")} · incluye subagentes y resúmenes`,
+      `  Hoy: ${formatUSD(spend.today)}${cap(spend.maxCostPerDay, "maxCostPerDay")} · todas las ventanas de vipcode`,
+    ];
+    for (const row of spend.rows) {
+      const cost = row.cost === null ? "coste desconocido (pon su precio con «price» en tu configuración)" : formatUSD(row.cost);
+      lines.push(`  ${showLine(row.key).padEnd(40)} ${cost} · ${row.requests} ${row.requests === 1 ? "petición" : "peticiones"}`);
+    }
+    if (spend.reached) {
+      lines.push(`  Tope alcanzado ${spend.reached}: ya no se usan los modelos de pago.`);
+    } else if (spend.near) {
+      lines.push("  Cerca del tope (80 % o más): al llegar, dejo de usar los modelos de pago.");
+    }
+    return lines;
+  }
+
+  // Una línea con lo gastado al acabar (vipcode run, o al salir) si se ha usado algún modelo de pago
+  spendSummary(): string | null {
+    const spend = this.router.spendStatus();
+    if (!spend.used) {
+      return null;
+    }
+    const unknown = spend.rows.some((row) => row.cost === null) ? " (más lo de algún modelo sin precio conocido)" : "";
+    return `Gasto en modelos de pago: ${formatUSD(spend.session)} en esta sesión${unknown}, ${formatUSD(spend.today)} hoy.`;
   }
 
   async shutdown() {
@@ -1333,9 +1369,14 @@ export class App {
       }
       case "/usage": {
         const usage = this.agent.session.usage;
+        const spend = this.router.spendStatus();
         ui.info(
-          `Tokens en esta sesión: ${usage.prompt} de entrada y ${usage.completion} de salida (todo gratis). Última petición: ~${this.agent.lastTokens} tokens con ${this.agent.lastSlot || "—"}.`,
+          `Tokens en esta sesión: ${usage.prompt} de entrada y ${usage.completion} de salida${spend.used ? "" : " (todo gratis)"}. Última petición: ~${this.agent.lastTokens} tokens con ${this.agent.lastSlot || "—"}.`,
         );
+        const money = this.spendLines();
+        if (money.length > 0) {
+          ui.block(money.join("\n"));
+        }
         const stats = statsReport(this.agent.session.stats);
         if (stats.length > 0) {
           ui.block(stats.join("\n"));

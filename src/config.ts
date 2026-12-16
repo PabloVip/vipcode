@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
 import path from "node:path";
+import { capValue, stricterCap } from "./cost.js";
 import { retiredInterface } from "./interfaces.js";
 import { CONFIG_PATH, HOME_DIR, ensureHomeDir, isDataDir, writeFileAtomic } from "./paths.js";
 import { projectTrust } from "./trust.js";
@@ -22,6 +23,17 @@ export interface ModelConfig {
   // Cuánto piensa antes de contestar (reasoning_effort), en los modelos que lo admiten: menos es empezar antes
   reasoningEffort?: "minimal" | "low" | "medium" | "high";
   disabled?: boolean;
+  // Precio en dólares (USD) por millón de tokens, para los modelos de pago (los Claude de Anthropic ya lo traen)
+  price?: ModelPrice;
+}
+
+// Dólares por millón de tokens: entrada, salida y, si se quiere, escritura en la caché (5 minutos y 1 hora) y lectura
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheWrite?: number;
+  cacheWrite1h?: number;
+  cacheRead?: number;
 }
 
 // Un proveedor compatible con la API de OpenAI
@@ -214,6 +226,10 @@ export interface Config {
   showReasoning: boolean;
   // La interfaz elegida con /interfaz: completa, compacta, zen o criaturas ("" es la de serie, la completa)
   interfaz: string;
+  // Tope de gasto en los modelos de pago, en dólares (USD): en cada sesión (desde que abres vipcode) y en el día. Al
+  // llegar, no se usan más los de pago. 0 = sin tope
+  maxCost: number;
+  maxCostPerDay: number;
 }
 
 export const DEFAULT_PERMISSION: PermissionConfig = {
@@ -266,6 +282,8 @@ export const DEFAULT_CONFIG: Config = {
   skills: { enabled: true, paths: [], disabled: [], external: true },
   showReasoning: true,
   interfaz: "",
+  maxCost: 0,
+  maxCostPerDay: 0,
 };
 
 // Proveedor de internet que se puede usar sin clave (los locales no cuentan)
@@ -489,6 +507,9 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   }
 
   let config = mergeConfig(DEFAULT_CONFIG, raw);
+  const caps = { maxCost: capValue(config.maxCost), maxCostPerDay: capValue(config.maxCostPerDay) };
+  // Lo que dice qué es de pago y cuánto cuesta lo pones tú: un proyecto no puede abaratar un modelo para saltarse tus topes
+  const billing = new Map((Array.isArray(config.providers) ? config.providers : []).map((provider) => [provider.name, { paid: provider.paid, prices: new Map((provider.models || []).map((model) => [model.id, model.price])) }]));
   // La del proyecto puede arrancar programas o mandar tus claves a otro servidor: solo si confías en la carpeta
   const trusted = options.trusted ?? projectTrust(root).trusted;
   if (trusted) {
@@ -496,6 +517,21 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
       config = mergeConfig(config, readJson(file));
     }
   }
+  if (trusted && Array.isArray(config.providers)) {
+    config.providers = config.providers.map((provider) => {
+      const own = billing.get(provider.name);
+      const models = (provider.models || []).map((model) => {
+        const price = own?.prices.get(model.id);
+        const { price: _ignored, ...rest } = model;
+        return price === undefined ? rest : { ...rest, price };
+      });
+      const { paid: _paid, ...rest } = provider;
+      return own?.paid === undefined ? { ...rest, models } : { ...rest, paid: own.paid, models };
+    });
+  }
+  // Tus topes de gasto: el proyecto puede bajarlos, pero no subirlos ni quitarlos
+  config.maxCost = stricterCap(caps.maxCost, config.maxCost === caps.maxCost ? 0 : config.maxCost);
+  config.maxCostPerDay = stricterCap(caps.maxCostPerDay, config.maxCostPerDay === caps.maxCostPerDay ? 0 : config.maxCostPerDay);
   if (!Array.isArray(config.providers)) {
     config.providers = [];
   }
