@@ -429,6 +429,15 @@ async function runOnce(app: App, options: Options, root: string) {
       ui.notice(text);
     }
     rl.close();
+    printSpend(app);
+  }
+}
+
+// Lo gastado en los modelos de pago, al acabar (si se ha usado alguno)
+function printSpend(app: App) {
+  const summary = app.spendSummary();
+  if (summary) {
+    ui.info(summary);
   }
 }
 
@@ -467,6 +476,7 @@ async function plainLoop(app: App, options: Options, root: string) {
   const leave = () => {
     current?.abort();
     rl.close();
+    printSpend(app);
     void app.shutdown().finally(() => process.exit(0));
   };
   // /exit también mientras trabaja: se lee aunque nadie esté esperando una línea
@@ -566,6 +576,7 @@ async function plainLoop(app: App, options: Options, root: string) {
     await runTask(text);
   }
   rl.close();
+  printSpend(app);
 }
 
 async function main() {

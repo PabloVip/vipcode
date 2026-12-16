@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 export const HOME_DIR = process.env.VIPCODE_HOME || path.join(os.homedir(), ".vipcode");
 export const CONFIG_PATH = path.join(HOME_DIR, "config.json");
 export const STATE_PATH = path.join(HOME_DIR, "state.json");
+// Lo gastado hoy en los modelos de pago (para el tope diario, maxCostPerDay)
+export const SPEND_PATH = path.join(HOME_DIR, "spend.json");
 // Claves añadidas con "vipcode auth login" o /connect (solo legible por tu usuario)
 export const AUTH_PATH = path.join(HOME_DIR, "auth.json");
 // Modelos descubiertos automáticamente en cada proveedor

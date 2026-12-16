@@ -34,7 +34,7 @@ export const BUILTIN_COMMANDS: { name: string; args?: string; description: strin
   { name: "load", args: "<n>", description: "cargar una sesión de la lista" },
   { name: "delete", args: "<n>", description: "borrar una sesión de la lista" },
   { name: "export", description: "guardar la conversación en Markdown" },
-  { name: "usage", description: "tokens gastados en esta sesión" },
+  { name: "usage", description: "tokens y gasto (modelos de pago) de esta sesión" },
   { name: "mcp", args: "[login|logout <servidor>]", description: "estado de los servidores MCP; iniciar o cerrar sesión en los que lo piden" },
   { name: "lsp", description: "servidores de lenguaje (diagnósticos)" },
   { name: "yolo", args: "[on|off]", description: "aprobar todo sin preguntar en esta sesión (menos leer ficheros con secretos)" },

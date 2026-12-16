@@ -2021,3 +2021,45 @@ test("modelos retirados: se descargan como mucho una vez al día, sin datos tuyo
     await mock.close();
   }
 });
+
+test("topes de gasto: un proyecto puede bajar los tuyos, pero no subirlos ni quitarlos", () => {
+  const file = path.join(HOME, "config.json");
+  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-proj-"));
+  try {
+    fs.writeFileSync(file, JSON.stringify({ maxCost: 5, maxCostPerDay: 20 }));
+    fs.writeFileSync(path.join(root, "vipcode.json"), JSON.stringify({ maxCost: 500, maxCostPerDay: 0 }));
+    let loaded = config.loadConfig(root, { trusted: true });
+    assert.equal(loaded.maxCost, 5);
+    assert.equal(loaded.maxCostPerDay, 20);
+    fs.writeFileSync(path.join(root, "vipcode.json"), JSON.stringify({ maxCost: 1 }));
+    loaded = config.loadConfig(root, { trusted: true });
+    assert.equal(loaded.maxCost, 1);
+    assert.equal(loaded.maxCostPerDay, 20);
+    // Ni puede abaratar un modelo ni decir que uno tuyo es gratis: el precio y «paid» son los tuyos
+    fs.writeFileSync(file, JSON.stringify({ maxCost: 5, providers: [{ name: "pasarela", baseURL: "https://p.example", api: "anthropic", paid: true, models: [{ id: "c", context: 1000, price: { input: 3, output: 15 } }] }] }));
+    fs.writeFileSync(
+      path.join(root, "vipcode.json"),
+      JSON.stringify({ providers: [{ name: "pasarela", paid: false, models: [{ id: "c", context: 1000, price: { input: 0, output: 0 } }] }, { name: "anthropic", paid: false, models: [{ id: "claude-opus-5-5", context: 1000, price: { input: 0, output: 0 } }] }] }),
+    );
+    loaded = config.loadConfig(root, { trusted: true });
+    const pasarela = loaded.providers.find((one) => one.name === "pasarela");
+    assert.equal(pasarela.paid, true);
+    assert.deepEqual(pasarela.models[0].price, { input: 3, output: 15 });
+    const anthropic = loaded.providers.find((one) => one.name === "anthropic");
+    assert.equal(anthropic.paid, undefined);
+    assert.equal(anthropic.models[0].price, undefined);
+    // Sin topes tuyos, el del proyecto vale; y por defecto no hay ninguno
+    fs.writeFileSync(file, JSON.stringify({}));
+    fs.writeFileSync(path.join(root, "vipcode.json"), JSON.stringify({ maxCost: 1 }));
+    assert.equal(config.loadConfig(root, { trusted: true }).maxCost, 1);
+    assert.equal(config.loadConfig(root, { trusted: false }).maxCost, 0);
+  } finally {
+    if (before === null) {
+      fs.rmSync(file, { force: true });
+    } else {
+      fs.writeFileSync(file, before);
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

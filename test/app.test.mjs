@@ -2229,3 +2229,28 @@ test("/favoritos: añadir, quitar y borrar se guardan, avisa si son pocos y no a
   await mock.close();
   ws.cleanup();
 });
+
+test("/usage cuenta lo gastado en cada modelo de pago y el resumen lo junta", async () => {
+  // Claude Opus 5.5 con 1.000 tokens de entrada y 500 de salida: 1.000×4 + 500×20 millonésimas = 0,014 $ cada vez
+  const mock = await startMock(() => ({ text: "hecho", usage: { input_tokens: 1000, output_tokens: 500 } }));
+  const ws = tempWorkspace();
+  const oficial = { name: "anthropic", baseURL: `${mock.url}/`, apiKey: "sk-ant-prueba", replaceModels: true, models: [{ id: "claude-opus-5-5", context: 200000 }] };
+  const { app } = makeApp(ws, mock.url, { providers: [oficial], enabledProviders: ["anthropic"], maxCost: 2 });
+  const { out, adapter } = capture();
+  await app.handleCommand("/usage", adapter);
+  // Sin gastar aún, pero con tope: se dice
+  assert.match(out.block.join("\n"), /En esta sesión: 0,00 \$ \(tope: 2,00 \$, maxCost\)/);
+  assert.equal(app.spendSummary(), null);
+  await app.runPrompt({ text: "uno" }, {});
+  await app.runPrompt({ text: "dos" }, {});
+  await app.handleCommand("/usage", adapter);
+  const report = out.block.join("\n");
+  assert.match(report, /En esta sesión: 0,03 \$ \(tope: 2,00 \$, maxCost\)/);
+  assert.match(report, /anthropic\/claude-opus-5-5\s+0,03 \$ · 2 peticiones/);
+  assert.ok(!out.info[out.info.length - 1].includes("todo gratis"));
+  assert.equal(app.router.spendStatus().session.toFixed(3), "0.028");
+  assert.match(app.spendSummary(), /^Gasto en modelos de pago: 0,03 \$ en esta sesión, 0,03 \$ hoy\.$/);
+  await app.shutdown();
+  await mock.close();
+  ws.cleanup();
+});

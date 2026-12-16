@@ -9,6 +9,7 @@ import type { ToolEvent, UserInput } from "../agent.js";
 import type { App, Progress, RunOptions, SelectItem, UiAdapter } from "../app.js";
 import { runningJobs } from "../background.js";
 import { configNotices } from "../config.js";
+import { formatUSD } from "../cost.js";
 import { discoveryIsStale } from "../discovery.js";
 import { isImagePath, readClipboardImage, toDataUrl } from "../images.js";
 import { providerName, quotaFor } from "../limits.js";
@@ -266,6 +267,15 @@ function StatusBar(props: { app: App; agentName: string; busy: boolean; model: s
   }
   const usage = app.agent.session.usage;
   const spent = usage.prompt + usage.completion;
+  // Lo gastado en los modelos de pago en esta sesión: solo si se ha usado alguno, y siempre a la vista (es dinero)
+  const money = app.router.spendStatus();
+  const moneyText = money.used ? ` · ${formatUSD(money.session)}` : "";
+  let moneyColor: string | undefined;
+  if (money.reached) {
+    moneyColor = "red";
+  } else if (money.near) {
+    moneyColor = "yellow";
+  }
   const queued = app.agent.queue.length;
   // Lo que el agente ha dejado en marcha se ve siempre: no puede quedarse nada corriendo sin que lo sepas
   const jobs = runningJobs().length;
@@ -315,6 +325,7 @@ function StatusBar(props: { app: App; agentName: string; busy: boolean; model: s
     (fit.tokens ? ` · ${shortTokens(spent)} tokens`.length : 0) +
     (queued > 0 ? ` · ${queued} en cola`.length : 0) +
     (jobs > 0 ? ` · ${jobs} en segundo plano`.length : 0) +
+    moneyText.length +
     (app.yolo ? 7 : 0) +
     (hintText() ? 2 + hintText().length : 0);
   const warning = context > 0 && app.agent.lastTokens / context >= 0.6;
@@ -358,6 +369,11 @@ function StatusBar(props: { app: App; agentName: string; busy: boolean; model: s
           {fit.tokens ? ` · ${shortTokens(spent)} tokens` : ""}
           {queued > 0 ? ` · ${queued} en cola` : ""}
         </Text>
+        {moneyText ? (
+          <Text color={moneyColor} dimColor={!moneyColor}>
+            {moneyText}
+          </Text>
+        ) : null}
         {jobs > 0 ? <Text color="yellow"> · {jobs} en segundo plano</Text> : null}
         {app.yolo ? <Text color="red"> · yolo</Text> : null}
       </Text>
@@ -1474,6 +1490,11 @@ export async function startTui(app: App, options: { initial?: string } = {}) {
     alternateScreen: true,
   });
   await instance.waitUntilExit();
+  // Lo gastado en los modelos de pago, si se ha usado alguno (la pantalla completa no deja nada en la terminal)
+  const spend = app.spendSummary();
+  if (spend && !app.relaunch) {
+    console.log(pc.dim(spend));
+  }
   // La pantalla completa no deja la conversación en la terminal: se recuerda cómo seguir con ella
   if (!app.relaunch && !app.installedVersion && app.agent.session.messages.length > 0) {
     console.log(pc.dim("Conversación guardada: «vipcode -c» sigue con ella."));
