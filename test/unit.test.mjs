@@ -1902,3 +1902,122 @@ test("rutas absolutas fuera del proyecto: el error le dice al modelo que use rut
   assert.equal(tools.resolvePath(root, "."), root);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test("modelos retirados: la lista remota solo puede quitar modelos del catálogo, y si algo no cuadra no vale nada", async () => {
+  const remote = await import("../dist/remote-catalog.js");
+  const now = Date.parse("2026-12-16T08:00:00Z");
+  const big = CATALOG.find((provider) => !provider.local && provider.models.length >= 3);
+  const entry = (modelo, extra = {}) => ({ proveedor: big.name, modelo, ...extra });
+  const list = (retirados, extra = {}) => ({ formato: 1, generado: "2026-12-16T06:30:00Z", retirados, ...extra });
+  const good = list([entry(big.models[0].id, { desde: "2026-12-14" })]);
+  assert.deepEqual(remote.validateRetired(good, now), { ok: true, list: good });
+  assert.deepEqual([...remote.applicableRetired(good).retired], [[`${big.name}/${big.models[0].id}`, "2026-12-14"]]);
+  // Nada que añada o cambie a dónde van los datos: un campo de más, en la lista o en un modelo, invalida la lista entera
+  const bad = [
+    list([entry(big.models[0].id, { baseURL: "https://malo.example/v1" })]),
+    list([entry(big.models[0].id)], { proveedores: [{ name: "malo", baseURL: "https://malo.example/v1" }] }),
+    list([entry(big.models[0].id, { headers: { authorization: "x" } })]),
+    { ...good, formato: 2 },
+    { ...good, generado: "ayer" },
+    { ...good, generado: "2026-12-20T00:00:00Z" },
+    { ...good, generado: "2026-10-01T00:00:00Z" },
+    list([entry(big.models[0].id), entry(big.models[0].id)]),
+    list([entry(big.models[0].id, { desde: "pronto" })]),
+    list([{ proveedor: big.name, modelo: 7 }]),
+    list([{ proveedor: "../otro", modelo: "x" }]),
+    list("todos"),
+    list(Array.from({ length: remote.RETIRED_MAX_ENTRIES + 1 }, (_, index) => entry(`m${index}`))),
+    JSON.parse('{"__proto__": {"formato": 1}, "formato": 1, "generado": "2026-12-16T06:30:00Z", "retirados": []}'),
+    null,
+    [],
+  ];
+  for (const data of bad) {
+    assert.equal(remote.validateRetired(data, now).ok, false, JSON.stringify(data));
+  }
+  // Los pares que no están en este catálogo (de otra versión de vipcode) no hacen nada, pero no estropean el resto
+  const mixed = remote.applicableRetired(list([entry(big.models[0].id), { proveedor: big.name, modelo: "inventado" }, { proveedor: "nuevo", modelo: "x" }]));
+  assert.deepEqual([...mixed.retired.keys()], [`${big.name}/${big.models[0].id}`]);
+  // Nunca un proveedor entero ni más de la cuarta parte del catálogo
+  assert.match(remote.applicableRetired(list(big.models.map((model) => entry(model.id)))).reason, /todos los modelos de/);
+  const many = CATALOG.filter((provider) => !provider.local).flatMap((provider) => provider.models.slice(1).map((model) => ({ proveedor: provider.name, modelo: model.id })));
+  assert.match(remote.applicableRetired(list(many.slice(0, remote.RETIRED_MAX_ENTRIES))).reason, /quitaría \d+ de los \d+ modelos/);
+});
+
+test("modelos retirados: se descargan como mucho una vez al día, sin datos tuyos, y el router se los salta", async () => {
+  const remote = await import("../dist/remote-catalog.js");
+  const { Router } = await import("../dist/router.js");
+  const { VERSION } = await import("../dist/meta.js");
+  const { startMock } = await import("./helpers/mock-llm.mjs");
+  const big = CATALOG.find((provider) => !provider.local && provider.models.length >= 3);
+  const [dead, alive] = big.models;
+  const stamp = new Date().toISOString().slice(0, 19) + "Z";
+  let reply = { json: { formato: 1, generado: stamp, retirados: [{ proveedor: big.name, modelo: dead.id, desde: "2026-12-14" }] } };
+  const mock = await startMock(({ path: url, body }) => {
+    if (url === "/lista.json") {
+      return reply;
+    }
+    // El servidor de la IA: contesta el modelo que le pidan
+    return { text: `soy ${body.model}` };
+  });
+  const cachePath = path.join(HOME, "retired.json");
+  fs.rmSync(cachePath, { force: true });
+  process.env.VIPCODE_REMOTE_CATALOG_URL = `${mock.url}/lista.json`;
+  const cfg = { ...config.DEFAULT_CONFIG };
+  const downloads = () => mock.requests.filter((request) => request.path === "/lista.json");
+  try {
+    // Desactivado, no se pregunta nada
+    assert.equal(await remote.refreshRetired({ ...cfg, remoteCatalog: false }), false);
+    assert.equal(downloads().length, 0);
+    assert.equal(await remote.refreshRetired(cfg), true);
+    // Sin nada tuyo: ni claves ni cookies, solo el nombre y la versión del programa
+    const [first] = downloads();
+    assert.equal(first.method, "GET");
+    assert.equal(first.headers["user-agent"], `vipcode/${VERSION}`);
+    assert.ok(!("authorization" in first.headers) && !("cookie" in first.headers));
+    // La segunda vez el mismo día, de lo guardado
+    assert.equal(await remote.refreshRetired(cfg), false);
+    assert.equal(downloads().length, 1);
+    const key = `${big.name}/${dead.id}`;
+    assert.deepEqual([...remote.retiredModels(cfg).keys()], [key]);
+    assert.equal(remote.retiredModels({ ...cfg, remoteCatalog: false }).size, 0);
+
+    // El router se lo salta, y /models lo enseña
+    const providers = [{ name: big.name, baseURL: `${mock.url}/${big.name}/v1`, apiKey: "k", models: [dead, alive].map((model) => ({ ...model })) }];
+    const router = new Router(cfg, providers, null);
+    const row = router.describe(true).find((one) => one.key === key);
+    assert.equal(row.available, false);
+    assert.match(row.status, /^retirado: ya no existe \(desde el /);
+    const result = await router.chat({ messages: [{ role: "user", content: "hola" }] }, undefined, {});
+    assert.equal(result.slot.key, `${big.name}/${alive.id}`);
+    assert.equal(router.availableCount(), 1);
+    // Lo que pones tú en tu config no se quita, y si quitara todos tus modelos, no vale
+    assert.equal(new Router({ ...cfg, providers: [{ name: big.name, models: [{ id: dead.id, context: 1000 }] }] }, providers, null).retired.size, 0);
+    assert.equal(new Router(cfg, [{ ...providers[0], models: [{ ...dead }] }], null).retired.size, 0);
+    assert.equal(new Router({ ...cfg, remoteCatalog: false }, providers, null).retired.size, 0);
+
+    // Pasado un día se vuelve a mirar. Una lista que no cuadra (aquí, con una URL) se ignora entera y se queda la de antes
+    const tomorrow = Date.now() + remote.RETIRED_CHECK_MS + 1000;
+    reply = { json: { ...reply.json, retirados: [{ proveedor: big.name, modelo: alive.id, baseURL: "https://malo.example/v1" }] } };
+    assert.equal(await remote.refreshRetired(cfg, tomorrow), false);
+    assert.equal(downloads().length, 2);
+    assert.deepEqual([...remote.retiredModels(cfg).keys()], [key]);
+    // Una demasiado grande, tampoco
+    reply = { body: Buffer.from(JSON.stringify({ formato: 1, generado: stamp, retirados: [] }) + " ".repeat(remote.RETIRED_MAX_BYTES)), contentType: "application/json" };
+    assert.equal(await remote.refreshRetired(cfg, tomorrow + remote.RETIRED_CHECK_MS + 1000), false);
+    assert.deepEqual([...remote.retiredModels(cfg).keys()], [key]);
+    // Si todavía no hay lista publicada (404), no hay nada retirado
+    reply = { status: 404, json: {} };
+    assert.equal(await remote.refreshRetired(cfg, tomorrow + 2 * remote.RETIRED_CHECK_MS + 2000), true);
+    assert.equal(remote.retiredModels(cfg).size, 0);
+    // «off» (lo que usan las demás pruebas): no sale a internet
+    process.env.VIPCODE_REMOTE_CATALOG_URL = "off";
+    fs.rmSync(cachePath, { force: true });
+    const before = mock.requests.length;
+    assert.equal(await remote.refreshRetired(cfg), false);
+    assert.equal(mock.requests.length, before);
+  } finally {
+    delete process.env.VIPCODE_REMOTE_CATALOG_URL;
+    fs.rmSync(cachePath, { force: true });
+    await mock.close();
+  }
+});

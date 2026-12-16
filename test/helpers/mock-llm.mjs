@@ -198,8 +198,9 @@ export function provider(name, url, models, extra = {}) {
 // falta además algunas variables del sistema (sin SystemRoot, por ejemplo, Node no puede ni abrir conexiones), y la
 // carpeta personal sale de USERPROFILE
 const WINDOWS_ENV = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"];
+// Tampoco se descarga la lista de modelos retirados de GitHub: las pruebas nunca salen a internet
 export function systemEnv(home) {
-  const env = { PATH: process.env.PATH, HOME: home };
+  const env = { PATH: process.env.PATH, HOME: home, VIPCODE_REMOTE_CATALOG_URL: "off" };
   if (process.platform === "win32") {
     for (const name of WINDOWS_ENV) {
       if (process.env[name] !== undefined) {

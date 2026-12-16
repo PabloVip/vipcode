@@ -7,10 +7,14 @@
 //
 //   npm run vigilar                      compila y enseña el informe
 //   node scripts/vigilar.mjs --github    además abre, actualiza o cierra el aviso en GitHub (lo hace la tarea diaria)
+//   node scripts/vigilar.mjs --retirados modelos-retirados.json
+//                                        además escribe la lista de modelos retirados que descarga vipcode (la tarea
+//                                        diaria la sube a la release «vigilancia»; ver src/remote-catalog.ts)
 //
 // Las claves salen del entorno (en GitHub, de los secretos del repositorio). Un proveedor sin clave solo se comprueba si
 // funciona sin ella o si su lista de modelos es pública. Las claves nunca salen en el informe: el aviso es público.
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,6 +24,8 @@ const load = (file) => import(pathToFileURL(path.join(root, "dist", file)).href)
 const { CATALOG } = await load("catalog.js");
 const { parseModels } = await load("discovery.js");
 const { redactSecrets } = await load("debug.js");
+const { REPO_URL } = await load("meta.js");
+const { validateRetired, applicableRetired } = await load("remote-catalog.js");
 
 // La herramienta de la pregunta: un modelo que no acepta herramientas no le sirve a vipcode
 const PROBE_TOOL = {
@@ -149,7 +155,8 @@ export async function checkProvider(provider, { env = process.env, fetchImpl = f
       const useful = new Set(parseModels(json, provider).map((model) => model.id));
       for (const model of provider.models) {
         if (!listed.has(model.id)) {
-          result.problems.push({ model: model.id, detail: "ya no está en su lista de modelos" });
+          // «gone»: lo único que se publica como retirado (lo demás puede ser cosa de la clave o del momento)
+          result.problems.push({ model: model.id, detail: "ya no está en su lista de modelos", gone: true });
         } else if (provider.freeOnly && !useful.has(model.id)) {
           result.problems.push({ model: model.id, detail: "ya no es gratis o no acepta herramientas" });
         }
@@ -235,6 +242,49 @@ export function renderReport(results, when = new Date()) {
   return lines.join("\n");
 }
 
+// La lista de modelos retirados que descarga vipcode: solo los que ya no están en la lista de su proveedor (no los
+// límites ni los errores, que pueden ser pasajeros, ni lo que depende de la clave). Si de un proveedor faltan todos, lo
+// raro es su lista (vacía, con otro formato): no se retira ninguno. «desde» se mantiene de la lista anterior. Si la
+// lista no la aceptaría vipcode (quitaría demasiados), se deja la anterior tal cual
+export function buildRetired(results, previous = null, now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  const before = new Map();
+  const old = previous ? validateRetired(previous, now.getTime()) : { ok: false };
+  if (old.ok) {
+    for (const entry of old.list.retirados) {
+      before.set(`${entry.proveedor}/${entry.modelo}`, entry.desde);
+    }
+  }
+  const retirados = [];
+  for (const result of results) {
+    const provider = CATALOG.find((one) => one.name === result.name);
+    const gone = result.problems.filter((problem) => problem.gone);
+    if (!provider || gone.length === 0 || gone.length >= provider.models.length) {
+      continue;
+    }
+    for (const problem of gone) {
+      retirados.push({ proveedor: result.name, modelo: problem.model, desde: before.get(`${result.name}/${problem.model}`) || today });
+    }
+  }
+  const list = { formato: 1, generado: `${now.toISOString().slice(0, 19)}Z`, retirados };
+  const check = validateRetired(list, now.getTime());
+  const applied = check.ok ? applicableRetired(check.list) : check;
+  if (!applied.ok) {
+    return { list: old.ok ? old.list : { ...list, retirados: [] }, warning: `no publico la lista nueva de modelos retirados: ${applied.reason}` };
+  }
+  return { list, warning: null };
+}
+
+// La lista publicada ahora (para mantener «desde»); null si no hay o no se puede leer
+async function publishedRetired() {
+  try {
+    const response = await fetch(`${REPO_URL}/releases/download/vigilancia/modelos-retirados.json`, { signal: AbortSignal.timeout(15000) });
+    return response.ok ? await response.json() : null;
+  } catch {
+    return null;
+  }
+}
+
 // --github: abre el aviso si algo falla, lo actualiza si sigue fallando (y lo comenta si ha cambiado lo que falla) y lo
 // cierra cuando todo vuelve a funcionar. Con gh y el GH_TOKEN de la tarea
 function gh(args, input) {
@@ -270,6 +320,15 @@ async function main() {
   const results = await Promise.all(providers.map((provider) => checkProvider(provider)));
   const report = renderReport(results);
   console.log(report);
+  const retiredAt = process.argv.indexOf("--retirados");
+  if (retiredAt > 0 && process.argv[retiredAt + 1]) {
+    const { list, warning } = buildRetired(results, await publishedRetired());
+    if (warning) {
+      console.log(`\n⚠ ${warning}`);
+    }
+    fs.writeFileSync(process.argv[retiredAt + 1], `${JSON.stringify(list, null, 2)}\n`);
+    console.log(`\nModelos retirados: ${list.retirados.length} (en ${process.argv[retiredAt + 1]}).`);
+  }
   if (process.argv.includes("--github")) {
     updateIssue(report, results);
   }

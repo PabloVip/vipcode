@@ -20,6 +20,8 @@ export const HISTORY_PATH = path.join(HOME_DIR, "history.jsonl");
 export const NOTICES_PATH = path.join(HOME_DIR, "notices.json");
 // Última comprobación de versiones nuevas en GitHub
 export const UPDATE_PATH = path.join(HOME_DIR, "update.json");
+// Modelos del catálogo que la vigilancia diaria de vipcode ha visto desaparecer (se descarga una vez al día)
+export const RETIRED_PATH = path.join(HOME_DIR, "retired.json");
 // Carpetas en las que confías para usar la configuración que traen
 export const TRUST_PATH = path.join(HOME_DIR, "trusted.json");
 export const SESSIONS_DIR = path.join(HOME_DIR, "sessions");
