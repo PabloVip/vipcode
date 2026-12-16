@@ -18,6 +18,7 @@ import { NoSlotError } from "../router.js";
 import { showControl, stripControl } from "../sanitize.js";
 import { type Session, appendHistory, loadHistory, sessionMarkdownPath } from "../session.js";
 import { type Todo, suggestFiles } from "../tools.js";
+import { onFileListChange } from "../filelist.js";
 import { type TutorialCard, tutorialCard } from "../tutorial.js";
 import { colorPreview } from "../ui.js";
 import { CHECK_MS, checkForUpdate, stepProgress } from "../update.js";
@@ -1014,6 +1015,10 @@ function Main(props: { app: App; initial: string }) {
     };
   }, []);
 
+  // La lista de ficheros para @ se recorre en segundo plano: cuando llegan más, se vuelven a calcular las sugerencias
+  const [fileListVersion, setFileListVersion] = useState(0);
+  useEffect(() => onFileListChange(() => setFileListVersion((version) => version + 1)), []);
+
   const suggestions = useMemo<Suggestion[]>(() => {
     if (dialog || suggestionsClosed) {
       return [];
@@ -1044,7 +1049,7 @@ function Main(props: { app: App; initial: string }) {
       }));
     }
     return [];
-  }, [editor, dialog, suggestionsClosed]);
+  }, [editor, dialog, suggestionsClosed, fileListVersion]);
   const suggestionsVisible = suggestions.length > 0;
   const selected = Math.min(selectedSuggestion, Math.max(0, suggestions.length - 1));
 

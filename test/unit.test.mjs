@@ -346,6 +346,9 @@ test("grep, glob, todowrite y menciones @", async () => {
   assert.deepEqual(mentions.files, ["src/uno.ts"]);
   assert.match(mentions.text, /<fichero ruta="src\/uno.ts">\n1\texport const hola/);
   assert.ok(ctx.readTimes.has(path.join(root, "src", "uno.ts")));
+  // La lista de ficheros para @ se recorre en segundo plano: la primera vez se empieza y luego ya está
+  tools.suggestFiles(root, "uno");
+  await (await import("../dist/filelist.js")).scanFiles(root);
   assert.deepEqual(tools.suggestFiles(root, "uno"), ["src/uno.ts"]);
   fs.rmSync(root, { recursive: true, force: true });
 });

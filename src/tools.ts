@@ -16,6 +16,7 @@ import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, r
 import type { Permission, PermissionReply, PermissionRequest } from "./permissions.js";
 import { stripControl } from "./sanitize.js";
 import { isInside, protectedDirs } from "./paths.js";
+import { listFiles } from "./filelist.js";
 import { findLongRunning, looksLikeServer } from "./long-running.js";
 import { spawnGroup, watchChild } from "./process.js";
 import { commandShell, decodeClixml, findProgram } from "./shell.js";
@@ -417,11 +418,11 @@ function readNumbered(file: string, label: string, offset?: number, maxLines?: n
   if (fs.statSync(file).size > MAX_READ_BYTES) {
     return `${label} ocupa más de 20 MB: no se lee entero. Busca lo que necesitas con grep.`;
   }
-  const buffer = fs.readFileSync(file);
-  if (buffer.includes(0)) {
+  const decoded = decodeText(fs.readFileSync(file));
+  if (!decoded) {
     return `${label} parece un fichero binario; no se muestra.`;
   }
-  const lines = decodeText(buffer).text.split(/\r?\n/);
+  const lines = decoded.text.split(/\r?\n/);
   // El salto de línea del final no es otra línea: un fichero «hola\nmundo\n» tiene 2
   if (lines.length > 1 && lines[lines.length - 1] === "") {
     lines.pop();
@@ -460,15 +461,84 @@ export function isTrue(value: unknown): boolean {
 // convierten en «�» y al guardar se perderían para siempre. Se leen y se escriben byte a byte en su codificación
 const CP1252_HIGH = "€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ";
 
-function decodeText(buffer: Buffer): { text: string; legacy: boolean } {
+// En Windows también hay ficheros de texto en UTF-16 (.reg, algunos .ps1, .sln, .rc, ficheros de Visual Studio): llevan un
+// byte cero en cada letra normal y parecerían binarios. Se reconocen por la BOM del principio (FF FE o FE FF) o, sin ella,
+// porque la mitad o más son letras normales con su cero al mismo lado y no hay caracteres de control raros. Sin la BOM solo
+// se mira el principio. Esta función se copia tal cual en el hilo de grep: no puede usar nada de fuera
+export function utf16Encoding(buffer: Uint8Array): "utf16le" | "utf16be" | null {
+  if (buffer.length < 2 || buffer.length % 2 !== 0) {
+    return null;
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xfe) {
+    // FF FE 00 00 es la BOM de UTF-32, que no es esto
+    return buffer.length >= 4 && buffer[2] === 0 && buffer[3] === 0 ? null : "utf16le";
+  }
+  if (buffer[0] === 0xfe && buffer[1] === 0xff) {
+    return "utf16be";
+  }
+  const units = Math.min(buffer.length / 2, 4096);
+  if (units < 2 || !buffer.subarray(0, units * 2).includes(0)) {
+    return null;
+  }
+  const orders: ["utf16le" | "utf16be", number][] = [
+    ["utf16le", 1],
+    ["utf16be", 0],
+  ];
+  for (const [order, highAt] of orders) {
+    let plain = 0;
+    let text = true;
+    for (let i = 0; i < units; i++) {
+      const high = buffer[i * 2 + highAt];
+      const low = buffer[i * 2 + 1 - highAt];
+      const code = high * 256 + low;
+      // Un cero entero, un control (salvo tabulador y saltos de línea) o FFFE/FFFF no salen en un texto
+      if (code === 0 || code === 0xfffe || code === 0xffff || (high === 0 && (low < 0x20 || low === 0x7f) && low !== 9 && low !== 10 && low !== 12 && low !== 13)) {
+        text = false;
+        break;
+      }
+      if (high === 0 && low < 0x80) {
+        plain++;
+      }
+    }
+    if (text && plain * 2 >= units) {
+      return order;
+    }
+  }
+  return null;
+}
+
+type TextEncoding = "utf8" | "cp1252" | "utf16le" | "utf16be";
+
+interface DecodedText {
+  text: string;
+  encoding: TextEncoding;
+  // Si el fichero empieza con la BOM de UTF-16 (no va en el texto: se vuelve a poner al guardar)
+  bom: boolean;
+}
+
+// El texto de un fichero en su codificación, o null si es binario
+function decodeText(buffer: Buffer): DecodedText | null {
+  const utf16 = utf16Encoding(buffer);
+  if (utf16) {
+    const bytes = Buffer.from(buffer);
+    if (utf16 === "utf16be") {
+      bytes.swap16();
+    }
+    const text = bytes.toString("utf16le");
+    const bom = text.startsWith("\uFEFF");
+    return { text: bom ? text.slice(1) : text, encoding: utf16, bom };
+  }
+  if (buffer.includes(0)) {
+    return null;
+  }
   if (isUtf8(buffer)) {
-    return { text: buffer.toString("utf8"), legacy: false };
+    return { text: buffer.toString("utf8"), encoding: "utf8", bom: false };
   }
   let text = "";
   for (const byte of buffer) {
     text += byte >= 0x80 && byte < 0xa0 ? CP1252_HIGH[byte - 0x80] : String.fromCharCode(byte);
   }
-  return { text, legacy: true };
+  return { text, encoding: "cp1252", bom: false };
 }
 
 // Los bytes de un texto en Windows-1252, o null si lleva algo que no existe en esa codificación
@@ -487,6 +557,51 @@ function encodeLegacy(text: string): Buffer | null {
     }
   }
   return Buffer.from(bytes);
+}
+
+// Los bytes de un texto en la codificación que tenía el fichero (con su BOM), o null si no cabe en ella
+function encodeText(text: string, like: Pick<DecodedText, "encoding" | "bom">): Buffer | null {
+  if (like.encoding === "cp1252") {
+    return encodeLegacy(text);
+  }
+  if (like.encoding === "utf16le" || like.encoding === "utf16be") {
+    // La BOM la pone vipcode: si el modelo la ha escrito, no va dos veces
+    const bytes = Buffer.from(like.bom ? text.replace(/^\uFEFF/, "") : text, "utf16le");
+    if (like.encoding === "utf16be") {
+      bytes.swap16();
+    }
+    return like.bom ? Buffer.concat([Buffer.from(like.encoding === "utf16be" ? [0xfe, 0xff] : [0xff, 0xfe]), bytes]) : bytes;
+  }
+  return Buffer.from(text);
+}
+
+// La codificación de un fichero en UTF-16 sin BOM (solo se mira el principio), o null
+function utf16WithoutBom(file: string): "utf16le" | "utf16be" | null {
+  try {
+    // Solo ficheros normales: abrir una tubería (FIFO) dejaría vipcode esperando para siempre
+    if (!fs.statSync(file).isFile()) {
+      return null;
+    }
+    const fd = fs.openSync(file, "r");
+    try {
+      const head = Buffer.alloc(8192);
+      const read = fs.readSync(fd, head, 0, head.length, 0);
+      const sample = head.subarray(0, read - (read % 2));
+      if ((sample[0] === 0xff && sample[1] === 0xfe) || (sample[0] === 0xfe && sample[1] === 0xff)) {
+        return null;
+      }
+      return utf16Encoding(sample);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Si todos los saltos de línea del texto son de Windows (\r\n)
+function allCrlf(text: string): boolean {
+  return text.includes("\r\n") && !/(^|[^\r])\n/.test(text);
 }
 
 function legacyError(name: string): string {
@@ -524,9 +639,8 @@ function checkFresh(ctx: ToolContext, file: string): string | null {
       return `Error: lee ${name} con read_file antes de modificarlo.`;
     }
     try {
-      const text = fs.readFileSync(file, "utf8");
-      const lines = text.split(/\r?\n/).length;
-      if (lines <= SHOW_UNREAD_LINES && !text.includes("\u0000")) {
+      const text = decodeText(fs.readFileSync(file))?.text;
+      if (text !== undefined && text.split(/\r?\n/).length <= SHOW_UNREAD_LINES) {
         const numbered = readNumbered(file, name, 1, SHOW_UNREAD_LINES);
         markRead(ctx, file);
         return `Error: lee ${name} con read_file antes de modificarlo. Este es su contenido actual (ya cuenta como leído): vuelve a hacer el cambio a partir de él.\n${numbered}`;
@@ -607,14 +721,19 @@ const writeFile: Tool = {
     let content = String(args.content ?? "");
     const exists = fs.existsSync(file);
     const before = exists ? fs.readFileSync(file) : null;
+    // Un binario se sustituye entero (old es null)
     const old = before ? decodeText(before) : null;
-    // Si ya existe y no está en UTF-8, sigue en su codificación (salvo un binario, que se sustituye entero)
-    const legacy = Boolean(old?.legacy) && !before?.includes(0);
+    // Si ya existe y no está en UTF-8 (Windows-1252, UTF-16), sigue en su codificación y con su BOM
+    const keep = old && old.encoding !== "utf8" ? old : null;
     // Windows PowerShell 5.1 lee los .ps1 sin BOM como ANSI: «está» saldría «estÃ¡». Con BOM los lee en UTF-8
-    if (!legacy && process.platform === "win32" && /\.(ps1|psm1|psd1)$/i.test(file) && !content.startsWith("\uFEFF") && /[^\x00-\x7f]/.test(content)) {
+    if (!keep && process.platform === "win32" && /\.(ps1|psm1|psd1)$/i.test(file) && !content.startsWith("\uFEFF") && /[^\x00-\x7f]/.test(content)) {
       content = `\uFEFF${content}`;
     }
-    const bytes = legacy ? encodeLegacy(content) : Buffer.from(content);
+    // Si todo el fichero usaba saltos de línea de Windows y el modelo los escribe con \n solo, se dejan como estaban
+    if (old && allCrlf(old.text) && !content.includes("\r")) {
+      content = content.replace(/\n/g, "\r\n");
+    }
+    const bytes = keep ? encodeText(content, keep) : Buffer.from(content);
     let previous: string | null = null;
     let title = `Crear ${rel(ctx.root, file)}`;
     const newLines = content.split("\n");
@@ -634,7 +753,7 @@ const writeFile: Tool = {
       if (!bytes) {
         return { output: legacyError(rel(ctx.root, file)), isError: true };
       }
-      previous = old!.text;
+      previous = old ? old.text : "";
       title = `Sobrescribir ${rel(ctx.root, file)}`;
       preview = unifiedDiff(previous, content);
       stats = diffCounts(previous, content);
@@ -801,7 +920,8 @@ function replaceInText(
     return { updated: text.slice(0, index) + to + text.slice(index + from.length), count, note: "" };
   };
 
-  const direct = exact(original, oldString, newString);
+  // En un fichero con saltos de línea de Windows, las líneas nuevas que escribe el modelo con \n solo también los llevan
+  const direct = exact(original, oldString, allCrlf(original) && !newString.includes("\r") ? newString.replace(/\n/g, "\r\n") : newString);
   if (direct) {
     return direct;
   }
@@ -902,10 +1022,11 @@ async function applyEdits(ctx: ToolContext, pathArg: unknown, edits: TextEdit[],
     return { output: stale, isError: true };
   }
   const before = fs.readFileSync(file);
-  if (before.includes(0)) {
+  const decoded = decodeText(before);
+  if (!decoded) {
     return { output: `Error: ${rel(ctx.root, file)} parece un fichero binario: no se puede editar sin estropearlo.`, isError: true };
   }
-  const { text: original, legacy } = decodeText(before);
+  const original = decoded.text;
   // En multi_edit, cada error dice qué cambio ha fallado y que no se ha escrito nada
   const failed = (index: number, message: string, note = ""): ToolOutput => {
     if (!multi) {
@@ -961,7 +1082,7 @@ async function applyEdits(ctx: ToolContext, pathArg: unknown, edits: TextEdit[],
   if (multi && updated === original) {
     return { output: "Nada que cambiar: con estos cambios el fichero queda como ya está. Parecen ya hechos: sigue con el siguiente paso." };
   }
-  const bytes = legacy ? encodeLegacy(updated) : Buffer.from(updated);
+  const bytes = encodeText(updated, decoded);
   if (!bytes) {
     return { output: legacyError(rel(ctx.root, file)), isError: true };
   }
@@ -1237,6 +1358,11 @@ const grepTool: Tool = {
       for (const ignored of protectedIgnore(dir)) {
         rgArgs.push("-g", `!${ignored}`);
       }
+      // rg entiende solo el UTF-16 con BOM; si buscas en un fichero UTF-16 sin ella, se le dice cuál es
+      const utf16 = single ? utf16WithoutBom(target) : null;
+      if (utf16) {
+        rgArgs.push("--encoding", utf16 === "utf16le" ? "utf-16le" : "utf-16be");
+      }
       // «--»: un fichero del proyecto puede llamarse «--pre=sh», y rg ejecutaría ese programa con lo que busca
       rgArgs.push("--", single ?? ".");
       const found = await ripgrep(rgArgs, dir, ctx.signal);
@@ -1301,6 +1427,18 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { dir, files, pattern, flags, limit } = workerData;
 const regex = new RegExp(pattern, flags);
+${utf16Encoding.toString()}
+function decode(buffer) {
+  const utf16 = utf16Encoding(buffer);
+  if (utf16) {
+    const bytes = Buffer.from(buffer);
+    if (utf16 === "utf16be") {
+      bytes.swap16();
+    }
+    return bytes.toString("utf16le").replace(/^\\uFEFF/, "");
+  }
+  return buffer.includes(0) ? null : buffer.toString("utf8");
+}
 function search() {
   let found = 0;
   for (const file of files) {
@@ -1316,10 +1454,11 @@ function search() {
       // sin permiso para leerlo: se salta
       continue;
     }
-    if (buffer.includes(0)) {
+    const text = decode(buffer);
+    if (text === null) {
       continue;
     }
-    const lines = buffer.toString("utf8").split(/\\r?\\n/);
+    const lines = text.split(/\\r?\\n/);
     for (let i = 0; i < lines.length; i++) {
       if (regex.test(lines[i])) {
         parentPort.postMessage({ file, line: i + 1, text: lines[i].slice(0, 300) });
@@ -2158,23 +2297,10 @@ export function expandMentions(text: string, root: string, readTimes?: Map<strin
   return { text: `${text}\n\nFicheros adjuntos con @ (ya leídos):\n\n${blocks.join("\n\n")}`, files, images };
 }
 
-// Lista de ficheros del proyecto para autocompletar @rutas (se guarda un rato para ir rápido)
-let fileCache: { root: string; at: number; files: string[] } | null = null;
-
+// Lista de ficheros del proyecto para autocompletar @rutas: se recorre en segundo plano y con límites (ver filelist.ts), así
+// que la primera vez puede salir vacía o a medias y crecer después (onFileListChange avisa)
 export function projectFiles(root: string): string[] {
-  if (fileCache && fileCache.root === root && Date.now() - fileCache.at < 15000) {
-    return fileCache.files;
-  }
-  let files: string[] = [];
-  try {
-    files = fg
-      .sync("**/*", { cwd: root, ignore: [...IGNORE, ...protectedIgnore(root)], dot: true, onlyFiles: false, markDirectories: true, deep: 8, suppressErrors: true, followSymbolicLinks: false })
-      .slice(0, 20000);
-  } catch {
-    files = [];
-  }
-  fileCache = { root, at: Date.now(), files };
-  return files;
+  return listFiles(root, protectedIgnore(root).map((pattern) => pattern.replace(/\/\*\*$/, "")));
 }
 
 // Sugerencias para @ruta: primero lo que empieza igual, luego lo que contiene el texto
