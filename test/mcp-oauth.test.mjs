@@ -99,6 +99,10 @@ async function oauthServer(behaviour = {}) {
           }
           return json(200, issue());
         }
+        // Un servidor que rechaza el código sin explicar por qué: solo «invalid_grant», sin error_description
+        if (behaviour.rejectCode) {
+          return json(400, { error: "invalid_grant" });
+        }
         const expected = challenges.get(form.get("code"));
         const got = crypto.createHash("sha256").update(form.get("code_verifier") || "").digest("base64url");
         if (!expected || expected !== got) {
@@ -319,6 +323,60 @@ test("MCP con OAuth (seguridad): la sesión es de esa dirección, el state es ob
   ({ out, adapter } = ui());
   await app.handleCommand("/mcp login local", adapter);
   assert.match(out.error.at(-1), /servidor local/);
+  await app.shutdown();
+  await remote.close();
+  await llm.close();
+  ws.cleanup();
+});
+
+test("MCP con OAuth: lo que hace la conexión anterior no estropea el inicio de sesión, y un rechazo sin motivo no sale en blanco", async () => {
+  reset();
+  const { McpOAuthProvider } = await import("../dist/mcp-auth.js");
+  const remote = await oauthServer();
+  const llm = await startMock(() => ({ text: "ok" }));
+  const ws = tempWorkspace();
+
+  // El código PKCE es de cada inicio de sesión: el que guarde la conexión que ya estaba (sin navegador) no pisa el tuyo
+  const login = new McpOAuthProvider(remote.url, {}, { redirectUrl: "http://localhost:1/callback", state: "s", open: () => {} });
+  const background = new McpOAuthProvider(remote.url, {}, null);
+  login.saveCodeVerifier("el-de-tu-inicio-de-sesion");
+  background.saveCodeVerifier("el-de-la-conexion-anterior");
+  assert.equal(login.codeVerifier(), "el-de-tu-inicio-de-sesion");
+  background.invalidateCredentials("verifier");
+  assert.equal(login.codeVerifier(), "el-de-tu-inicio-de-sesion");
+
+  let app = makeApp(ws, llm.url, { privado: { url: remote.url } });
+  await app.startMcp();
+  let { out, adapter } = ui();
+  await app.handleCommand("/mcp login privado", adapter);
+  assert.equal(app.mcp.status()[0].state, "conectado");
+
+  // Mientras esperas al navegador, la conexión anterior está cerrada: no intenta renovar la sesión a la vez que tú
+  remote.valid.clear();
+  remote.behaviour.refuseRefresh = true;
+  let offered = null;
+  ({ out, adapter } = ui());
+  const info = adapter.info;
+  adapter.info = (text) => {
+    if (/Abro el navegador/.test(text)) {
+      offered = app.mcp.tools().length;
+    }
+    info(text);
+  };
+  await app.handleCommand("/mcp login privado", adapter);
+  assert.deepEqual(out.error, []);
+  assert.equal(offered, 0);
+  assert.match(out.info.at(-1), /privado: conectado/);
+
+  // El servidor rechaza el código sin decir por qué: se dice algo útil, no un error vacío, y se vuelve a conectar
+  remote.valid.clear();
+  remote.behaviour.rejectCode = true;
+  ({ out, adapter } = ui());
+  await app.handleCommand("/mcp login privado", adapter);
+  assert.equal(out.error.length, 1);
+  assert.match(out.error[0], /rechazado el inicio de sesión.*invalid_grant/);
+  assert.notEqual(app.mcp.status()[0].state, "conectando");
+  assert.ok(app.mcp.status()[0].error);
   await app.shutdown();
   await remote.close();
   await llm.close();

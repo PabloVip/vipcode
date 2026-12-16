@@ -125,6 +125,20 @@ function limited<T>(promise: Promise<T>, what: string, timeout: number): Promise
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
+// El texto de un error para enseñarlo: nunca en blanco. Los del inicio de sesión llegan sin mensaje cuando el servidor no
+// explica nada (solo dice, por ejemplo, «invalid_grant»)
+export function errorText(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err ?? "");
+  if (message.trim()) {
+    return message;
+  }
+  const code = (err as { errorCode?: unknown } | null)?.errorCode;
+  if (typeof code === "string" && code) {
+    return `el servidor ha rechazado el inicio de sesión sin decir por qué (${code})`;
+  }
+  return "ha fallado sin dar ningún motivo";
+}
+
 // El servidor pide iniciar sesión (lo dice el SDK o, sin sesión, el propio transporte con un 401)
 function isUnauthorized(err: unknown): boolean {
   return err instanceof UnauthorizedError || (err as { code?: unknown } | null)?.code === 401;
@@ -180,7 +194,7 @@ export class McpManager {
             server.state = "conectado";
           } catch (err) {
             server.state = "error";
-            server.error = (err as Error).message;
+            server.error = errorText(err);
             debugLog("mcp", server.name, err);
           }
           onChange?.();
@@ -262,8 +276,8 @@ export class McpManager {
     server.tools = (listed.tools || []).map((tool: any) => this.wrapTool(server, tool));
   }
 
-  // Vuelve a conectar desde cero (después de iniciar o cerrar sesión)
-  private async reconnect(server: ServerState, config: McpServerConfig) {
+  // Cierra la conexión con el servidor y deja de ofrecer sus herramientas
+  private async disconnect(server: ServerState) {
     for (const tool of server.tools) {
       this.names.delete(tool.name);
     }
@@ -273,6 +287,11 @@ export class McpManager {
       await server.client.close().catch(() => {});
       server.client = undefined;
     }
+  }
+
+  // Vuelve a conectar desde cero (después de iniciar o cerrar sesión)
+  private async reconnect(server: ServerState, config: McpServerConfig) {
+    await this.disconnect(server);
     server.state = "conectando";
     server.error = undefined;
     try {
@@ -280,7 +299,7 @@ export class McpManager {
       server.state = "conectado";
     } catch (err) {
       server.state = "error";
-      server.error = (err as Error).message;
+      server.error = errorText(err);
       debugLog("mcp", server.name, err);
     }
     this.onChange?.();
@@ -305,6 +324,24 @@ export class McpManager {
     if (!usesOAuth(config)) {
       throw new Error(`${name} tiene una cabecera Authorization o "oauth": false en la configuración: vipcode no gestiona su sesión.`);
     }
+    // La conexión que ya hay se cierra antes: con la sesión caducada, en segundo plano intentaría renovarla a la vez y podía
+    // dejar sin valor la que se está iniciando. Al terminar se vuelve a conectar, salga bien o no
+    await this.disconnect(server);
+    server.state = "conectando";
+    server.error = undefined;
+    this.onChange?.();
+    try {
+      await this.authorize(name, config, ui);
+    } catch (err) {
+      await this.reconnect(server, config);
+      throw new Error(errorText(err));
+    }
+    await this.reconnect(server, config);
+    return this.status().find((row) => row.name === name)!;
+  }
+
+  // El inicio de sesión en sí: el navegador, la vuelta con el código y cambiarlo por la sesión, que queda guardada
+  private async authorize(name: string, config: McpServerConfig & { url: string }, ui: LoginUi) {
     const options = oauthOptions(config);
     const state = crypto.randomBytes(16).toString("hex");
     const callback = await callbackServer(state, 5 * 60 * 1000, { strict: true, port: options.callbackPort });
@@ -350,8 +387,6 @@ export class McpManager {
     if (!authorized) {
       throw lastError instanceof Error ? lastError : new Error("no se ha podido iniciar sesión");
     }
-    await this.reconnect(server, config);
-    return this.status().find((row) => row.name === name)!;
   }
 
   // /mcp logout: olvida la sesión guardada y vuelve a conectar (sin ella, si el servidor la pide, lo dice)

@@ -14,7 +14,7 @@ import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from 
 import { isRemoteSession, loginOpenRouter, openBrowser } from "./login.js";
 import { limitsReport, providerName, quotaFor } from "./limits.js";
 import { LspManager } from "./lsp.js";
-import { McpManager } from "./mcp.js";
+import { McpManager, errorText } from "./mcp.js";
 import { LEGAL_NOTICE, VERSION } from "./meta.js";
 import { AUTH_PATH, HOME_DIR, NOTICES_PATH, STATE_PATH, ensureHomeDir } from "./paths.js";
 import { type PermissionReply, type PermissionRequest, SessionGrants, createAsker, permissionsFor, riskyGitConfig } from "./permissions.js";
@@ -1357,7 +1357,7 @@ export class App {
             const row = action === "login" ? await this.mcp.login(target, ui) : await this.mcp.logout(target);
             ui.info(`${showControl(target)}: ${row.state}${row.state === "conectado" ? ` (${row.tools} herramientas)` : ""}${row.error ? `. ${showControl(row.error)}` : ""}`);
           } catch (err) {
-            ui.error(showControl((err as Error).message));
+            ui.error(showControl(errorText(err)));
           }
           return {};
         }
