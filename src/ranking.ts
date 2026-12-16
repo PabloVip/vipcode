@@ -38,6 +38,8 @@ const WEIGHTS: Record<RankingMetric, Partial<Record<"general" | "code" | "agents
 const ALIASES: Record<string, string> = {
   "openai-fast": "gpt-oss-20b",
   "nemotron-3-120b-a12b": "nemotron-3-super-120b-a12b",
+  // El Beam gratis de Vercel (Reflection puede usar lo que le mandas)
+  "beam-contributor": "beam-1.0-501b-a23b",
 };
 
 // API oficial de LLM Stats (VIPCODE_LLMSTATS_URL permite usar otra, por ejemplo en las pruebas)

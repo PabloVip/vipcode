@@ -333,6 +333,33 @@ test("descubrimiento: formatos de OpenRouter, Groq, Mistral y Gemini", () => {
   assert.deepEqual(llm7Models, [{ id: "gratis-turbo", context: 200000, vision: false }]);
 });
 
+test("catálogo: sin los modelos que han desaparecido y ningún proveedor vacío", () => {
+  // Los que ya no estaban en la lista de modelos de su proveedor (vigilancia del 16 de diciembre de 2026): con ellos,
+  // vipcode perdía un intento cada vez antes de pasar al siguiente
+  const gone = {
+    nvidia: ["deepseek-ai/deepseek-v4.1-flash", "google/gemma-4-31b-it", "meta/muse-glimmer-30b", "openai/gpt-oss-20b"],
+    openrouter: ["thinkingmachines/inkling:free", "poolside/laguna-s-2.1:free", "cohere/north-mini-code:free", "dots-studio/dots-3-note-preview:free", "thinkingmachines/inkling-small:free", "xingchen-agi/xing4.0-29b-a4b:free", "recursive/flint-v1.0:free", "poolside/laguna-xs-2.1:free"],
+    sambanova: ["DeepSeek-V3.1", "Meta-Llama-3.3-70B-Instruct", "DeepSeek-V3.2"],
+    vercel: ["reflection/beam-free"],
+    unorouter: ["gemma-4-31b-it:free", "minimax-m2.7:free"],
+    kilo: ["reflection/beam-free", "poolside/laguna-s-2.1:free", "cohere/north-mini-code:free", "recursive/flint-v1.0:free", "dots-studio/dots-3-note-preview:free", "xingchen-agi/xing4.0-29b-a4b:free"],
+    llm7: ["codestral-latest", "nemotron-3-nano:30b"],
+  };
+  for (const [name, ids] of Object.entries(gone)) {
+    const provider = CATALOG.find((p) => p.name === name);
+    const left = provider.models.map((model) => model.id);
+    assert.deepEqual(left.filter((id) => ids.includes(id)), [], name);
+  }
+  // Los locales (Ollama, LM Studio…) no traen modelos: se buscan en tu ordenador
+  for (const provider of CATALOG.filter((p) => !p.local)) {
+    assert.ok(provider.models.length > 0, provider.name);
+  }
+  // Sus sucesores, gratis y con herramientas
+  assert.ok(CATALOG.find((p) => p.name === "openrouter").models.some((model) => model.id === "recursive/flint-v1.1:free"));
+  assert.ok(CATALOG.find((p) => p.name === "kilo").models.some((model) => model.id === "recursive/flint-v1.1:free"));
+  assert.ok(CATALOG.find((p) => p.name === "vercel").models.some((model) => model.id === "reflection/beam-contributor"));
+});
+
 test("proveedores: los tuyos primero, fusión por nombre, retirados y filtros", () => {
   const cfg = {
     ...config.DEFAULT_CONFIG,
@@ -617,6 +644,7 @@ test("ranking de LLM Stats: empareja los nombres de cada proveedor", () => {
     "gpt-oss:120b": "gpt-oss-120b",
     "@cf/meta/llama-4-scout-17b-16e-instruct": "llama-4-scout",
     "reflection/beam-free": "beam-1.0-501b-a23b",
+    "reflection/beam-contributor": "beam-1.0-501b-a23b",
     "nova-2-pro-v1": "nova-2-pro",
     "openai-fast": "gpt-oss-20b",
     "gemini-flash-latest": "gemini-3.8-flash",
