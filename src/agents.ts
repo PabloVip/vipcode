@@ -234,11 +234,13 @@ export function subagents(agents: AgentDefinition[]): AgentDefinition[] {
   return agents.filter((agent) => agent.mode === "subagent" || agent.mode === "all");
 }
 
-// ¿Puede este agente usar la herramienta? Gana la última regla que encaje; por defecto sí
+// ¿Puede este agente usar la herramienta? Gana la última regla que encaje; por defecto sí. multi_edit sigue las reglas de
+// edit_file (un agente al que le quitas edit_file tampoco puede editar con ella) y las suyas propias
 export function toolEnabled(agent: AgentDefinition, toolName: string): boolean {
+  const names = toolName === "multi_edit" ? ["edit_file", "multi_edit"] : [toolName];
   let enabled = true;
   for (const [pattern, value] of Object.entries(agent.tools)) {
-    if (pattern === toolName || wildcardMatch(pattern, toolName)) {
+    if (names.some((name) => pattern === name || wildcardMatch(pattern, name))) {
       enabled = value;
     }
   }

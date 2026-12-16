@@ -139,6 +139,8 @@ const ANNOUNCE_NUDGES = 2;
 // con llamadas un poco distintas (list_dir, glob, grep…) y no terminan nunca. «Sin coincidencias» es normal unas cuantas
 // veces, y volver a leer un fichero también: en una conversación resumida el modelo puede haberlo perdido de vista
 const LOOK_TOOLS = new Set(["read_file", "list_dir", "glob", "grep"]);
+// Las que cambian ficheros del proyecto
+const WRITE_TOOLS = new Set(["write_file", "edit_file", "multi_edit"]);
 const SAME_RESULT_LIMIT = 3;
 const SAME_READ_LIMIT = 6;
 
@@ -222,7 +224,7 @@ class FailureTracker {
       }
       this.counts.delete(key);
       let advice = "Cambia de estrategia o explica qué te bloquea.";
-      if (outcome.name === "edit_file") {
+      if (outcome.name === "edit_file" || outcome.name === "multi_edit") {
         advice = `Deja de intentar editarlo a trozos: léelo entero con read_file y reescríbelo con write_file, o explica qué te bloquea.`;
       } else if (outcome.name === "bash") {
         advice = "No lo repitas igual: revisa la sintaxis de la shell (está en el prompt de sistema), prueba otro comando o explica qué te bloquea.";
@@ -250,7 +252,7 @@ class CheckTracker {
   note(outcomes: CallOutcome[]) {
     for (const { name, target, isError, output } of outcomes) {
       const rejected = output.startsWith(REJECTED);
-      if (name === "write_file" || name === "edit_file") {
+      if (WRITE_TOOLS.has(name)) {
         if (!isError && !rejected && !output.startsWith("Nada que cambiar") && CODE_FILE.test(target)) {
           this.pending = true;
           this.edited = true;
@@ -887,7 +889,7 @@ export class Agent {
     for (const outcome of outcomes) {
       if (outcome.isError) {
         lastError = `${outcome.name} (${outcome.target}): ${outcome.output.split("\n").slice(0, 3).join(" ")}`;
-      } else if ((outcome.name === "write_file" || outcome.name === "edit_file") && outcome.target && !outcome.output.startsWith(REJECTED)) {
+      } else if (WRITE_TOOLS.has(outcome.name) && outcome.target && !outcome.output.startsWith(REJECTED)) {
         touched.add(outcome.target);
       }
     }

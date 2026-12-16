@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Varios cambios en un fichero, en un solo paso.** Antes, cambiar cinco sitios de un fichero eran cinco llamadas al modelo, y con los cupos gratis cada una cuenta. Ahora el agente puede hacerlos todos de una vez: te pregunta una sola vez enseñando el cambio entero, y si alguno no encaja no se toca nada y le dice cuál ha fallado. Por lo demás funciona como editar un cambio suelto (permisos, `/undo`, los errores del servidor de lenguaje, la codificación del fichero), y los agentes que no editan (`planear`, `profe` o uno tuyo con `edit: false`) tampoco pueden usarla.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.

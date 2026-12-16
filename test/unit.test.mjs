@@ -107,6 +107,7 @@ test("frontmatter y agentes en .md", () => {
   assert.equal(revisor.mode, "subagent");
   assert.equal(agents.toolEnabled(revisor, "write_file"), false);
   assert.equal(agents.toolEnabled(revisor, "edit_file"), false);
+  assert.equal(agents.toolEnabled(revisor, "multi_edit"), false);
   assert.equal(agents.toolEnabled(revisor, "read_file"), true);
   assert.ok(list.find((a) => a.name === "docs" && a.mode === "primary"));
   // "plan" en el config es el agente planear (se llamaba así antes)
@@ -181,6 +182,145 @@ test("edit_file: exacto, aproximado (sangría) y protección de leer antes", asy
   result = await tools.runTool(list, "edit_file", JSON.stringify({ path: "", old_string: "a" }), ctx, false);
   assert.match(result.output, /le faltan argumentos obligatorios: path, new_string/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("multi_edit: varios cambios en orden, una sola pregunta y todos o ninguno", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-multi-"));
+  const file = path.join(root, "a.js");
+  const original = "const a = 1;\nconst b = 2;\nlog(a);\nlog(a);\n";
+  fs.writeFileSync(file, original);
+  const asks = [];
+  let allow = true;
+  const ctx = { root, bashTimeoutMs: 1000, readTimes: new Map(), ask: async (request) => (asks.push(request), { allow }) };
+  const list = tools.CORE_TOOLS;
+  const multi = list.find((tool) => tool.name === "multi_edit");
+  // Escribe como edit_file: los agentes de solo lectura no la tienen y pide permiso de escritura
+  assert.equal(multi.readOnly, false);
+  assert.equal(multi.permission, "write");
+  const run = (args, readOnly = false) => tools.runTool(list, "multi_edit", JSON.stringify({ path: "a.js", ...args }), ctx, readOnly);
+
+  let result = await run({ edits: [{ old_string: "= 1", new_string: "= 10" }] }, true);
+  assert.match(result.output, /solo lectura/);
+  // Hay que haberlo leído antes, como con edit_file
+  result = await run({ edits: [{ old_string: "= 1", new_string: "= 10" }] });
+  assert.ok(result.isError);
+  assert.match(result.output, /lee a\.js con read_file/);
+  await tools.runTool(list, "read_file", JSON.stringify({ path: "a.js" }), ctx, false);
+
+  // El segundo no encuentra su texto: no se escribe nada, no se pregunta, y se dice cuál ha fallado
+  result = await run({ edits: [{ old_string: "= 1", new_string: "= 10" }, { old_string: "const zz = 9;", new_string: "x" }, { old_string: "= 2", new_string: "= 20" }] });
+  assert.ok(result.isError);
+  assert.match(result.output, /^Error en el cambio 2 de 3: old_string no aparece/);
+  assert.match(result.output, /No se ha cambiado nada/);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  assert.equal(asks.length, 0);
+  // Ambiguo: también falla entero
+  result = await run({ edits: [{ old_string: "= 2", new_string: "= 20" }, { old_string: "log(a);", new_string: "log(b);" }] });
+  assert.match(result.output, /^Error en el cambio 2 de 2: old_string aparece 2 veces/);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+
+  // Si dices que no, tampoco
+  allow = false;
+  result = await run({ edits: [{ old_string: "= 2", new_string: "= 20" }] });
+  assert.match(result.output, /rechazado la edición/);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  asks.length = 0;
+  allow = true;
+
+  // Cada cambio va sobre el resultado del anterior (el segundo busca lo que ha puesto el primero) y replace_all vale.
+  // La lista puede llegar como texto JSON (los modelos flojos la mandan así)
+  tools.beginTurn();
+  const edits = [
+    { old_string: "const a = 1;", new_string: "const total = 1;" },
+    { old_string: "const total = 1;", new_string: "const total = 100;" },
+    { old_string: "log(a);", new_string: "log(total);", replace_all: true },
+  ];
+  result = await run({ edits: JSON.stringify(edits) });
+  assert.ok(!result.isError, result.output);
+  assert.equal(fs.readFileSync(file, "utf8"), "const total = 100;\nconst b = 2;\nlog(total);\nlog(total);\n");
+  assert.match(result.output, /3 cambios, 4 sustitución\/es/);
+  // Una sola pregunta con el diff de todo junto
+  assert.equal(asks.length, 1);
+  assert.equal(asks[0].kind, "write");
+  assert.equal(asks[0].subject, "a.js");
+  assert.match(asks[0].preview, /- const a = 1;\n\+ const total = 100;[\s\S]*\+ log\(total\);/);
+  assert.deepEqual(result.stats, { added: 3, removed: 3 });
+  assert.equal(tools.describeCall("multi_edit", JSON.stringify({ path: "a.js", edits })), "a.js (3 cambios)");
+  // /undo sin git lo deja como estaba
+  assert.deepEqual(tools.undoLastTurn(root).files, ["a.js"]);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+
+  // Lo que ya está hecho: si todo queda igual no se escribe; si uno parece ya hecho, se dice cuál y no se escribe nada
+  await tools.runTool(list, "read_file", JSON.stringify({ path: "a.js" }), ctx, false);
+  asks.length = 0;
+  result = await run({ edits: [{ old_string: "const b = 2;", new_string: "const b = 2;" }] });
+  assert.ok(!result.isError);
+  assert.match(result.output, /^Nada que cambiar/);
+  result = await run({ edits: [{ old_string: "= 1", new_string: "= 5" }, { old_string: "const b = 1;", new_string: "const b = 2;" }] });
+  assert.ok(result.isError);
+  assert.match(result.output, /^Error en el cambio 2 de 2: parece ya hecho[^\n]*línea 2 \(contando los cambios anteriores/);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  assert.equal(asks.length, 0);
+
+  // Lista vacía o que no es lista
+  result = await run({ edits: [] });
+  assert.match(result.output, /al menos un cambio/);
+  result = await run({ edits: "nada" });
+  assert.match(result.output, /al menos un cambio/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("multi_edit: respeta Windows-1252, los CRLF y el BOM del fichero", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-multi-enc-"));
+  const ctx = { root, bashTimeoutMs: 1000, readTimes: new Map(), ask: async () => ({ allow: true }) };
+  const list = tools.CORE_TOOLS;
+  // «año» y «€» en Windows-1252, con saltos de Windows
+  fs.writeFileSync(path.join(root, "viejo.txt"), Buffer.from([0x61, 0xf1, 0x6f, 0x0d, 0x0a, 0x80, 0x31, 0x0d, 0x0a]));
+  // UTF-8 con BOM y CRLF
+  fs.writeFileSync(path.join(root, "bom.cs"), "﻿class A {\r\n  int x = 1;\r\n  int y = 2;\r\n}\r\n");
+  for (const name of ["viejo.txt", "bom.cs"]) {
+    await tools.runTool(list, "read_file", JSON.stringify({ path: name }), ctx, false);
+  }
+  let result = await tools.runTool(list, "multi_edit", JSON.stringify({ path: "viejo.txt", edits: [{ old_string: "año", new_string: "niño" }, { old_string: "€1", new_string: "€2" }] }), ctx, false);
+  assert.ok(!result.isError, result.output);
+  assert.deepEqual([...fs.readFileSync(path.join(root, "viejo.txt"))], [0x6e, 0x69, 0xf1, 0x6f, 0x0d, 0x0a, 0x80, 0x32, 0x0d, 0x0a]);
+  // Lo que no existe en Windows-1252 no se escribe (y no se escribe nada)
+  result = await tools.runTool(list, "multi_edit", JSON.stringify({ path: "viejo.txt", edits: [{ old_string: "€2", new_string: "€3" }, { old_string: "niño", new_string: "niño ✓" }] }), ctx, false);
+  assert.ok(result.isError);
+  assert.match(result.output, /Windows-1252/);
+  assert.deepEqual([...fs.readFileSync(path.join(root, "viejo.txt"))], [0x6e, 0x69, 0xf1, 0x6f, 0x0d, 0x0a, 0x80, 0x32, 0x0d, 0x0a]);
+
+  result = await tools.runTool(list, "multi_edit", JSON.stringify({ path: "bom.cs", edits: [{ old_string: "int x = 1;\n  int y = 2;", new_string: "int x = 10;\n  int y = 20;" }, { old_string: "class A", new_string: "class B" }] }), ctx, false);
+  assert.ok(!result.isError, result.output);
+  assert.equal(fs.readFileSync(path.join(root, "bom.cs"), "utf8"), "﻿class B {\r\n  int x = 10;\r\n  int y = 20;\r\n}\r\n");
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("multi_edit: rutas fuera del proyecto y ficheros con secretos, como edit_file", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-multi-sec-"));
+  fs.writeFileSync(path.join(root, ".env"), "CLAVE=inventada\n");
+  const asks = [];
+  const ctx = { root, bashTimeoutMs: 1000, readTimes: new Map(), ask: async (request) => (asks.push(request), { allow: true }) };
+  const list = tools.CORE_TOOLS;
+  let result = await tools.runTool(list, "multi_edit", JSON.stringify({ path: "../fuera.txt", edits: [{ old_string: "a", new_string: "b" }] }), ctx, false);
+  assert.match(result.output, /fuera del proyecto/);
+  // Un fichero con secretos no se enseña en el error: hay que leerlo con read_file (que pregunta)
+  result = await tools.runTool(list, "multi_edit", JSON.stringify({ path: ".env", edits: [{ old_string: "inventada", new_string: "otra" }] }), ctx, false);
+  assert.ok(result.isError);
+  assert.doesNotMatch(result.output, /inventada/);
+  assert.equal(asks.length, 0);
+  assert.equal(fs.readFileSync(path.join(root, ".env"), "utf8"), "CLAVE=inventada\n");
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("multi_edit sigue las reglas de edit_file de cada agente", () => {
+  const agent = (tools) => ({ name: "x", tools });
+  assert.equal(agents.toolEnabled(agent({}), "multi_edit"), true);
+  assert.equal(agents.toolEnabled(agent({ edit_file: false }), "multi_edit"), false);
+  assert.equal(agents.toolEnabled(agent({ multi_edit: false }), "multi_edit"), false);
+  assert.equal(agents.toolEnabled(agent({ multi_edit: false }), "edit_file"), true);
+  assert.equal(agents.toolEnabled(agent({ "*": false, edit_file: true }), "multi_edit"), true);
+  assert.equal(agents.toolEnabled(agent({ edit_file: false, multi_edit: true }), "multi_edit"), true);
 });
 
 test("grep, glob, todowrite y menciones @", async () => {
