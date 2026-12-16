@@ -205,7 +205,7 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/usage` | Tokens usados y lo que ha pasado en la conversación: modelos, cambios de modelo, atascos y errores (solo cuentas) |
 | `/procesos [parar [id]]` | Lo que el agente ha dejado en segundo plano, como unas pruebas largas: verlo y pararlo |
 | `/mcp [login\|logout <servidor>]`, `/lsp` | Estado de los servidores MCP y de lenguaje; iniciar o cerrar sesión en los MCP que lo piden |
-| `/yolo [on\|off]` | Aprobar todo sin preguntar durante la sesión (menos leer ficheros con secretos) |
+| `/yolo [on\|off]` | Aprobar todo sin preguntar durante la sesión (menos leer ficheros con secretos y escribir en la configuración de git) |
 | `/reset-limits` | Olvidar las pausas guardadas de los proveedores |
 | `/update` | Actualizar vipcode |
 | `/init` | Crea o mejora `AGENTS.md` con las instrucciones del proyecto |
@@ -335,13 +335,13 @@ vipcode también lee las skills que ya tengas de otros programas (`~/.claude/ski
 
 vipcode lee `AGENTS.md` (o `CLAUDE.md`) de tu proyecto y tus instrucciones generales de `~/.vipcode/AGENTS.md`. `/init` crea un `AGENTS.md` analizando el proyecto.
 
-Después de cada edición, le pasa al modelo los errores que encuentre el servidor de lenguaje: con TypeScript y JavaScript sin instalar nada, y con otros lenguajes si tienes su servidor instalado en tu ordenador (pyright, gopls, rust-analyzer, clangd…). Los que traiga un proyecto en su `node_modules` no se usan.
+Después de cada edición, le pasa al modelo los errores que encuentre el servidor de lenguaje: con TypeScript y JavaScript sin instalar nada, y con otros lenguajes si tienes su servidor instalado en tu ordenador (pyright, gopls, rust-analyzer, clangd…). Los que traiga un proyecto en su `node_modules` no se usan. Los que pueden ejecutar código del proyecto (rust-analyzer ejecuta sus `build.rs`, pyright su entorno de Python, gopls su `go`…) y los que añadas en `lsp` no arrancan hasta que confías en la carpeta con `vipcode trust`; `/lsp` y `vipcode doctor` te dicen cuáles y por qué.
 
 ## Seguridad y privacidad
 
 - **Permisos.** Antes de editar un fichero, ejecutar un comando, salir a internet o usar una herramienta MCP, vipcode pregunta enseñando el comando entero. Solo se aprueban solos unos pocos comandos que no cambian nada (`git status`, `git diff`, `git log`, `ls`…), y nunca si miran fuera del proyecto o pueden ejecutar programas (como `git difftool`). Con `--yolo` o `/yolo` se aprueba todo menos lo que tengas en `deny`: úsalo solo en carpetas sin nada que perder.
-- **Lo que trae un proyecto no se ejecuta solo.** vipcode no arranca programas de la carpeta del proyecto (ni servidores de lenguaje de su `node_modules`, ni un `git` o un `rg` que traiga), no lee `AGENTS.md`, agentes, comandos ni skills que sean enlaces a ficheros de fuera, y pregunta siempre antes de escribir en `.git` (sus hooks y su configuración se ejecutan cuando usas git).
-- **Carpetas en las que confías.** Un proyecto puede traer su propia configuración de vipcode, y eso podría arrancar programas o mandar tus claves a otro sitio. Por eso vipcode no la usa hasta que confías en la carpeta: te enseña qué cambiaría y te pregunta (`vipcode trust` y `vipcode untrust` lo cambian a mano).
+- **Lo que trae un proyecto no se ejecuta solo.** vipcode no arranca programas de la carpeta del proyecto (ni servidores de lenguaje de su `node_modules`, ni un `git` o un `rg` que traiga), no lee `AGENTS.md`, agentes, comandos ni skills que sean enlaces a ficheros de fuera, y pregunta siempre, también con `/yolo`, antes de escribir en `.git` (también la de un submódulo o un repositorio dentro de otro), en `.gitmodules` o en la carpeta de hooks (`.husky`, `.githooks` o la de `core.hooksPath`): git ejecuta lo que hay ahí cuando lo usas.
+- **Carpetas en las que confías.** Un proyecto puede traer su propia configuración de vipcode, y eso podría arrancar programas o mandar tus claves a otro sitio. Por eso vipcode no la usa hasta que confías en la carpeta: te enseña qué cambiaría y te pregunta (`vipcode trust` y `vipcode untrust` lo cambian a mano). Los servidores de lenguaje que ejecutan código de la carpeta también esperan a que confíes en ella, aunque no traiga configuración: en ese caso, usa `vipcode trust`.
 - **Ficheros e internet.** Solo lee, busca y escribe dentro de la carpeta del proyecto, y no puede leer ni cambiar tus claves ni su configuración. Antes de entrar en una dirección de tu ordenador o de tu red (tu router, `localhost`…) pregunta siempre, aunque tengas `webfetch` en `allow`.
 - **Tus claves.** Los servidores MCP y de lenguaje que arranca vipcode no reciben tus claves: si el paquete de uno estuviera comprometido, no podría llevárselas. «Sí siempre a este comando» tampoco vale si el comando escribe en un fichero (`>`) o lleva `$(…)`: eso se pregunta siempre.
 - **Resúmenes.** Los resúmenes de las conversaciones largas los escribe un modelo a partir de todo lo anterior (también de webs o de salidas de comandos), así que van marcados como contexto y no como instrucciones tuyas.

@@ -215,7 +215,12 @@ export class App {
     this.agents = loadAgents(root, this.config, this.trusted);
     this.commands = loadCommands(root, this.config, this.trusted);
     this.skills = loadSkills(root, this.config);
-    this.lsp = new LspManager(root, this.config);
+    // Los servidores de lenguaje que ejecutan código del proyecto, solo si confías en la carpeta
+    this.lsp = new LspManager(root, this.config, {
+      trusted: options.trusted ?? this.trust.folderTrusted,
+      onBlocked: (id, reason) =>
+        this.agent.events.onNotice?.(`No arranco el servidor de lenguaje ${id} porque puede ejecutar código de esta carpeta (${reason}) y no has dicho que confíes en ella: el modelo no verá sus errores. Si te fías, cierra vipcode y escribe «vipcode trust».`),
+    });
     if (!this.lsp.enabled()) {
       this.lsp = null;
     }
@@ -251,6 +256,7 @@ export class App {
       () => permission,
       this.grants,
       (req) => this.promptPermission(req, agent),
+      this.root,
     )(request);
   }
 
@@ -1378,7 +1384,7 @@ export class App {
         const available = await this.lsp.availableServers();
         const lines = [];
         if (status.length > 0) {
-          lines.push("En marcha:", ...status.map((row) => `  ${row.id.padEnd(28)} ${row.state} (${row.files} ficheros)`));
+          lines.push("En marcha:", ...status.map((row) => `  ${row.id.padEnd(28)} ${row.state}${["activo", "cerrado"].includes(row.state) ? ` (${row.files} ficheros)` : ""}`));
         } else {
           lines.push("Ninguno en marcha todavía (arrancan solos al editar un fichero).");
         }

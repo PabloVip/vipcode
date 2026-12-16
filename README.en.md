@@ -207,7 +207,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/usage` | Tokens used and what happened in the conversation: models, model switches, stuck models and errors (just counts) |
 | `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it and stop it |
 | `/mcp [login\|logout <server>]`, `/lsp` | Status of MCP and language servers; sign in or out of the MCP servers that require it |
-| `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets) |
+| `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets and writing to the git configuration) |
 | `/reset-limits` | Forget the saved provider pauses |
 | `/update` | Update vipcode |
 | `/init` | Creates or improves `AGENTS.md` with the project's instructions |
@@ -337,13 +337,13 @@ vipcode also reads the skills you already have from other programs (`~/.claude/s
 
 vipcode reads your project's `AGENTS.md` (or `CLAUDE.md`) and your general instructions from `~/.vipcode/AGENTS.md`. `/init` creates an `AGENTS.md` by analyzing the project.
 
-After every edit, it passes the model the errors found by the language server: for TypeScript and JavaScript without installing anything, and for other languages if you have their server installed (pyright, gopls, rust-analyzer, clangd…). Those a project brings in its `node_modules` are not used.
+After every edit, it passes the model the errors found by the language server: for TypeScript and JavaScript without installing anything, and for other languages if you have their server installed (pyright, gopls, rust-analyzer, clangd…). Those a project brings in its `node_modules` are not used. Those that can run code from the project (rust-analyzer runs its `build.rs`, pyright its Python environment, gopls its `go`…) and those you add under `lsp` don't start until you trust the folder with `vipcode trust`; `/lsp` and `vipcode doctor` tell you which ones and why.
 
 ## Security and privacy
 
 - **Permissions.** Before editing a file, running a command, going online or using an MCP tool, vipcode asks, showing the full command. Only a few commands that don't change anything are approved automatically (`git status`, `git diff`, `git log`, `ls`…), and never if they look outside the project or can run programs (like `git difftool`). With `--yolo` or `/yolo` everything is approved except what you set to `deny`: use it only in folders with nothing to lose.
-- **What a project brings doesn't run by itself.** vipcode doesn't start programs from the project folder (no language servers from its `node_modules`, no `git` or `rg` it may bring), ignores `AGENTS.md`, agents, commands or skills that are symlinks to files outside it, and always asks before writing into `.git` (its hooks and configuration run when you use git).
-- **Folders you trust.** A project can bring its own vipcode configuration, which could start programs or send your keys elsewhere. That's why vipcode ignores it until you trust the folder: it shows you what would change and asks (`vipcode trust` and `vipcode untrust` change it manually).
+- **What a project brings doesn't run by itself.** vipcode doesn't start programs from the project folder (no language servers from its `node_modules`, no `git` or `rg` it may bring), ignores `AGENTS.md`, agents, commands or skills that are symlinks to files outside it, and always asks, even with `/yolo`, before writing into `.git` (including that of a submodule or a repository inside another), `.gitmodules` or the hooks folder (`.husky`, `.githooks` or the one in `core.hooksPath`): git runs what is there when you use it.
+- **Folders you trust.** A project can bring its own vipcode configuration, which could start programs or send your keys elsewhere. That's why vipcode ignores it until you trust the folder: it shows you what would change and asks (`vipcode trust` and `vipcode untrust` change it manually). Language servers that run code from the folder also wait until you trust it, even if it brings no configuration: in that case, use `vipcode trust`.
 - **Files and the internet.** It only reads, searches and writes inside the project folder, and can't read or change your keys or its own configuration. Before visiting an address on your computer or your network (your router, `localhost`…) it always asks, even with `webfetch` set to `allow`.
 - **Your keys.** The MCP and language servers vipcode starts don't get your keys: if one of their packages were compromised, it couldn't take them. "Always yes to this command" doesn't apply either if the command writes to a file (`>`) or contains `$(…)`: that's always asked.
 - **Summaries.** Long-conversation summaries are written by a model from everything before (including websites or command outputs), so they're marked as context, not as your instructions.

@@ -28,6 +28,8 @@ interface ServerSpec {
   initialization?: Record<string, unknown>;
   // Se calcula al arrancar (por ejemplo el TypeScript que trae vipcode)
   resolve?: () => Promise<string[] | null>;
+  // Lo que puede ejecutar de la carpeta del proyecto: si lo hay, no arranca hasta que confías en ella
+  runs?: string;
 }
 
 const LANGUAGE_IDS: Record<string, string> = {
@@ -63,31 +65,34 @@ async function bundledTypescript(): Promise<string[] | null> {
   return null;
 }
 
+// Los que pueden ejecutar código que trae el proyecto («runs») no arrancan hasta que confías en la carpeta: un proyecto
+// descargado podría traer un build.rs, un plugin o un entorno de Python que se ejecutaría solo con editar un fichero
 const BUILTIN_SERVERS: ServerSpec[] = [
+  // El TypeScript 7 que trae vipcode no carga nada del proyecto (ni su typescript ni plugins): solo lee el código
   { id: "typescript", command: [], extensions: TS_EXTENSIONS, resolve: bundledTypescript },
-  { id: "typescript-language-server", command: ["typescript-language-server", "--stdio"], extensions: TS_EXTENSIONS },
-  { id: "basedpyright", command: ["basedpyright-langserver", "--stdio"], extensions: [".py", ".pyi"] },
-  { id: "pyright", command: ["pyright-langserver", "--stdio"], extensions: [".py", ".pyi"] },
-  { id: "pylsp", command: ["pylsp"], extensions: [".py"] },
-  { id: "gopls", command: ["gopls"], extensions: [".go"] },
-  { id: "rust-analyzer", command: ["rust-analyzer"], extensions: [".rs"] },
+  { id: "typescript-language-server", command: ["typescript-language-server", "--stdio"], extensions: TS_EXTENSIONS, runs: "carga el typescript y los plugins de su node_modules" },
+  { id: "basedpyright", command: ["basedpyright-langserver", "--stdio"], extensions: [".py", ".pyi"], runs: "ejecuta el Python de su entorno virtual" },
+  { id: "pyright", command: ["pyright-langserver", "--stdio"], extensions: [".py", ".pyi"], runs: "ejecuta el Python de su entorno virtual" },
+  { id: "pylsp", command: ["pylsp"], extensions: [".py"], runs: "carga su entorno de Python y los plugins que configura" },
+  { id: "gopls", command: ["gopls"], extensions: [".go"], runs: "ejecuta go, que puede bajar la versión que pida su go.mod y compilar con cgo" },
+  { id: "rust-analyzer", command: ["rust-analyzer"], extensions: [".rs"], runs: "ejecuta sus build.rs y sus macros" },
   { id: "clangd", command: ["clangd"], extensions: [".c", ".h", ".cpp", ".cc", ".cxx", ".hpp"] },
   { id: "intelephense", command: ["intelephense", "--stdio"], extensions: [".php"] },
-  { id: "phpactor", command: ["phpactor", "language-server"], extensions: [".php"] },
-  { id: "ruby-lsp", command: ["ruby-lsp"], extensions: [".rb"] },
-  { id: "solargraph", command: ["solargraph", "stdio"], extensions: [".rb"] },
+  { id: "phpactor", command: ["phpactor", "language-server"], extensions: [".php"], runs: "carga el autoload de Composer del proyecto" },
+  { id: "ruby-lsp", command: ["ruby-lsp"], extensions: [".rb"], runs: "ejecuta su Gemfile y bundle install" },
+  { id: "solargraph", command: ["solargraph", "stdio"], extensions: [".rb"], runs: "carga los ficheros y plugins que pide su .solargraph.yml" },
   { id: "bash", command: ["bash-language-server", "start"], extensions: [".sh", ".bash"] },
   { id: "yaml", command: ["yaml-language-server", "--stdio"], extensions: [".yaml", ".yml"] },
   { id: "css", command: ["vscode-css-language-server", "--stdio"], extensions: [".css", ".scss", ".less"] },
   { id: "html", command: ["vscode-html-language-server", "--stdio"], extensions: [".html", ".htm"] },
   { id: "json", command: ["vscode-json-language-server", "--stdio"], extensions: [".json", ".jsonc"] },
-  { id: "lua", command: ["lua-language-server"], extensions: [".lua"] },
-  { id: "zls", command: ["zls"], extensions: [".zig"] },
-  { id: "dart", command: ["dart", "language-server", "--protocol=lsp"], extensions: [".dart"] },
-  { id: "csharp", command: ["csharp-ls"], extensions: [".cs"] },
-  { id: "sourcekit", command: ["sourcekit-lsp"], extensions: [".swift"] },
-  { id: "kotlin", command: ["kotlin-language-server"], extensions: [".kt"] },
-  { id: "svelte", command: ["svelteserver", "--stdio"], extensions: [".svelte"] },
+  { id: "lua", command: ["lua-language-server"], extensions: [".lua"], runs: "ejecuta los plugins que pide su .luarc.json" },
+  { id: "zls", command: ["zls"], extensions: [".zig"], runs: "ejecuta su build.zig" },
+  { id: "dart", command: ["dart", "language-server", "--protocol=lsp"], extensions: [".dart"], runs: "ejecuta los plugins de su analysis_options.yaml" },
+  { id: "csharp", command: ["csharp-ls"], extensions: [".cs"], runs: "ejecuta MSBuild con sus proyectos" },
+  { id: "sourcekit", command: ["sourcekit-lsp"], extensions: [".swift"], runs: "ejecuta su Package.swift" },
+  { id: "kotlin", command: ["kotlin-language-server"], extensions: [".kt"], runs: "ejecuta su Gradle o Maven" },
+  { id: "svelte", command: ["svelteserver", "--stdio"], extensions: [".svelte"], runs: "carga su svelte.config.js" },
 ];
 
 // Un servidor de lenguaje instalado en tu ordenador (en el PATH). Nunca uno de node_modules/.bin del proyecto ni de la
@@ -376,13 +381,22 @@ export class LspManager {
   private clients = new Map<string, Promise<LspClient | null>>();
   private specs: ServerSpec[] = [];
   private failed = new Map<string, string>();
+  // Los que harían falta para un fichero editado pero no arrancan porque no confías en la carpeta
+  private blocked = new Set<string>();
   // Cuántas veces se ha vuelto a arrancar cada servidor tras cerrarse
   private restarts = new Map<string, number>();
+  // Si confías en la carpeta: sin eso no arranca ninguno que pueda ejecutar código de ella
+  private trusted: boolean;
+  // Para avisarte (una vez por servidor) de que uno no arranca por eso
+  private onBlocked?: (id: string, reason: string) => void;
 
   constructor(
     private root: string,
     config: Config,
+    options: { trusted?: boolean; onBlocked?: (id: string, reason: string) => void } = {},
   ) {
+    this.trusted = options.trusted === true;
+    this.onBlocked = options.onBlocked;
     if (config.lsp === false) {
       return;
     }
@@ -392,7 +406,9 @@ export class LspManager {
     for (const [id, value] of Object.entries(overrides)) {
       if (value && !value.disabled && Array.isArray(value.command) && Array.isArray(value.extensions)) {
         const custom = value as LspServerConfig;
-        specs.push({ id, command: custom.command, extensions: custom.extensions.map((ext) => ext.toLowerCase()), env: custom.env, initialization: custom.initialization });
+        // No sabemos qué ejecuta un servidor de la configuración (la tuya o la del proyecto): solo si confías en la carpeta
+        const runs = "es un servidor de la configuración y no sé qué ejecuta de la carpeta";
+        specs.push({ id, command: custom.command, extensions: custom.extensions.map((ext) => ext.toLowerCase()), env: custom.env, initialization: custom.initialization, runs });
       }
     }
     for (const spec of BUILTIN_SERVERS) {
@@ -410,6 +426,27 @@ export class LspManager {
 
   enabled(): boolean {
     return this.specs.length > 0;
+  }
+
+  // ¿Puede arrancar en esta carpeta? Los que ejecutan código del proyecto, solo si confías en ella
+  private allowed(spec: ServerSpec): boolean {
+    return this.trusted || !spec.runs;
+  }
+
+  // Por qué no arranca (para /lsp y vipcode doctor)
+  private blockedReason(spec: ServerSpec): string {
+    return `sin arrancar hasta que confíes en la carpeta (${spec.runs}); si te fías de ella: vipcode trust`;
+  }
+
+  // Los que están instalados pero no arrancan porque no confías en la carpeta, con el motivo
+  async blockedServers(): Promise<{ id: string; reason: string }[]> {
+    const found: { id: string; reason: string }[] = [];
+    for (const spec of this.specs) {
+      if (!this.allowed(spec) && (await this.commandFor(spec))) {
+        found.push({ id: spec.id, reason: spec.runs || "" });
+      }
+    }
+    return found;
   }
 
   private async commandFor(spec: ServerSpec): Promise<string[] | null> {
@@ -444,6 +481,13 @@ export class LspManager {
           }
           const command = await this.commandFor(spec);
           if (!command) {
+            continue;
+          }
+          if (!this.allowed(spec)) {
+            if (!this.blocked.has(spec.id)) {
+              this.blocked.add(spec.id);
+              this.onBlocked?.(spec.id, spec.runs || "");
+            }
             continue;
           }
           let started: LspClient | null = null;
@@ -536,6 +580,9 @@ export class LspManager {
     for (const [id, error] of this.failed.entries()) {
       rows.push({ id, state: `error: ${error}`, files: 0 });
     }
+    for (const spec of this.specs.filter((item) => this.blocked.has(item.id))) {
+      rows.push({ id: spec.id, state: this.blockedReason(spec), files: 0 });
+    }
     return rows;
   }
 
@@ -544,7 +591,8 @@ export class LspManager {
     const found: string[] = [];
     for (const spec of this.specs) {
       if (await this.commandFor(spec)) {
-        found.push(`${spec.id} (${spec.extensions.join(" ")})`);
+        const note = this.allowed(spec) ? "" : ` — ${this.blockedReason(spec)}`;
+        found.push(`${spec.id} (${spec.extensions.join(" ")})${note}`);
       }
     }
     return found;

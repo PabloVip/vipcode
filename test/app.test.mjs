@@ -999,7 +999,8 @@ test("LSP: un servidor de lenguaje que se cae se vuelve a arrancar (unas pocas v
   const ws = tempWorkspace({ "a.fake": "hola\n" });
   const pids = path.join(ws.dir, "pids.txt");
   const fake = path.join(ROOT, "test", "fixtures", "fake-lsp.mjs");
-  const lsp = new LspManager(ws.proj, { lsp: { fake: { command: [process.execPath, fake], extensions: [".fake"], env: { FAKE_LSP_PIDS: pids } } } });
+  // Un servidor de la configuración solo arranca si confías en la carpeta
+  const lsp = new LspManager(ws.proj, { lsp: { fake: { command: [process.execPath, fake], extensions: [".fake"], env: { FAKE_LSP_PIDS: pids } } } }, { trusted: true });
   const file = path.join(ws.proj, "a.fake");
   const alive = (pid) => {
     try {
@@ -1029,7 +1030,7 @@ test("LSP: un servidor de lenguaje que se cae se vuelve a arrancar (unas pocas v
 
   // Uno que contesta con un error al arrancar: no se queda encendido esperando
   fs.rmSync(pids, { force: true });
-  const broken = new LspManager(ws.proj, { lsp: { fake: { command: [process.execPath, fake], extensions: [".fake"], env: { FAKE_LSP_PIDS: pids, FAKE_LSP_MODE: "falla" } } } });
+  const broken = new LspManager(ws.proj, { lsp: { fake: { command: [process.execPath, fake], extensions: [".fake"], env: { FAKE_LSP_PIDS: pids, FAKE_LSP_MODE: "falla" } } } }, { trusted: true });
   assert.equal(await broken.report(file, false), "");
   const [pid] = started();
   for (let i = 0; i < 100 && alive(pid); i++) {

@@ -4,6 +4,11 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Seguridad
+
+- **Escribir donde git ejecuta programas se pregunta siempre, también con `/yolo`, «sí siempre» y las reglas `allow`.** Antes solo se reconocía el `.git` de la carpeta principal escrito tal cual: se escapaban el de un repositorio dentro de otro (`sub/.git/hooks`), el `.git` de un submódulo y la carpeta a la que apunta, `.gitmodules`, las carpetas de hooks (`.husky`, `.githooks` o la que ponga `core.hooksPath`), un enlace a `.git` y las formas de escribirlo que el sistema entiende igual (`.GIT`, `.git.` en Windows, `./`, `..`, barras invertidas, comillas o comodines en un comando). Lo que se escribe ahí lo ejecuta git después, cuando lo usas.
+- **Los servidores de lenguaje que pueden ejecutar código de la carpeta no arrancan hasta que confías en ella.** rust-analyzer ejecuta los `build.rs` y las macros del proyecto, pyright y pylsp su entorno de Python, gopls su `go`, ruby-lsp su Gemfile, y otros parecidos: con solo editar un fichero de un proyecto descargado se ejecutaba lo que trajera. Ahora esos, y los que definas en `lsp`, esperan a que confíes en la carpeta con `vipcode trust` (vale también para una carpeta sin configuración de vipcode). El TypeScript que trae vipcode, clangd y los de CSS, HTML, JSON, YAML y bash siguen arrancando solos. vipcode te avisa la primera vez, y `/lsp` y `vipcode doctor` te dicen cuáles no arrancan y por qué.
+
 ### Corregido
 
 - **Modelos que escriben las llamadas a herramientas como texto.** Algunos modelos de tu ordenador (qwen2.5-coder por Ollama, por ejemplo) no mandan la llamada aparte: escriben un JSON con `name` y `arguments`, a veces dentro de `<tool_call>` o de un bloque de código, y vipcode lo enseñaba como respuesta sin hacer nada. Ahora, si la respuesta entera es eso y la herramienta existe, la ejecuta como cualquier otra llamada y ese JSON ya no sale en pantalla. Si sobra cualquier otro texto o la herramienta no existe, se enseña tal cual.
