@@ -15,6 +15,7 @@ const SESSIONS_PATH = path.join(HOME_DIR, "mcp-auth.json");
 interface StoredSession {
   tokens?: OAuthTokens;
   client?: OAuthClientInformationMixed;
+  // Lo guardaban versiones anteriores; ahora va solo en memoria (mira saveCodeVerifier) y aquí solo se borra
   verifier?: string;
 }
 
@@ -69,6 +70,8 @@ export interface McpLogin {
 }
 
 export class McpOAuthProvider implements OAuthClientProvider {
+  private verifier: string | undefined;
+
   constructor(
     private url: string,
     private options: McpOAuthOptions,
@@ -132,18 +135,18 @@ export class McpOAuthProvider implements OAuthClientProvider {
     this.login?.open(authorizationUrl);
   }
 
+  // El código PKCE es de este inicio de sesión y solo vive mientras dura: en memoria, no en el fichero compartido. Si fuera
+  // al fichero, la conexión que ya estaba abierta con ese servidor (al renovar su sesión caducada en segundo plano) podía
+  // escribir el suyo encima mientras esperabas al navegador, y el servidor rechazaba el código al volver
   saveCodeVerifier(verifier: string) {
-    update(this.url, (session) => {
-      session.verifier = verifier;
-    });
+    this.verifier = verifier;
   }
 
   codeVerifier(): string {
-    const verifier = readAll()[this.url]?.verifier;
-    if (!verifier) {
+    if (!this.verifier) {
       throw new Error("no hay ningún inicio de sesión en marcha");
     }
-    return verifier;
+    return this.verifier;
   }
 
   invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery") {
@@ -154,9 +157,9 @@ export class McpOAuthProvider implements OAuthClientProvider {
       if (scope === "all" || scope === "client") {
         delete session.client;
       }
-      if (scope === "all" || scope === "verifier") {
-        delete session.verifier;
-      }
     });
+    if (scope === "all" || scope === "verifier") {
+      this.verifier = undefined;
+    }
   }
 }
