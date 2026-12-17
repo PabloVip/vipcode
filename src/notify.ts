@@ -179,17 +179,33 @@ export class Notifier {
       this.send(NOTICE_WAITING);
       return () => {};
     }
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      if (this.idleMs() >= this.options.afterMs) {
-        this.send(NOTICE_WAITING);
-      }
-    }, left);
-    timer.unref?.();
-    this.timers.add(timer);
+    // Un temporizador puede saltar un poco antes de lo que marca el reloj, y mientras tanto puedes haber tocado la
+    // terminal: si aún no ha pasado el rato entero sin que estés, se espera lo que falte (antes se perdía el aviso)
+    let timer: NodeJS.Timeout | null = null;
+    let cancelled = false;
+    const schedule = (ms: number) => {
+      timer = setTimeout(() => {
+        this.timers.delete(timer!);
+        if (cancelled) {
+          return;
+        }
+        const remaining = this.options.afterMs - this.idleMs();
+        if (remaining <= 0) {
+          this.send(NOTICE_WAITING);
+        } else {
+          schedule(remaining);
+        }
+      }, ms);
+      timer.unref?.();
+      this.timers.add(timer);
+    };
+    schedule(left);
     return () => {
-      clearTimeout(timer);
-      this.timers.delete(timer);
+      cancelled = true;
+      if (timer) {
+        clearTimeout(timer);
+        this.timers.delete(timer);
+      }
     };
   }
 

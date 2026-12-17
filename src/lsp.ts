@@ -155,6 +155,12 @@ class LspClient {
       this.dead = true;
       this.failAll(new Error("el servidor de lenguaje se ha cerrado"));
     });
+    // Si el servidor se cierra, escribirle da EPIPE: sin esto, ese error sin recoger tumbaba vipcode entero
+    this.child.stdin?.on("error", (err) => {
+      debugLog("lsp stdin", spec.id, err);
+      this.dead = true;
+      this.failAll(err);
+    });
     this.child.stderr?.on("data", (d) => debugLog("lsp stderr", spec.id, d.toString().slice(0, 500)));
     this.child.stdout?.on("data", (d: Buffer) => this.onData(d));
   }

@@ -119,7 +119,8 @@ test("hooks: reciben qué pasa por variables y en JSON por la entrada, sin tus c
   assert.equal(slow.reason, "timeout");
   assert.ok(Date.now() - started < 15000);
   assert.match(hooks.hookOutcome(slow), /cortado por tiempo tras 1 s/);
-  ws.cleanup();
+  // El hook cortado se para en segundo plano: en Windows tarda un poco en soltar la carpeta (como en robustez.test.mjs)
+  await fs.promises.rm(ws.dir, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
 });
 
 test("hooks afterTool: el agente ve lo que dice el linter tras cambiar un fichero (solo los ficheros que encajan)", async () => {

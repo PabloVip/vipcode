@@ -144,7 +144,10 @@ test("avisos: una pregunta te avisa ya si no estás, o cuando pase el rato sin c
   assert.deepEqual(real, []);
   quick.activity();
   quick.waiting();
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  // En un ordenador cargado el temporizador puede tardar más: se espera a que llegue (con un límite)
+  for (let waited = 0; real.length === 0 && waited < 3000; waited += 20) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   assert.deepEqual(real, ["\x07"]);
   // Si mientras tanto vuelves a la terminal, tampoco
   quick.activity();
