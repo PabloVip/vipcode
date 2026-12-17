@@ -4,6 +4,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+## [0.6.0] - 2026-12-17
+
 ### Seguridad
 
 - **El agente ya no cambia la configuración de vipcode del proyecto sin preguntarte.** Escribir en `vipcode.json` o en `.vipcode/config.json` se pregunta siempre, también con `/yolo` o con `edit` en `allow`, porque esa configuración puede hacer que se ejecuten comandos.
@@ -433,7 +435,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - Inicio de sesión en OpenRouter desde el navegador, ranking de modelos con LLM Stats, `/undo` y `/redo`, sesiones, agentes, comandos y skills propios, servidores MCP y de lenguaje.
 - Instalación con `npm install -g vipcode` y `/update` para actualizar.
 
-[Sin publicar]: https://github.com/PabloVip/vipcode/compare/v0.5.0...HEAD
+[Sin publicar]: https://github.com/PabloVip/vipcode/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/PabloVip/vipcode/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/PabloVip/vipcode/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/PabloVip/vipcode/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/PabloVip/vipcode/compare/v0.4.2...v0.4.3
