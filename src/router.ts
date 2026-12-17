@@ -1026,7 +1026,17 @@ export class Router {
   workModel(work: WorkKind): string {
     const models: unknown = (this.config as { models?: unknown }).models;
     const value = models && typeof models === "object" && !Array.isArray(models) ? (models as Record<string, unknown>)[work] : undefined;
-    return typeof value === "string" ? value.trim() : "";
+    if (typeof value !== "string" || value.trim() === "") {
+      return "";
+    }
+    // Lo que fija el proyecto no puede llevar el trabajo fuera de tus favoritos ni de tu /model (podría mandar los
+    // resúmenes, con toda la conversación, a un proveedor que no usas): entonces se ignora
+    const fromProject = Array.isArray(this.config.projectModels) && this.config.projectModels.includes(work);
+    if (fromProject && (this.favoritesActive() || this.pinned)) {
+      debugLog("models del proyecto ignorado", work, value);
+      return "";
+    }
+    return value.trim();
   }
 
   // Los modelos con los que se trabaja y, si hay uno fijado para este trabajo, también ese aunque no esté entre tus

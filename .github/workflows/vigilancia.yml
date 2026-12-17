@@ -4,8 +4,8 @@ name: Vigilancia de proveedores
 # abre un aviso (issue) con la etiqueta «vigilancia»; si sigue fallando lo actualiza, y lo cierra cuando todo funciona.
 # Además tiene una conversación de verdad con los modelos gratis (scripts/prueba-real.mjs), con su propio aviso
 # («prueba-real»). También se puede lanzar a mano desde la pestaña Actions.
-# Los modelos que ya no están en la lista de su proveedor se publican en modelos-retirados.json, un recurso de la
-# release fija «vigilancia» (no es una versión: va marcada como pre-release y nunca como la última). vipcode la descarga
+# Los modelos que ya no están en la lista de su proveedor en dos días distintos se publican en modelos-retirados.json, un
+# recurso de la release fija «vigilancia» (junto a modelos-ausentes.json, los que faltan hoy, para saberlo al día siguiente) (no es una versión: va marcada como pre-release y nunca como la última). vipcode la descarga
 # una vez al día y se los salta (src/remote-catalog.ts). La publica otra tarea, la única con permiso para escribir en el
 # repositorio, que no tiene las claves ni ejecuta el código del proyecto.
 on:
@@ -56,12 +56,14 @@ jobs:
           MODELSCOPE_API_KEY: ${{ secrets.MODELSCOPE_API_KEY }}
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
           UNOROUTER_API_KEY: ${{ secrets.UNOROUTER_API_KEY }}
-        run: node scripts/vigilar.mjs --github --retirados modelos-retirados.json
+        run: node scripts/vigilar.mjs --github --retirados modelos-retirados.json --ausentes modelos-ausentes.json
       - name: Guardar la lista de modelos retirados
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: modelos-retirados
-          path: modelos-retirados.json
+          path: |
+            modelos-retirados.json
+            modelos-ausentes.json
           if-no-files-found: error
           retention-days: 7
 
@@ -74,21 +76,21 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: modelos-retirados
-      - name: Subir modelos-retirados.json a la release «vigilancia»
+      - name: Subir modelos-retirados.json y modelos-ausentes.json a la release «vigilancia»
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
         run: |
-          node -e 'const d = JSON.parse(require("fs").readFileSync("modelos-retirados.json", "utf8")); if (d.formato !== 1 || !Array.isArray(d.retirados)) process.exit(1)'
+          node -e 'const fs = require("fs"); const d = JSON.parse(fs.readFileSync("modelos-retirados.json", "utf8")); const a = JSON.parse(fs.readFileSync("modelos-ausentes.json", "utf8")); if (d.formato !== 1 || !Array.isArray(d.retirados) || a.formato !== 1 || !Array.isArray(a.ausentes)) process.exit(1)'
           if ! gh release view vigilancia > /dev/null 2>&1; then
             gh release create vigilancia --target "$COMMIT" --prerelease --latest=false --title "Vigilancia de los modelos" \
               --notes "Lista de los modelos del catálogo que ya no existen, la que descarga vipcode una vez al día. La actualiza cada día la vigilancia de proveedores: no es una versión de vipcode."
           fi
-          gh release upload vigilancia modelos-retirados.json --clobber
+          gh release upload vigilancia modelos-retirados.json modelos-ausentes.json --clobber
 
   prueba-real:
     name: Conversación real con los modelos gratis

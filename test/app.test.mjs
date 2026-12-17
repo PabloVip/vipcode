@@ -1257,16 +1257,31 @@ test("vigilancia: la lista de modelos retirados solo lleva los que ya no están 
     { name: other.name, problems: other.models.map((model) => gone(model.id)), warnings: [] },
   ];
   const previous = { formato: 1, generado: "2026-12-15T06:30:00Z", retirados: [{ proveedor: big.name, modelo: big.models[0].id, desde: "2026-12-10" }] };
-  const { list, warning } = vigilar.buildRetired(results, previous, now);
+  const { list, absent, warning } = vigilar.buildRetired(results, previous, now);
   assert.equal(warning, null);
   assert.deepEqual(list, { formato: 1, generado: "2026-12-16T06:30:00Z", retirados: [{ proveedor: big.name, modelo: big.models[0].id, desde: "2026-12-10" }] });
+  assert.deepEqual(absent, { formato: 1, generado: "2026-12-16T06:30:00Z", ausentes: [{ proveedor: big.name, modelo: big.models[0].id, desde: "2026-12-10" }] });
   // Es justo lo que acepta vipcode
   assert.ok(validateRetired(list, now.getTime()).ok && applicableRetired(list).ok);
-  // Un modelo nuevo en la lista empieza hoy; sin lista anterior, también
-  assert.equal(vigilar.buildRetired(results, null, now).list.retirados[0].desde, "2026-12-16");
+  // El primer día que falta solo se apunta en la lista de ausentes: un proveedor puede publicar un día su lista a medias
+  const first = vigilar.buildRetired(results, null, now);
+  assert.deepEqual(first.list.retirados, []);
+  assert.deepEqual(first.absent.ausentes, [{ proveedor: big.name, modelo: big.models[0].id, desde: "2026-12-16" }]);
+  // Otra vigilancia el mismo día tampoco lo retira; la de un día después, sí (con «desde» el primer día que faltó)
+  const sameDay = vigilar.buildRetired(results, first.list, new Date("2026-12-16T18:00:00Z"), first.absent);
+  assert.deepEqual(sameDay.list.retirados, []);
+  const nextDay = vigilar.buildRetired(results, sameDay.list, new Date("2026-12-17T06:30:00Z"), sameDay.absent);
+  assert.deepEqual(nextDay.list.retirados, [{ proveedor: big.name, modelo: big.models[0].id, desde: "2026-12-16" }]);
+  // Si vuelve a estar, deja de estar retirado y de faltar; si vuelve a faltar, empieza de nuevo
+  const back = vigilar.buildRetired([{ name: big.name, problems: [], warnings: [] }], nextDay.list, new Date("2026-12-18T06:30:00Z"), nextDay.absent);
+  assert.deepEqual([back.list.retirados, back.absent.ausentes], [[], []]);
+  assert.deepEqual(vigilar.buildRetired(results, back.list, new Date("2026-12-19T06:30:00Z"), back.absent).list.retirados, []);
   // Si vipcode no la aceptaría (quita demasiados de golpe), se deja la anterior tal cual
   const everywhere = CATALOG.filter((provider) => !provider.local && provider.models.length >= 2).map((provider) => ({ name: provider.name, problems: provider.models.slice(1).map((model) => gone(model.id)), warnings: [] }));
-  const kept = vigilar.buildRetired(everywhere, previous, now);
+  // (que ya faltaban ayer: el primer día no se retira ninguno, así que tampoco hay nada que rechazar)
+  assert.equal(vigilar.buildRetired(everywhere, previous, now).warning, null);
+  const yesterday = { formato: 1, generado: "2026-12-15T06:30:00Z", ausentes: everywhere.flatMap((result) => result.problems.map((problem) => ({ proveedor: result.name, modelo: problem.model, desde: "2026-12-15" }))) };
+  const kept = vigilar.buildRetired(everywhere, previous, now, yesterday);
   assert.match(kept.warning, /no publico la lista nueva de modelos retirados: quitaría/);
   assert.deepEqual(kept.list, previous);
 });

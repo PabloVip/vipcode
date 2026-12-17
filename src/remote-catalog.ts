@@ -8,7 +8,7 @@ import { REPO_URL, VERSION } from "./meta.js";
 import { RETIRED_PATH, ensureHomeDir, writeFileAtomic } from "./paths.js";
 
 // Modelos retirados: los modelos gratis desaparecen sin aviso. La vigilancia diaria del repositorio
-// (scripts/vigilar.mjs) publica cuáles del catálogo ya no están en la lista de su proveedor, y vipcode se los salta sin
+// (scripts/vigilar.mjs) publica cuáles del catálogo ya no están en la lista de su proveedor (dos días distintos), y vipcode se los salta sin
 // esperar a una versión nueva.
 //
 // Lo que se descarga solo puede QUITAR modelos del catálogo que trae vipcode: nunca añade proveedores, modelos, URLs ni

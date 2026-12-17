@@ -259,13 +259,10 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://ai-gateway.vercel.sh/v1",
     apiKeyEnv: ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"],
     signup: "https://vercel.com/ai-gateway",
-    freeInfo: "5 $ de crédito gratis al mes; los modelos gratis (los -free y Beam Contributor) no lo gastan.",
+    freeInfo: "5 $ de crédito gratis al mes; los modelos -free no lo gastan.",
     limitScope: "provider",
     models: [
-      // Beam gratis: a cambio, Reflection puede usar lo que le mandas para mejorar sus modelos
-      m("reflection/beam-contributor", 1048576),
       m("nvidia/nemotron-3.5-lightning-free", 1000000),
-      m("inclusionai/ling-3.1-flash-1019", 1000000),
       m("stealth/glyph-cluster", 256000),
     ],
   },

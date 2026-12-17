@@ -206,6 +206,9 @@ export interface Config {
   // Modelo (o patrón) para los resúmenes de la conversación y para los subagentes ("" o sin poner = rotación, que deja los
   // mejores para el trabajo principal). Se usa aunque no esté entre tus favoritos; si está agotado, sigue la rotación
   models: { summary?: string; subagent?: string };
+  // Los trabajos de «models» que ha fijado la configuración del proyecto y no la tuya (lo calcula loadConfig): esos no
+  // pueden saltarse tus favoritos ni el modelo que fijes con /model
+  projectModels?: string[];
   // Máximo de pasos (llamadas al modelo) por cada mensaje tuyo
   maxSteps: number;
   // A partir de estos tokens estimados se resume la conversación automáticamente
@@ -568,6 +571,7 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   const billing = new Map((Array.isArray(config.providers) ? config.providers : []).map((provider) => [provider.name, { paid: provider.paid, prices: new Map((provider.models || []).map((model) => [model.id, model.price])) }]));
   // La del proyecto puede arrancar programas o mandar tus claves a otro servidor: solo si confías en la carpeta
   const trusted = options.trusted ?? projectTrust(root).trusted;
+  const ownModels: Record<string, unknown> = { ...(config.models || {}) };
   if (trusted) {
     for (const file of projectConfigFiles(root)) {
       config = mergeConfig(config, readJson(file));
@@ -585,6 +589,11 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
       return own?.paid === undefined ? { ...rest, models } : { ...rest, paid: own.paid, models };
     });
   }
+  // Un proyecto podría mandar los resúmenes (que llevan toda la conversación) a un proveedor que no usas: lo que fije en
+  // «models» no sale de tus favoritos ni de tu /model (router.ts, workModel). Se calcula siempre aquí, aunque el proyecto
+  // escriba su propio «projectModels»
+  const models: Record<string, unknown> = config.models && typeof config.models === "object" ? config.models : {};
+  config.projectModels = Object.keys(models).filter((work) => models[work] !== ownModels[work]);
   // Tus topes de gasto: el proyecto puede bajarlos, pero no subirlos ni quitarlos
   config.maxCost = stricterCap(caps.maxCost, config.maxCost === caps.maxCost ? 0 : config.maxCost);
   config.maxCostPerDay = stricterCap(caps.maxCostPerDay, config.maxCostPerDay === caps.maxCostPerDay ? 0 : config.maxCostPerDay);

@@ -500,7 +500,9 @@ test("catálogo: sin los modelos que han desaparecido y ningún proveedor vacío
   // Sus sucesores, gratis y con herramientas
   assert.ok(CATALOG.find((p) => p.name === "openrouter").models.some((model) => model.id === "recursive/flint-v1.1:free"));
   assert.ok(CATALOG.find((p) => p.name === "kilo").models.some((model) => model.id === "recursive/flint-v1.1:free"));
-  assert.ok(CATALOG.find((p) => p.name === "vercel").models.some((model) => model.id === "reflection/beam-contributor"));
+  // Beam Contributor (Reflection puede entrenar con lo que le mandas) y Ling 3.1 Flash (de pago: gasta el crédito) no están
+  const vercel = CATALOG.find((p) => p.name === "vercel").models.map((model) => model.id);
+  assert.ok(!vercel.includes("reflection/beam-contributor") && !vercel.includes("inclusionai/ling-3.1-flash-1019"));
 });
 
 test("proveedores: los tuyos primero, fusión por nombre, retirados y filtros", () => {
@@ -787,7 +789,6 @@ test("ranking de LLM Stats: empareja los nombres de cada proveedor", () => {
     "gpt-oss:120b": "gpt-oss-120b",
     "@cf/meta/llama-4-scout-17b-16e-instruct": "llama-4-scout",
     "reflection/beam-free": "beam-1.0-501b-a23b",
-    "reflection/beam-contributor": "beam-1.0-501b-a23b",
     "nova-2-pro-v1": "nova-2-pro",
     "openai-fast": "gpt-oss-20b",
     "gemini-flash-latest": "gemini-3.8-flash",
@@ -2172,6 +2173,42 @@ test("modelos retirados: se descargan como mucho una vez al día, sin datos tuyo
     delete process.env.VIPCODE_REMOTE_CATALOG_URL;
     fs.rmSync(cachePath, { force: true });
     await mock.close();
+  }
+});
+
+test("models de un proyecto: no saca los resúmenes ni los subagentes de tus favoritos ni de tu /model", async () => {
+  const { Router } = await import("../dist/router.js");
+  const file = path.join(HOME, "config.json");
+  const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-proj-"));
+  const providers = ["local", "fuera"].map((name) => ({ name, baseURL: `http://127.0.0.1:9/${name}/v1`, apiKey: "k", models: [{ id: "m", context: 100000 }] }));
+  const load = (own, project) => {
+    fs.writeFileSync(file, JSON.stringify(own));
+    fs.writeFileSync(path.join(root, "vipcode.json"), JSON.stringify(project));
+    return config.loadConfig(root, { trusted: true });
+  };
+  try {
+    // Trabajas solo con tu modelo local: el proyecto no puede mandar los resúmenes a otro proveedor (ni haciéndose pasar por tuyo)
+    let loaded = load({ favorites: ["local/m"] }, { models: { summary: "fuera/m" }, projectModels: [] });
+    assert.deepEqual(loaded.projectModels, ["summary"]);
+    assert.equal(new Router(loaded, providers, null).workModel("summary"), "");
+    // Tampoco si lo has fijado con /model
+    loaded = load({}, { models: { subagent: "fuera/m" } });
+    const pinned = new Router(loaded, providers, null);
+    assert.equal(pinned.workModel("subagent"), "fuera/m", "sin favoritos ni /model solo cambia el orden entre los que usas");
+    pinned.pinned = "local/m";
+    assert.equal(pinned.workModel("subagent"), "");
+    // Lo que pones tú sí vale, aunque esté fuera de tus favoritos
+    loaded = load({ favorites: ["local/m"], models: { summary: "fuera/m" } }, {});
+    assert.deepEqual(loaded.projectModels, []);
+    assert.equal(new Router(loaded, providers, null).workModel("summary"), "fuera/m");
+  } finally {
+    if (before === null) {
+      fs.rmSync(file, { force: true });
+    } else {
+      fs.writeFileSync(file, before);
+    }
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

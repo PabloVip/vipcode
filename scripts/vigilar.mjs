@@ -7,9 +7,10 @@
 //
 //   npm run vigilar                      compila y enseña el informe
 //   node scripts/vigilar.mjs --github    además abre, actualiza o cierra el aviso en GitHub (lo hace la tarea diaria)
-//   node scripts/vigilar.mjs --retirados modelos-retirados.json
-//                                        además escribe la lista de modelos retirados que descarga vipcode (la tarea
-//                                        diaria la sube a la release «vigilancia»; ver src/remote-catalog.ts)
+//   node scripts/vigilar.mjs --retirados modelos-retirados.json --ausentes modelos-ausentes.json
+//                                        además escribe la lista de modelos retirados que descarga vipcode y la de los
+//                                        que faltan hoy (la tarea diaria sube las dos a la release «vigilancia»; ver
+//                                        src/remote-catalog.ts)
 //
 // Las claves salen del entorno (en GitHub, de los secretos del repositorio). Un proveedor sin clave solo se comprueba si
 // funciona sin ella o si su lista de modelos es pública. Las claves nunca salen en el informe: el aviso es público.
@@ -244,9 +245,12 @@ export function renderReport(results, when = new Date()) {
 
 // La lista de modelos retirados que descarga vipcode: solo los que ya no están en la lista de su proveedor (no los
 // límites ni los errores, que pueden ser pasajeros, ni lo que depende de la clave). Si de un proveedor faltan todos, lo
-// raro es su lista (vacía, con otro formato): no se retira ninguno. «desde» se mantiene de la lista anterior. Si la
-// lista no la aceptaría vipcode (quitaría demasiados), se deja la anterior tal cual
-export function buildRetired(results, previous = null, now = new Date()) {
+// raro es su lista (vacía, con otro formato): no se retira ninguno. Un modelo solo se retira cuando ya faltaba en una
+// vigilancia de un día anterior y sigue faltando hoy: un día en que un proveedor publique su lista a medias no deja a
+// nadie sin esos modelos. Para eso se guarda aparte la lista de los que faltan (modelos-ausentes.json, que vipcode no
+// descarga), con el día en que faltaron por primera vez. «desde» es ese día. Si la lista no la aceptaría vipcode (quitaría
+// demasiados), se deja la anterior tal cual
+export function buildRetired(results, previous = null, now = new Date(), absentBefore = null) {
   const today = now.toISOString().slice(0, 10);
   const before = new Map();
   const old = previous ? validateRetired(previous, now.getTime()) : { ok: false };
@@ -255,7 +259,17 @@ export function buildRetired(results, previous = null, now = new Date()) {
       before.set(`${entry.proveedor}/${entry.modelo}`, entry.desde);
     }
   }
+  // Los que faltaban en la vigilancia anterior, con el día en que empezaron a faltar
+  const missing = new Map();
+  if (absentBefore && absentBefore.formato === 1 && Array.isArray(absentBefore.ausentes)) {
+    for (const entry of absentBefore.ausentes) {
+      if (entry && typeof entry.proveedor === "string" && typeof entry.modelo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.desde))) {
+        missing.set(`${entry.proveedor}/${entry.modelo}`, entry.desde);
+      }
+    }
+  }
   const retirados = [];
+  const ausentes = [];
   for (const result of results) {
     const provider = CATALOG.find((one) => one.name === result.name);
     const gone = result.problems.filter((problem) => problem.gone);
@@ -263,22 +277,30 @@ export function buildRetired(results, previous = null, now = new Date()) {
       continue;
     }
     for (const problem of gone) {
-      retirados.push({ proveedor: result.name, modelo: problem.model, desde: before.get(`${result.name}/${problem.model}`) || today });
+      const key = `${result.name}/${problem.model}`;
+      const since = before.get(key) || missing.get(key) || today;
+      ausentes.push({ proveedor: result.name, modelo: problem.model, desde: since });
+      if (before.has(key) || since < today) {
+        retirados.push({ proveedor: result.name, modelo: problem.model, desde: since });
+      }
     }
   }
-  const list = { formato: 1, generado: `${now.toISOString().slice(0, 19)}Z`, retirados };
+  const generado = `${now.toISOString().slice(0, 19)}Z`;
+  const absent = { formato: 1, generado, ausentes };
+  const list = { formato: 1, generado, retirados };
   const check = validateRetired(list, now.getTime());
   const applied = check.ok ? applicableRetired(check.list) : check;
   if (!applied.ok) {
-    return { list: old.ok ? old.list : { ...list, retirados: [] }, warning: `no publico la lista nueva de modelos retirados: ${applied.reason}` };
+    return { list: old.ok ? old.list : { ...list, retirados: [] }, absent, warning: `no publico la lista nueva de modelos retirados: ${applied.reason}` };
   }
-  return { list, warning: null };
+  return { list, absent, warning: null };
 }
 
-// La lista publicada ahora (para mantener «desde»); null si no hay o no se puede leer
-async function publishedRetired() {
+// Un fichero publicado en la release «vigilancia» (la lista de retirados, para mantener «desde», o la de los que faltan);
+// null si no hay o no se puede leer
+async function published(name) {
   try {
-    const response = await fetch(`${REPO_URL}/releases/download/vigilancia/modelos-retirados.json`, { signal: AbortSignal.timeout(15000) });
+    const response = await fetch(`${REPO_URL}/releases/download/vigilancia/${name}`, { signal: AbortSignal.timeout(15000) });
     return response.ok ? await response.json() : null;
   } catch {
     return null;
@@ -322,12 +344,17 @@ async function main() {
   console.log(report);
   const retiredAt = process.argv.indexOf("--retirados");
   if (retiredAt > 0 && process.argv[retiredAt + 1]) {
-    const { list, warning } = buildRetired(results, await publishedRetired());
+    const { list, absent, warning } = buildRetired(results, await published("modelos-retirados.json"), new Date(), await published("modelos-ausentes.json"));
     if (warning) {
       console.log(`\n⚠ ${warning}`);
     }
     fs.writeFileSync(process.argv[retiredAt + 1], `${JSON.stringify(list, null, 2)}\n`);
     console.log(`\nModelos retirados: ${list.retirados.length} (en ${process.argv[retiredAt + 1]}).`);
+    const absentAt = process.argv.indexOf("--ausentes");
+    if (absentAt > 0 && process.argv[absentAt + 1]) {
+      fs.writeFileSync(process.argv[absentAt + 1], `${JSON.stringify(absent, null, 2)}\n`);
+      console.log(`Modelos que faltan hoy: ${absent.ausentes.length} (en ${process.argv[absentAt + 1]}); se retiran si siguen faltando otro día.`);
+    }
   }
   if (process.argv.includes("--github")) {
     updateIssue(report, results);
