@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-ignorar-"));
 process.env.VIPCODE_HOME = path.join(HOME, ".vipcode");
@@ -205,4 +206,45 @@ test("un proyecto normal, con repositorios dentro, no tiene nada raro", async ()
   write(path.join(root, "node_modules", ".gitignore"), "*\n");
   assert.equal(await oddForGit(root, ["node_modules"]), null);
   assert.equal(await oddForSearch(root), null);
+});
+
+test("comodines: comparan igual que siempre y no se atascan con un patrón hecho para eso", async () => {
+  const { wildcardMatch } = await import("../dist/match.js");
+  const yes = [["*", ""], ["*", "a\nb"], ["**", "x"], ["npm run *", "npm run test"], ["gemini/*", "gemini/"], ["*.md", "a.md"], ["a*b*c", "a1b2b3c"], ["*ab*ab", "abab"], ["a.b", "a.b"], ["(x)*[y]", "(x)z[y]"]];
+  const no = [["a", "ab"], ["npm run *", "npm run"], ["*.md", "a.mdx"], ["a*a", "a"], ["*ab*ab", "ab"], ["a*b*c", "acb"], ["a.b", "axb"], ["A*", "a1"], ["", "a"]];
+  for (const [pattern, text] of yes) {
+    assert.ok(wildcardMatch(pattern, text), `${pattern} · ${text}`);
+  }
+  for (const [pattern, text] of no) {
+    assert.ok(!wildcardMatch(pattern, text), `${pattern} · ${text}`);
+  }
+  // Al azar, contra una expresión regular (con textos cortos no se atasca)
+  let seed = 7;
+  const random = (max) => (seed = (seed * 48271) % 2147483647) % max;
+  const word = (letters, max) => Array.from({ length: random(max) }, () => letters[random(letters.length)]).join("");
+  for (let i = 0; i < 20000; i++) {
+    const [pattern, text] = [word("ab*", 7), word("ab", 9)];
+    assert.equal(wildcardMatch(pattern, text), new RegExp(`^${pattern.replaceAll("*", ".*")}$`).test(text), `${pattern} · ${text}`);
+  }
+  const started = Date.now();
+  assert.ok(!wildcardMatch(`${"*a".repeat(5000)}*b`, "a".repeat(20000)));
+  assert.ok(Date.now() - started < 1000);
+});
+
+test("seguridad: un patrón de .gitignore o de ls hecho para atascar no deja vipcode colgado", { skip: process.platform === "win32" && "Windows no admite nombres tan largos" }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-atasco-"));
+  const name = "a".repeat(200);
+  fs.mkdirSync(path.join(root, name));
+  fs.writeFileSync(path.join(root, ".gitignore"), `${name}/\n!${"*a".repeat(12)}*b\n`);
+  for (const part of ["objects", "refs"]) {
+    fs.mkdirSync(path.join(root, ".git", part), { recursive: true });
+  }
+  fs.writeFileSync(path.join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+  // Se queda ocupado el hilo entero, así que va en otro proceso y con un tiempo máximo
+  const url = (file) => JSON.stringify(pathToFileURL(path.resolve("dist", file)).href);
+  const code = `const odd = await import(${url("odd-files.js")}); const { linksOutside } = await import(${url("permissions.js")});
+    const root = ${JSON.stringify(root)}; await odd.oddForGit(root, []); await odd.oddForSearch(root); linksOutside("ls ${"*a".repeat(12)}*b", root); console.log("sigue");`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 10000, killSignal: "SIGKILL" });
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.match(run.stdout, /sigue/, run.stderr || "se ha quedado colgado");
 });

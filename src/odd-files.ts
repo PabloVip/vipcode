@@ -6,13 +6,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { MAX_GIT_FILE, gitFolder } from "./git-folder.js";
-import { wildcardToRegex } from "./match.js";
+import { wildcardMatch } from "./match.js";
 import { readRegular } from "./readfile.js";
 import { showLine } from "./sanitize.js";
 
 // Lo que pueden ocupar entre todos los que lee rg. Los de un proyecto normal no llegan a 50 KB
 const MAX_SEARCH_IGNORES = 512 * 1024;
 const MAX_MS = 30000;
+// Reglas que se miran de un fichero de ignorar
+const MAX_RULES = 1000;
 export const TOO_LONG = "el proyecto es demasiado grande para comprobarlo";
 
 // Lo que ocupa, siguiendo los enlaces: 0 si no existe o es una carpeta, y null si no es un fichero normal
@@ -29,7 +31,7 @@ function sizeOf(file: string): number | null {
 // que diga lo contrario. De las reglas del proyecto valen las que son un nombre tal cual («target/», «/dist»): es para no recorrer
 // de más, y ante la duda se recorre
 class Folders {
-  private wanted: RegExp[] = [];
+  private wanted = new Set<string>();
 
   constructor(private skip: (name: string) => boolean) {}
 
@@ -37,10 +39,11 @@ class Folders {
   // descarta: en cualquier carpeta de las de abajo o, con la barra delante, solo en la suya
   learn(text: string | null): string[] {
     const names: string[] = [];
+    // De un fichero con miles de reglas valen las primeras: con las demás solo se recorrería menos
     for (const line of text === null ? ["!*"] : text.replace(/^\ufeff/, "").split(/\r?\n/)) {
       if (line.startsWith("!")) {
         this.want(line.slice(1).trim().replace(/\/+$/, "").split("/").pop() || "*");
-      } else if (/^\/?[\w.@+-]+\/?$/.test(line)) {
+      } else if (names.length < MAX_RULES && /^\/?[\w.@+-]+\/?$/.test(line)) {
         names.push(line.replace(/\/$/, ""));
       }
     }
@@ -48,11 +51,13 @@ class Folders {
   }
 
   want(name: string) {
-    this.wanted.push(/[[\]\\?{]/.test(name) ? /^/ : new RegExp(wildcardToRegex(name).source, "i"));
+    // Con lo que no se entiende, o con demasiadas, se entra en todas
+    const all = /[[\]\\?{]/.test(name) || this.wanted.size >= MAX_RULES;
+    this.wanted.add(all ? "*" : name.toLowerCase());
   }
 
   enters(name: string, ignored: string[]): boolean {
-    return !(this.skip(name) || ignored.includes(name) || ignored.includes(`/${name}`)) || this.wanted.some((pattern) => pattern.test(name));
+    return !(this.skip(name) || ignored.includes(name) || ignored.includes(`/${name}`)) || [...this.wanted].some((pattern) => wildcardMatch(pattern, name.toLowerCase()));
   }
 }
 
