@@ -3,11 +3,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { HookConfig, HookEvent, HooksConfig } from "./config.js";
-import { commandGitRisk } from "./git-risk.js";
+import { unattendedGitRisk } from "./git-risk.js";
 import { msg, t } from "./i18n.js";
 import { wildcardMatch } from "./match.js";
 import { spawnGroup, watchChild } from "./process.js";
-import { checkIsolated } from "./sandbox-guard.js";
+import { approvedChild, checkIsolated } from "./sandbox-guard.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { commandShell, decodeClixml, withoutSecrets } from "./shell.js";
 import { truncate } from "./tools-base.js";
@@ -213,6 +213,7 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
   } catch (err) {
     return { hook, code: null, output: "", reason: null, error: (err as Error).message };
   }
+  approvedChild(child);
   const result = await watchChild(child, { timeoutMs, signal: run.signal });
   const output = truncate(stripControl(decodeClixml(result.output)).trim(), MAX_OUTPUT);
   return { hook, code: result.code, output, reason: result.reason === "idle" ? "timeout" : result.reason, error: result.error };
@@ -221,7 +222,7 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
 // Un hook con git («git status» al empezar) en un proyecto cuyo .git puede ejecutar programas no se ejecuta hasta que confías
 // en la carpeta: los hooks se ejecutan solos, sin que haya a quién preguntar
 async function blockedByGit(hook: HookConfig, run: HookRun): Promise<HookResult | null> {
-  const risk = await commandGitRisk(hook.command, run.root, run.root);
+  const risk = await unattendedGitRisk(hook.command, run.root);
   if (!risk) {
     return null;
   }

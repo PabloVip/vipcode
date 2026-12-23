@@ -3,10 +3,11 @@
 import path from "node:path";
 import type { Config } from "./config.js";
 import { readMarkdownDir } from "./frontmatter.js";
+import { unattendedGitRisk } from "./git-risk.js";
 import { msg, t } from "./i18n.js";
 import { GLOBAL_COMMANDS_DIR } from "./paths.js";
 import { spawnGroup, watchChild } from "./process.js";
-import { checkIsolated } from "./sandbox-guard.js";
+import { approvedChild, checkIsolated } from "./sandbox-guard.js";
 import { commandShell, decodeClixml, splitArgs } from "./shell.js";
 import { truncate } from "./tools-base.js";
 import { isProjectFile, projectTrust } from "./trust.js";
@@ -87,6 +88,10 @@ export function loadCommands(root: string, config: Config, trusted = projectTrus
 }
 
 async function runShell(command: string, cwd: string): Promise<string> {
+  const risk = await unattendedGitRisk(command, cwd);
+  if (risk) {
+    return t`(no ejecutado: usa git, y el de esta carpeta puede ejecutar programas: ${risk}. Si te fías de ella, cierra vipcode y escribe «vipcode trust»)`;
+  }
   const shell = commandShell();
   checkIsolated();
   // En su propio grupo de procesos: si se pasa de tiempo, se para también todo lo que haya lanzado
@@ -95,6 +100,7 @@ async function runShell(command: string, cwd: string): Promise<string> {
     env: { ...process.env, ...shell.env, GIT_PAGER: "cat", PAGER: "cat" },
     windowsHide: true,
   });
+  approvedChild(child);
   const result = await watchChild(child, { timeoutMs: 30000 });
   return result.error ? t`(no se pudo ejecutar: ${result.error})` : truncate(decodeClixml(result.output).trim(), 10000);
 }

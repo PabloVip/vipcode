@@ -8,7 +8,6 @@ import { redactSecrets } from "./debug.js";
 import { t } from "./i18n.js";
 import { killTree, spawnGroup, watchChild } from "./process.js";
 import { stripControl } from "./sanitize.js";
-import { checkIsolated } from "./sandbox-guard.js";
 import { isSecretPath } from "./secrets.js";
 import { findProgram } from "./shell.js";
 
@@ -33,7 +32,6 @@ const MAX_LOG_MESSAGE = 600;
 
 // git sin shell: los argumentos van tal cual y el mensaje, por la entrada estándar
 export function runGit(cwd: string, args: string[], options: { input?: string; timeoutMs?: number; env?: Record<string, string>; maxBytes?: number } = {}): Promise<GitResult> {
-  checkIsolated();
   return new Promise((resolve) => {
     const child = execFile(
       findProgram("git") || "git",

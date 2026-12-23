@@ -141,7 +141,7 @@ export const COMMANDS: Record<string, string> = {
   // src/app-commit.ts
   "Sin instantáneas en esta carpeta: {0}. Mientras tanto, /undo solo deshace lo que el agente cambie con sus herramientas, no lo que hagan los comandos.": "No snapshots in this folder: {0}. Until then, /undo only reverts what the agent changes with its tools, not what commands do.",
   "no hay nadie para aprobarlo y esto se pregunta también con --yolo: el git de esta carpeta puede ejecutar programas ({0}). Si el usuario se fía de ella, que escriba «vipcode trust»": "there's nobody to approve it, and this is asked even with --yolo: git in this folder can run programs ({0}). If the user trusts it, they should run \"vipcode trust\"",
-  "Ojo: el git de este repositorio puede ejecutar programas ({0}), y git add y git commit los usarían. Si no lo has puesto tú, revisa .git/config antes de seguir; si te fías de la carpeta, «vipcode trust» en la terminal y no vuelvo a preguntarlo.": "Careful: this repository's git can run programs ({0}), and git add and git commit would use them. If you didn't set it up, check .git/config before going on; if you trust the folder, run \"vipcode trust\" in the terminal and I won't ask again.",
+  "Ojo: el git de este repositorio puede ejecutar programas ({0}), y git add y git commit los usarían. Si no lo has puesto tú, revisa .git/config y los hooks antes de seguir; si te fías de la carpeta, «vipcode trust» en la terminal y no vuelvo a preguntarlo.": "Careful: this repository's git can run programs ({0}), and git add and git commit would use them. If you didn't set it up, check .git/config and the hooks before going on; if you trust the folder, run \"vipcode trust\" in the terminal and I won't ask again.",
   "¿Sigo con el commit?": "Go on with the commit?",
   "Sí, la configuración es mía": "Yes, the configuration is mine",
   "No he hecho nada.": "I haven't done anything.",
@@ -363,6 +363,7 @@ export const COMMANDS: Record<string, string> = {
   "Crea o mejora AGENTS.md con las instrucciones del proyecto": "Create or improve AGENTS.md with the project's instructions",
   "Comando {0}": "Command {0}",
   "(no se pudo ejecutar: {0})": "(couldn't run: {0})",
+  "(no ejecutado: usa git, y el de esta carpeta puede ejecutar programas: {0}. Si te fías de ella, cierra vipcode y escribe «vipcode trust»)": "(not run: it uses git, and this folder's git can run programs: {0}. If you trust it, close vipcode and run \"vipcode trust\")",
   "(no ejecutado: esta carpeta no es de confianza; usa «vipcode trust»)": "(not run: this folder isn't trusted; use \"vipcode trust\")",
   // src/commit.ts
   "No encuentro git en este ordenador: instálalo para usar /commit (/doctor te dice cómo).": "Can't find git on this computer: install it to use /commit (/doctor tells you how).",

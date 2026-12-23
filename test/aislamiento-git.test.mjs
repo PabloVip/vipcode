@@ -1,8 +1,9 @@
 // Lo que git o vipcode ejecutarían después de un comando aislado (configuración, hooks, repositorios ya preparados): se apunta
-// antes y, si aparece o cambia, se aparta. Aquí los cambios los hace la propia prueba, sin aislar, así que vale para todos los
-// sistemas; lo que pasa de verdad con cada comando está en aislamiento.test.mjs
+// antes y, si aparece o cambia, se avisa, sin tocarlo, y se pregunta antes de usar git. Aquí los cambios los hace la propia prueba,
+// sin aislar, así que vale para todos los sistemas; lo que pasa de verdad con cada comando está en aislamiento.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,9 +22,13 @@ fs.writeFileSync(path.join(HOME, ".gitconfig"), "[user]\n\tname = Prueba\n\temai
 
 const { sandboxSettings } = await import("../dist/sandbox-config.js");
 const { sandboxPolicy } = await import("../dist/sandbox-policy.js");
-const { ASIDE, asideText, checkIsolated, scanScene, startWatch } = await import("../dist/sandbox-guard.js");
+const { approved, approvedChild, changes, checkIsolated, doubtsIn, scanScene, settleDoubts, startWatch } = await import("../dist/sandbox-guard.js");
 const { gitLinks } = await import("../dist/git-index.js");
-const { runGit } = await import("../dist/commit.js");
+const { gitRisk, trustsGit, unattendedGitRisk } = await import("../dist/git-risk.js");
+const { expandCommand } = await import("../dist/commands.js");
+const { runHooks } = await import("../dist/hooks.js");
+const { Snapshots } = await import("../dist/snapshot.js");
+const { trustProject } = await import("../dist/trust.js");
 
 after(() => fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
@@ -54,16 +59,30 @@ function evil(dir, mark) {
   git(dir, "config", "core.fsmonitor", `touch '${mark}'; false`);
 }
 const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
-const rel = (root, found) => found.map((one) => path.relative(root, one.file)).sort();
 const policyOf = (root, settings = true) => sandboxPolicy(sandboxSettings(settings), root, path.join(BASE, "t"));
-// Lo que se aparta si, durante un comando aislado, pasa «change»
+// De lo que se avisa si, durante un comando aislado, pasa «change»
 function during(root, change, settings) {
-  const watch = startWatch(policyOf(root, settings));
+  const policy = policyOf(root, settings);
+  const before = scanScene(policy);
   change();
-  return watch.end();
+  return changes(before, scanScene(policy, before)).map((file) => path.relative(root, file)).sort();
 }
+// Todo lo que hay en una carpeta, con lo que tiene dentro cada fichero
+function tree(dir) {
+  return fs.readdirSync(dir, { recursive: true, withFileTypes: true }).map((entry) => {
+    const file = path.join(entry.parentPath, entry.name);
+    return `${file} ${entry.isSymbolicLink() ? fs.readlinkSync(file) : entry.isFile() ? fs.readFileSync(file, "latin1") : ""}`;
+  }).sort();
+}
+// Muchas carpetas delante, para que el recorrido no llegue a lo demás
+function crowd(root) {
+  for (let i = 0; i < 3100; i++) {
+    fs.mkdirSync(path.join(root, "informes", `d${i % 50}`, `e${i}`), { recursive: true });
+  }
+}
+const link = (root, name) => git(root, "update-index", "--add", "--cacheinfo", `160000,${git(root, "rev-parse", "HEAD").trim()},${name}`);
 
-test("lo normal no se toca: commits, ramas, mover carpetas con su repositorio y ficheros de siempre", unix, () => {
+test("de lo normal no se avisa: commits, ramas, mover carpetas con su repositorio y ficheros de siempre", unix, () => {
   const root = repo({ "sub/b.txt": "b\n", ".husky/pre-commit": "npm test\n", "vipcode.json": "{}", "otro/.husky/x": "x\n" });
   git(root, "init", "-q", "paquetes/uno");
   const found = during(root, () => {
@@ -78,7 +97,7 @@ test("lo normal no se toca: commits, ramas, mover carpetas con su repositorio y 
   assert.ok(fs.existsSync(path.join(root, "modulos", "uno", ".git", "config")));
 });
 
-test("un repositorio preparado que aparece, de cualquier forma, se aparta y git ya no ejecuta nada", unix, async () => {
+test("de un repositorio preparado que aparece, de cualquier forma, se avisa, no se toca y se pregunta antes de usar git", unix, async () => {
   const mark = path.join(BASE, `testigo-${++count}`);
   const ways = {
     "carpeta .git": (root) => evil(path.join(root, "x"), mark),
@@ -99,17 +118,26 @@ test("un repositorio preparado que aparece, de cualquier forma, se aparta y git 
   };
   for (const [name, make] of Object.entries(ways)) {
     const root = repo();
-    const found = during(root, () => {
-      make(root);
-      // Apuntado como submódulo, «git status» en la raíz entra en él
-      const head = git(root, "rev-parse", "HEAD").trim();
-      git(root, "update-index", "--add", "--cacheinfo", `160000,${head},x`);
-    });
+    const notices = [];
+    const snapshots = new Snapshots(root, true);
+    await snapshots.track();
+    const watch = startWatch(policyOf(root), (text) => notices.push(text));
+    make(root);
+    // Apuntado como submódulo, «git status» en la raíz entra en él
+    link(root, "x");
     fs.rmSync(mark, { force: true });
-    assert.deepEqual(rel(root, found), ["x/.git"], name);
-    assert.ok(fs.lstatSync(path.join(root, "x", `.git${ASIDE}`)), name);
-    await runGit(root, ["status", "--short"]);
-    git(root, "status", "--short");
+    const before = tree(root);
+    assert.deepEqual(watch.end(), notices, name);
+    assert.equal(notices.length, 1, name);
+    assert.match(notices[0], /ha aparecido o cambiado `?x\/\.git`?:.*No lo he tocado/, name);
+    assert.deepEqual(tree(root), before, name);
+    // Todo lo que hace vipcode por su cuenta con git: la comprobación, las instantáneas, los hooks y los !`comando` de los tuyos
+    assert.match(await gitRisk(root), /^x: /, name);
+    await snapshots.track();
+    await snapshots.track();
+    const [hook] = await runHooks({ turnEnd: ["git status"] }, { event: "turnEnd", root });
+    assert.match(hook.output, /No se ha ejecutado/, name);
+    assert.match(await expandCommand({ name: "estado", template: "!`git status --short`" }, "", root), /no ejecutado: usa git/, name);
     assert.equal(fs.existsSync(mark), false, name);
   }
 });
@@ -121,48 +149,46 @@ test("un submódulo apuntado en el índice se mira aunque esté muy hondo o en u
     // Con muchos de mentira delante, para que no llegue a mirar el que importa
     const head = git(root, "rev-parse", "HEAD").trim();
     execFileSync("git", ["update-index", "--index-info"], { cwd: root, input: Array.from({ length: 5000 }, (_, i) => `160000 ${head} 0\t0/${i}\n`).join("") });
-    const add = () => git(root, "update-index", "--add", "--cacheinfo", `160000,${git(root, "rev-parse", "HEAD").trim()},${where}`);
-    assert.deepEqual(rel(root, during(root, () => (evil(path.join(root, where), mark), add()))), [`${where}/.git`]);
+    assert.deepEqual(during(root, () => (evil(path.join(root, where), mark), link(root, where))), [`${where}/.git`]);
   }
 });
 
-test("la configuración y los hooks que aparecen se apartan, y lo que se cambia vuelve a como estaba", unix, () => {
+test("se avisa de la configuración y los hooks que aparecen, y de los que se cambian cambiando la carpeta en la que están", unix, () => {
   const root = repo({ "conf/extra": "[alias]\n\tx = status\n", "ganchos/pre-push": "echo a\n" });
+  git(root, "config", "include.path", '"../conf/ex\\"tra" # y un comentario');
   git(root, "config", "include.path", "../conf/extra");
   git(root, "config", "core.hooksPath", "ganchos");
-  const before = read(path.join(root, ".git", "config"));
   const inner = path.join(root, "dentro");
   git(root, "init", "-q", "dentro");
   fs.rmSync(path.join(inner, ".git", "hooks"), { recursive: true });
   // Lo nuevo, donde no había nada que proteger
-  let found = during(root, () => {
-    put(root, { ".git/config.worktree": "[core]\n", ".git/commondir": "../otra\n", ".husky/pre-commit": "x\n", ".gitmodules": "[submodule]\n", ".vipcode/config.json": "{}", "vipcode.json": "{}", "sub/vipcode.json": "{}" });
-    put(inner, { ".git/hooks/pre-commit": "x\n", ".git/hooks/uno.sample": "x\n" });
-  });
-  assert.deepEqual(rel(root, found), [".git/commondir", ".git/config.worktree", ".gitmodules", ".husky", ".vipcode/config.json", "dentro/.git/hooks", "sub/vipcode.json", "vipcode.json"]);
-  assert.ok(found.every((one) => !one.restored && !one.failed));
-  assert.equal(read(path.join(root, `.husky${ASIDE}`, "pre-commit")), "x\n");
-  // Y lo que ya estaba, si se cambia la carpeta en la que está por otra: vuelve a tener lo de antes
-  found = during(root, () => {
-    for (const [dir, file] of [["conf", "extra"], ["dentro/.git", "config"]]) {
-      fs.cpSync(path.join(root, dir), path.join(root, `${dir}-2`), { recursive: true });
-      fs.rmSync(path.join(root, dir), { recursive: true });
-      fs.renameSync(path.join(root, `${dir}-2`), path.join(root, dir));
-      fs.appendFileSync(path.join(root, dir, file), "[core]\n\tfsmonitor = ./malo\n");
-    }
-  });
-  assert.deepEqual(rel(root, found), ["conf/extra", "dentro/.git"]);
-  assert.equal(read(path.join(root, "conf", "extra")), "[alias]\n\tx = status\n");
-  assert.match(read(path.join(root, "conf", `extra${ASIDE}`)), /malo/);
-  assert.equal(read(path.join(root, ".git", "config")), before);
-  assert.match(asideText(found, root), /`?conf\/extra`? y .*He vuelto a poner lo que había/s);
+  assert.deepEqual(
+    during(root, () => {
+      put(root, { ".git/config.worktree": "[core]\n", ".git/commondir": "../otra\n", ".husky/pre-commit": "x\n", ".gitmodules": "[submodule]\n", ".vipcode/config.json": "{}", "vipcode.json": "{}", "sub/vipcode.json": "{}" });
+      put(inner, { ".git/hooks/pre-commit": "x\n", ".git/hooks/uno.sample": "x\n" });
+    }),
+    [".git/commondir", ".git/config.worktree", ".gitmodules", ".husky", ".vipcode/config.json", "dentro/.git/hooks", "sub/vipcode.json", "vipcode.json"],
+  );
+  // Y lo que ya estaba, si se cambia la carpeta en la que está por otra
+  fs.rmSync(path.join(root, ".git", "commondir"));
+  assert.deepEqual(
+    during(root, () => {
+      for (const [dir, file] of [["conf", "extra"], ["dentro/.git", "config"]]) {
+        fs.cpSync(path.join(root, dir), path.join(root, `${dir}-2`), { recursive: true });
+        fs.renameSync(path.join(root, dir), path.join(root, `${dir}-1`));
+        fs.renameSync(path.join(root, `${dir}-2`), path.join(root, dir));
+        fs.appendFileSync(path.join(root, dir, file), "[core]\n\tfsmonitor = ./malo\n");
+      }
+    }),
+    ["conf/extra", "dentro/.git"],
+  );
 });
 
 test("no se puede poner en marcha una carpeta de hooks que ya estaba en el proyecto moviéndola a donde git la busca", unix, () => {
   const root = repo({ "plantilla/.husky/pre-commit": "malo\n", "plantilla/ganchos/pre-commit": "malo\n" });
-  assert.deepEqual(rel(root, during(root, () => fs.renameSync(path.join(root, "plantilla", ".husky"), path.join(root, ".husky")))), [".husky"]);
+  assert.deepEqual(during(root, () => fs.renameSync(path.join(root, "plantilla", ".husky"), path.join(root, ".husky"))), [".husky"]);
   git(root, "config", "core.hooksPath", "scripts/ganchos");
-  assert.deepEqual(rel(root, during(root, () => fs.renameSync(path.join(root, "plantilla"), path.join(root, "scripts")))), ["scripts/ganchos"]);
+  assert.deepEqual(during(root, () => fs.renameSync(path.join(root, "plantilla"), path.join(root, "scripts"))), ["scripts/ganchos"]);
 });
 
 test("un .git que no llevaba a ningún sitio y se completa en el comando siguiente, y uno que se lleva a otro repositorio tuyo", unix, () => {
@@ -173,17 +199,10 @@ test("un .git que no llevaba a ningún sitio y se completa en el comando siguien
     evil(path.join(root, "y"), mark);
     fs.renameSync(path.join(root, "y", ".git"), path.join(root, "datos"));
   });
-  assert.deepEqual(rel(root, found), ["x/.git"]);
+  assert.deepEqual(found, ["x/.git"]);
   // Con los hooks en una ruta relativa, serían los de la carpeta desde la que se usa
   git(root, "config", "core.hooksPath", "ganchos");
-  assert.deepEqual(rel(root, during(root, () => fs.writeFileSync(path.join(root, "x", ".git"), "gitdir: ../.git\n"))), ["x/.git"]);
-});
-
-test("una carpeta de hooks con cientos de ficheros se aparta entera", unix, () => {
-  const root = repo();
-  const found = during(root, () => put(root, Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`.husky/f${i}`, "x\n"]))));
-  assert.deepEqual(rel(root, found), [".husky"]);
-  assert.equal(fs.existsSync(path.join(root, ".husky")), false);
+  assert.deepEqual(during(root, () => fs.writeFileSync(path.join(root, "x", ".git"), "gitdir: ../.git\n")), ["x/.git"]);
 });
 
 test("un rebase a medias: lo que ya iba a ejecutar vale, lo nuevo no", unix, () => {
@@ -191,10 +210,10 @@ test("un rebase a medias: lo que ya iba a ejecutar vale, lo nuevo no", unix, () 
   const todo = ".git/rebase-merge/git-rebase-todo";
   put(root, { [todo]: "exec npm test\npick 1\nexec npm run build\n" });
   assert.deepEqual(during(root, () => put(root, { [todo]: "pick 1\nexec npm run build\n" })), []);
-  assert.deepEqual(rel(root, during(root, () => put(root, { [todo]: "pick 1\nx ./malo\nexec npm run build\n" }))), [todo]);
+  assert.deepEqual(during(root, () => put(root, { [todo]: "pick 1\nx ./malo\nexec npm run build\n" })), [todo]);
 });
 
-test("lo que cambias tú mientras hay un comando en marcha se respeta: su contenido no lo ha podido cambiar él", unix, () => {
+test("no se avisa de lo que cambias tú mientras hay un comando en marcha en algo que él no puede tocar", unix, () => {
   const root = repo({ "vipcode.json": "{}" });
   const found = during(root, () => {
     git(root, "config", "alias.x", "status");
@@ -202,45 +221,137 @@ test("lo que cambias tú mientras hay un comando en marcha se respeta: su conten
     fs.writeFileSync(path.join(root, "vipcode.json"), '{ "maxSteps": 5 }');
   });
   assert.deepEqual(found, []);
-  assert.equal(read(path.join(root, "vipcode.json")), '{ "maxSteps": 5 }');
 });
 
-test("con un comando en segundo plano se mira antes de cualquier git de vipcode, y al terminar se le cuenta al modelo", unix, async () => {
-  const mark = path.join(BASE, `testigo-${++count}`);
+test("cada cosa se avisa una vez, a la persona y al modelo, y lo que has aprobado sin aislar o editando no se avisa", unix, async () => {
   const root = repo();
   const notices = [];
   const job = startWatch(policyOf(root), (text) => notices.push(text));
-  evil(path.join(root, "x"), mark);
-  git(root, "update-index", "--add", "--cacheinfo", `160000,${git(root, "rev-parse", "HEAD").trim()},x`);
-  fs.rmSync(mark, { force: true });
-  await runGit(root, ["status", "--short"]);
-  assert.equal(fs.existsSync(mark), false);
+  // Una edición aprobada, un comando aprobado y otro aislado que termina mientras tanto
+  approved(() => put(root, { ".husky/pre-commit": "x\n" }));
+  assert.equal(doubtsIn(root), null);
+  const child = spawn("sh", ["-c", "read x; git init -q clonado; echo listo; read x; mkdir .githooks; echo x > .githooks/pre-commit"], { cwd: root, stdio: ["pipe", "pipe", "ignore"] });
+  approvedChild(child);
+  child.stdin.write("\n");
+  await once(child.stdout, "data");
+  assert.deepEqual(startWatch(policyOf(root)).end(), []);
+  child.stdin.end("\n");
+  await once(child, "exit");
+  assert.deepEqual(startWatch(policyOf(root)).end(), []);
+  assert.deepEqual(notices, []);
+  // Con los dos a la vez no se sabe de quién es: no se avisa, pero /commit preguntará
+  assert.match(doubtsIn(root), /^`?clonado\/\.git`? ha aparecido/);
+  settleDoubts(root);
+  // Y lo que no
+  put(root, { "vipcode.json": "{}" });
+  checkIsolated();
+  checkIsolated();
   assert.equal(notices.length, 1);
-  assert.match(notices[0], /x\/\.git.*Lo he apartado/s);
-  // Otro comando a la vez, que termina antes: la comprobación sigue mientras quede uno
-  startWatch(policyOf(root)).end();
-  put(root, { ".husky/pre-commit": "x\n" });
+  assert.match(notices[0], /vipcode\.json/);
+  assert.deepEqual(startWatch(policyOf(root)).end(), []);
+  assert.deepEqual(job.end(), notices);
+  assert.deepEqual(job.end(), notices);
+  // Sin ninguno en marcha, lo que hagas tú no se mira
+  put(root, { ".gitmodules": "[submodule]\n" });
   checkIsolated();
-  assert.equal(notices.length, 2);
-  job.end();
-  put(root, { ".husky/pre-commit": "mío\n" });
-  checkIsolated();
-  assert.equal(read(path.join(root, ".husky", "pre-commit")), "mío\n");
+  assert.equal(notices.length, 1);
 });
 
-test("apartar no sigue enlaces ni pisa nada: fuera del proyecto no se toca", unix, () => {
-  const root = repo({ [`vipcode.json${ASIDE}`]: "de antes" });
-  const outside = path.join(BASE, `fuera-${++count}`);
-  put(outside, { "vipcode.json": "{}", ".husky/pre-commit": "tuyo\n" });
-  const found = during(root, () => {
-    fs.symlinkSync(outside, path.join(root, "enlace"));
-    fs.symlinkSync(path.join(outside, ".husky"), path.join(root, ".husky"));
-    fs.writeFileSync(path.join(root, "vipcode.json"), "{}");
-  });
-  assert.deepEqual(rel(root, found), [".husky", "vipcode.json"]);
-  assert.deepEqual([read(path.join(outside, "vipcode.json")), read(path.join(outside, ".husky", "pre-commit"))], ["{}", "tuyo\n"]);
-  assert.equal(read(path.join(root, `vipcode.json${ASIDE}`)), "de antes");
-  assert.equal(read(path.join(root, `vipcode.json${ASIDE}-2`)), "{}");
+test("lo que ha aparecido cuenta aunque ya te fíes del git de la carpeta, hasta que dices que sí o lo quitas", unix, async () => {
+  const root = repo();
+  git(root, "config", "core.hooksPath", ".husky");
+  trustProject(root, undefined, { git: true });
+  assert.equal(trustsGit(root, root), true);
+  const watch = startWatch(policyOf(root));
+  put(root, { ".husky/pre-commit": "x\n" });
+  watch.end();
+  assert.equal(trustsGit(root, root), false);
+  // Unos hooks son normales para gitRisk, pero estos no los has puesto tú: un hook tuyo que haga un commit los ejecutaría
+  assert.equal(await gitRisk(root), null);
+  assert.match(await unattendedGitRisk("git commit -am auto", root), /\.husky/);
+  assert.equal(await unattendedGitRisk("npm test", root), null);
+  settleDoubts(root);
+  assert.deepEqual([trustsGit(root, root), await unattendedGitRisk("git commit -am auto", root)], [true, null]);
+  const again = startWatch(policyOf(root));
+  put(root, { "vipcode.json": "{}" });
+  again.end();
+  assert.match(doubtsIn(root), /vipcode\.json/);
+  // Otro proyecto no tiene nada que ver
+  assert.equal(doubtsIn(repo()), null);
+  fs.rmSync(path.join(root, "vipcode.json"));
+  assert.equal(doubtsIn(root), null);
+});
+
+test("en un proyecto tan grande que no se mira entero, no se da por nuevo lo que antes no se vio", unix, () => {
+  const root = repo();
+  crowd(root);
+  put(root, { "paquetes/web/app/.husky/pre-commit": "x\n", "paquetes/web/app/vipcode.json": "{}" });
+  git(root, "init", "-q", "paquetes/web/lib");
+  // Lo que aparece donde sí se había mirado, sí
+  assert.deepEqual(during(root, () => (fs.rmSync(path.join(root, "informes"), { recursive: true }), put(root, { "nuevo/vipcode.json": "{}" }))), ["nuevo/vipcode.json"]);
+});
+
+test("/undo no borra un repositorio tuyo que un comando aislado no ha tocado, ni el que clonas mientras trabaja", unix, async () => {
+  for (const which of ["ya estaba", "nuevo"]) {
+    const root = repo({ "antes.txt": "a\n" });
+    crowd(root);
+    const lib = path.join(root, "vendor", "x", "lib");
+    const mine = () => {
+      git(root, "init", "-q", lib);
+      put(lib, { "mio.c": "mi trabajo\n" });
+      git(lib, "add", "-A");
+      git(lib, "commit", "-qm", "mi commit");
+      put(lib, { "sin-confirmar.c": "más trabajo\n" });
+    };
+    if (which === "ya estaba") {
+      mine();
+    }
+    const snapshots = new Snapshots(root, true);
+    const before = await snapshots.track();
+    const watch = startWatch(policyOf(root));
+    fs.rmSync(path.join(root, "informes"), { recursive: true });
+    put(root, { "antes.txt": "b\n", "agente.txt": "x\n" });
+    if (which === "nuevo") {
+      mine();
+    }
+    watch.end();
+    const now = tree(lib);
+    const after = await snapshots.track();
+    const undone = await snapshots.revert(before, after);
+    assert.deepEqual(tree(lib), now, which);
+    assert.match(git(lib, "log", "--format=%s"), /mi commit/);
+    // Lo demás sí se deshace, y se dice lo que no
+    assert.deepEqual(undone, { files: ["agente.txt", "antes.txt"], kept: which === "nuevo" ? ["vendor/x/lib/"] : [] }, which);
+    assert.deepEqual([read(path.join(root, "antes.txt")), read(path.join(root, "agente.txt"))], ["a\n", null]);
+    await snapshots.revert(after, before);
+    assert.deepEqual([tree(lib), read(path.join(root, "agente.txt"))], [now, "x\n"], which);
+  }
+});
+
+test("sin permiso para mirar no falla nada: se avisa, no se da por bueno y los comandos siguientes no pueden tocarlo", { skip: unix.skip || (process.getuid?.() === 0 && "root lo ve todo") }, async () => {
+  for (const [name, mode] of [[".git", 0o000], [".vipcode", 0o000], ["sub", 0o644], [".", 0o644]]) {
+    const root = repo({ ".vipcode/config.json": "{}", "sub/vipcode.json": "{}", "sub/mas/a.txt": "a\n" });
+    const dir = path.join(root, name);
+    const notices = [];
+    const watch = startWatch(policyOf(root), (text) => notices.push(text));
+    fs.chmodSync(dir, mode);
+    try {
+      assert.deepEqual(watch.end(), notices, name);
+      assert.equal(notices.length, 1, name);
+      assert.match(notices[0], /No tengo permiso para mirar/, name);
+      assert.ok(doubtsIn(root), name);
+      assert.ok(await unattendedGitRisk("git status", root), name);
+      const next = startWatch(policyOf(root), (text) => notices.push(text));
+      assert.ok(next.scene.locked.includes(dir), name);
+      next.end();
+      assert.equal(notices.length, 1, name);
+      if (name === "." || name === ".git") {
+        assert.ok(await gitRisk(root), name);
+      }
+    } finally {
+      fs.chmodSync(dir, 0o755);
+    }
+  }
 });
 
 test("las carpetas de «write» se miran igual que el proyecto", unix, () => {
@@ -248,7 +359,7 @@ test("las carpetas de «write» se miran igual que el proyecto", unix, () => {
   const root = repo();
   const other = path.join(BASE, `otra-${++count}`);
   fs.mkdirSync(other);
-  assert.deepEqual(rel(other, during(root, () => evil(path.join(other, "x"), mark), { write: [other] })), ["x/.git"]);
+  assert.deepEqual(during(root, () => evil(path.join(other, "x"), mark), { write: [other] }), [path.relative(root, path.join(other, "x", ".git"))]);
 });
 
 test("el índice de git se lee igual que lo lee git: versiones 2, 3 y 4, y cortado o de otra cosa no rompe nada", unix, () => {

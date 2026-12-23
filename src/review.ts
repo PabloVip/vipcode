@@ -8,7 +8,7 @@ import type { Agent, UserInput } from "./agent.js";
 import { type AgentDefinition, MAIN_AGENT } from "./agents.js";
 import type { UiAdapter } from "./app-types.js";
 import type { Config } from "./config.js";
-import { gitRisk } from "./git-risk.js";
+import { gitRisk, trustsGit } from "./git-risk.js";
 import { afterText, language, msg, t } from "./i18n.js";
 import { hiddenMark } from "./debug.js";
 import { type ChangedFile, type DiffLine, changesOutside, hideKeys, reviewBase, reviewChanges, safeGit } from "./review-diff.js";
@@ -18,7 +18,6 @@ import { showLine, stripControl } from "./sanitize.js";
 import { saveSession } from "./session.js";
 import { isSecretPath } from "./secrets.js";
 import { resolvePath } from "./tools-base.js";
-import { projectTrust } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
 // Quien revisa: no está con los demás agentes, así un proyecto no puede cambiarle el prompt, las herramientas ni los permisos.
@@ -410,7 +409,7 @@ export async function runReview(deps: ReviewDeps, text: string, signal?: AbortSi
   const { root, agent, router, config, ui } = deps;
   const say = agent.events;
   // safeGit apaga lo que ejecutaría la configuración del repositorio, pero es la segunda barrera: si no es tuyo, ni se empieza
-  const risk = projectTrust(root).gitTrusted ? null : await gitRisk(root);
+  const risk = trustsGit(root, root) ? null : await gitRisk(root);
   if (risk) {
     throw new Error(t`No reviso esta carpeta: su git puede ejecutar programas (${risk}). Si te fías de ella, cierra vipcode y escribe «vipcode trust».`);
   }

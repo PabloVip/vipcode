@@ -28,9 +28,15 @@ export function findBwrap(root: string): string | null {
 const RUN_NEEDED = ["/run/systemd/resolve", "/run/NetworkManager/resolv.conf", "/run/NetworkManager/no-stub-resolv.conf", "/run/resolvconf", "/run/nscd", "/run/current-system", "/run/opengl-driver"];
 const PRIVATE = ["/tmp", "/var/tmp"];
 
-const isDir = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() ?? false;
+// Sin permiso para mirarlo tampoco lo hay para montarlo
+const isDir = (file: string) => {
+  try {
+    return fs.statSync(file).isDirectory();
+  } catch {
+    return false;
+  }
+};
 const exists = (file: string) => fs.existsSync(file);
-const isRepo = (file: string) => path.basename(file) === ".git" && isDir(file);
 
 export interface BwrapPlan {
   args: string[];
@@ -38,8 +44,8 @@ export interface BwrapPlan {
   placeholders: string[];
 }
 
-// Solo se puede proteger lo que ya existe: lo demás (un repositorio nuevo en una subcarpeta, unos hooks donde no había) lo aparta
-// después sandbox-guard.ts, con la misma «scene» que dice aquí lo que hay
+// Solo se puede proteger lo que ya existe, que es lo que dice «scene». De lo demás (un repositorio nuevo en una subcarpeta, unos
+// hooks donde no había) avisa después sandbox-guard.ts, y se pregunta antes de usar git
 export function bwrapPlan(policy: SandboxPolicy, cwd: string, options: { empty: string; disableUserns: boolean; scene: Scene }): BwrapPlan {
   const args = ["--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--cap-drop", "ALL"];
   if (options.disableUserns) {
@@ -74,7 +80,7 @@ export function bwrapPlan(policy: SandboxPolicy, cwd: string, options: { empty: 
   // una por otra, se ve al terminar
   const { scene } = options;
   const real = (file: string) => !fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink();
-  const guards = [...scene.guards].filter(([file, guard]) => !guard.loose && !isRepo(file)).map(([file]) => file);
+  const guards = [...scene.things.values()].filter((thing) => !thing.loose).map((thing) => thing.file);
   const locked = [...new Set([...policy.locked, ...guards, ...scene.pointers, ...scene.locked, ...wanted])].filter((file) => (exists(file) || placeholders.includes(file)) && real(file));
   const mounts = new Map(scene.pins.filter(isDir).map((dir) => [dir, "--bind"]));
   for (const file of locked.filter((one) => writable.some((dir) => isInside(one, dir)))) {
