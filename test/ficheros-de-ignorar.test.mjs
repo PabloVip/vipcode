@@ -3,7 +3,7 @@
 // git (en las instantáneas) y rg (en las búsquedas) leen solos los .gitignore y parecidos del proyecto. Uno que no sea un fichero
 // normal no puede dejarlos esperando ni agotar la memoria. Aquí solo hay tuberías, /dev/null y ficheros pequeños o con hueco
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,9 +19,11 @@ for (const name of Object.keys(process.env)) {
   }
 }
 
+const { CORE_TOOLS, runTool } = await import("../dist/tools.js");
 const { Snapshots } = await import("../dist/snapshot.js");
 const { oddForGit, oddForSearch } = await import("../dist/odd-files.js");
 const windows = process.platform === "win32" && "en Windows no hay tuberías con nombre";
+const noRg = spawnSync("rg", ["--version"]).status !== 0 && "no está instalado rg";
 
 const write = (file, text = "hola\n") => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -32,9 +34,10 @@ const pipe = (file) => {
   fs.rmSync(file, { force: true });
   execFileSync("mkfifo", [file]);
 };
-const huge = (file) => {
+// Justo por encima del tope de cada uno: si la protección fallara, tampoco gastarían mucha memoria
+const huge = (bytes) => (file) => {
   write(file, "");
-  fs.truncateSync(file, 33 * 1024 * 1024);
+  fs.truncateSync(file, bytes);
 };
 function project() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(HOME, "proyecto-")));
@@ -51,11 +54,106 @@ function repo(dir) {
   git(dir, "commit", "-qm", "uno");
   return dir;
 }
+// Si la protección fallara, se para a los 10 segundos y la prueba no pasa
+const search = (root, args, name = "grep") => runTool(CORE_TOOLS, name, JSON.stringify(args), { root, readTimes: new Map(), ask: async () => ({ allow: true }), signal: AbortSignal.timeout(10000) }, false).then((result) => result.output);
+
+test("seguridad: grep no se queda esperando ni lee sin fin por un fichero de ignorar, y lo dice", { skip: windows || noRg }, async () => {
+  const cases = {
+    ".ignore": pipe,
+    ".gitignore": huge(600 * 1024),
+    "src/.rgignore": pipe,
+    ".git/info/exclude": pipe,
+    // Un «!» hace que rg entre también en una carpeta oculta
+    ".oculta/.ignore": (file) => (pipe(file), write(path.join(path.dirname(file), "..", ".gitignore"), "\ufeff!.oculta\n")),
+    "src/.gitignore": (file) => fs.symlinkSync("/dev/null", file),
+    // Fuera de un repositorio rg no hace caso al .gitignore, y entra en lo que descarta aunque al lado haya uno
+    "medio/fuera/.ignore": (file) => {
+      const root = path.join(path.dirname(file), "..", "..");
+      pipe(file);
+      write(path.join(root, "medio", ".gitignore"), "fuera/\n");
+      for (const name of ["a", "z"]) {
+        write(path.join(root, name, ".git", "HEAD"), "ref: refs/heads/main\n");
+      }
+    },
+    ".git": (file) => {
+      write(file, "gitdir: otra\n");
+      pipe(path.join(path.dirname(file), "otra", "commondir"));
+    },
+  };
+  for (const [name, make] of Object.entries(cases)) {
+    const root = project();
+    make(path.join(root, name));
+    const output = await search(root, { pattern: "hola" });
+    // Sin los ficheros de ignorar se salta lo mismo que sin rg
+    assert.match(output, /^src\/a\.txt:1: hola$/m, name);
+    assert.doesNotMatch(output, /dist\/b\.txt/, name);
+    assert.match(output, /sin tener en cuenta los \.gitignore y parecidos: .* no es un fichero normal/, name);
+    assert.match(await search(root, { pattern: "**/a.txt" }, "glob"), /src\/a\.txt/, name);
+  }
+  // Tampoco si es tu configuración de rg la que le dice que entre en las ocultas
+  const hidden = project();
+  pipe(path.join(hidden, ".oculta", ".ignore"));
+  assert.equal(await oddForSearch(hidden), null);
+  write(path.join(HOME, "rgrc"), "--hidden\n");
+  process.env.RIPGREP_CONFIG_PATH = path.join(HOME, "rgrc");
+  try {
+    assert.match(await search(hidden, { pattern: "hola" }), /^src\/a\.txt:1: hola$/m);
+  } finally {
+    delete process.env.RIPGREP_CONFIG_PATH;
+  }
+  // Los de las carpetas de arriba también los lee
+  const root = project();
+  pipe(path.join(root, ".ignore"));
+  for (const where of ["src", "src/a.txt"]) {
+    assert.match(await search(root, { pattern: "hola", path: where }), /^src\/a\.txt:1: hola$/m, where);
+  }
+});
+
+test("grep sigue haciendo caso a los ficheros de ignorar normales, también enlazados y en un worktree", { skip: noRg }, async () => {
+  const main = repo(path.join(HOME, "principal"));
+  const tree = path.join(HOME, "arbol");
+  git(main, "worktree", "add", "-q", tree);
+  fs.appendFileSync(path.join(main, ".git", "info", "exclude"), "privado\n");
+  write(path.join(tree, "privado", "x.txt"));
+  write(path.join(tree, "node_modules", "x.txt"));
+  write(path.join(tree, "generado", "x.txt"));
+  write(path.join(tree, "dist", "x.txt"));
+  if (process.platform === "win32") {
+    write(path.join(tree, ".gitignore"), "generado\n");
+  } else {
+    write(path.join(HOME, "reglas"), "generado\n");
+    fs.symlinkSync(path.join(HOME, "reglas"), path.join(tree, ".gitignore"));
+  }
+  assert.equal(await oddForSearch(tree), null);
+  assert.deepEqual((await search(tree, { pattern: "hola" })).split("\n").sort(), ["a.txt:1: hola", "dist/x.txt:1: hola"]);
+  if (process.platform !== "win32") {
+    // En lo que descarta el proyecto no entra, así que lo que haya ahí da igual
+    pipe(path.join(tree, "generado", ".ignore"));
+    assert.equal(await oddForSearch(tree), null);
+    assert.match(await search(tree, { pattern: "hola" }), /^a\.txt:1: hola$/m);
+  }
+  // Si se pide, también en node_modules
+  assert.equal(await search(tree, { pattern: "hola", path: "node_modules" }), "node_modules/x.txt:1: hola");
+});
+
+test("grep se para si rg no termina, y da lo que ha encontrado", { skip: windows || noRg }, async () => {
+  const root = project();
+  const bin = path.join(HOME, "bin");
+  write(path.join(bin, "rg"), '#!/bin/sh\n[ "$1" = --version ] && exit 0\necho "./src/a.txt:1:hola"\nprintf "./src/a.t"\nexec sleep 20\n');
+  fs.chmodSync(path.join(bin, "rg"), 0o755);
+  // En otro proceso: la ruta de rg se busca una sola vez
+  const code = `const { CORE_TOOLS, runTool } = await import(${JSON.stringify(new URL("../dist/tools.js", import.meta.url).href)});
+    const result = await runTool(CORE_TOOLS, "grep", '{"pattern":"hola"}', { root: ${JSON.stringify(root)}, readTimes: new Map(), ask: async () => ({ allow: true }) }, false);
+    console.log(result.output);`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 15000, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, VIPCODE_SEARCH_MS: "500" } });
+  assert.match(run.stdout, /^src\/a\.txt:1: hola\n\[la búsqueda tardaba demasiado y se ha parado[^\n]*\n$/, run.stderr);
+});
+
 test("seguridad: las instantáneas no se quedan esperando ni leen sin fin, y se dice una sola vez", { skip: windows }, async () => {
   const cases = {
     ".gitignore": pipe,
     "src/.gitattributes": pipe,
-    "src/.gitignore": huge,
+    "src/.gitignore": huge(17 * 1024 * 1024),
     // Las que no se miran, si el proyecto dice que sí
     "node_modules/x/.gitignore": (file) => (pipe(file), write(path.join(path.dirname(file), "..", "..", ".gitignore"), "!node_*/\n")),
     // Un repositorio dentro del proyecto: git lee en qué commit está
