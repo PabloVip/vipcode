@@ -9,7 +9,7 @@ import { envNames, maskKey, readAuth, removeAuth, resolveCredentials, saveAuth, 
 import { claudeBaseURL } from "./anthropic.js";
 import { CATALOG } from "./catalog.js";
 import { type CommandDefinition, expandCommand, loadCommands } from "./commands.js";
-import { cleanCommitMessage, commitContext, commitMessages, gitCommit, gitRoot, pendingFiles, runGit, stagedFiles } from "./commit.js";
+import { cleanCommitMessage, commitContext, commitLine, commitMessages, gitCommit, gitRoot, pendingFiles, runGit, stagedFiles } from "./commit.js";
 import { formatUSD } from "./cost.js";
 import { CONFIG_PATH, type Config, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, loadConfig, setGlobalConfigValue } from "./config.js";
 import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from "./discovery.js";
@@ -61,6 +61,10 @@ export interface UiAdapter {
   prompt?(title: string, options?: { mask?: boolean; placeholder?: string }): Promise<string | null>;
   // Vuelve a poner un texto en la caja de escritura (tras /undo)
   setInput?(text: string): void;
+  // Guarda un texto para recuperarlo con ↑
+  remember?(text: string): void;
+  // Lo que cancela un comando que tarda (/commit), con Esc
+  signal?: AbortSignal;
   // Barra de carga de algo que tarda (/update); null la quita
   progress?(progress: Progress | null): void;
   // Se ha instalado una versión nueva de vipcode: hay que reiniciarlo para usarla
@@ -1098,9 +1102,13 @@ export class App {
       }
       ui.info(`Pidiendo a la IA un mensaje para el commit (${staged.length} ${staged.length === 1 ? "fichero" : "ficheros"})…`);
       try {
-        const result = await this.router.chat({ messages: commitMessages(context) }, undefined, { onNotice: (notice) => ui.notice(notice) });
+        const result = await this.router.chat({ messages: commitMessages(context) }, ui.signal, { onNotice: (notice) => ui.notice(notice) });
         message = cleanCommitMessage(result.message.content || "");
       } catch (err) {
+        if (ui.signal?.aborted) {
+          ui.info("Cancelado: no he hecho el commit (lo preparado sigue preparado).");
+          return;
+        }
         ui.error(`No he podido pedir el mensaje a la IA: ${(err as Error).message.replace(/\.?$/, ".")} Puedes escribirlo tú: /commit <mensaje>.`);
         return;
       }
@@ -1121,7 +1129,7 @@ export class App {
       const choice = await ui.select("¿Hago el commit con este mensaje?", choices);
       if (choice === "edit" && ui.setInput) {
         ui.setInput(`/commit ${message}`);
-        ui.info("Cámbialo en la caja de escribir y pulsa Enter para hacer el commit (Alt+Enter añade una línea).");
+        ui.info("Cámbialo en la caja, sin quitar el «/commit» del principio, y pulsa Enter para hacer el commit (Alt+Enter añade una línea; Ctrl+C lo deja).");
         return;
       }
       if (choice !== "commit") {
@@ -1130,19 +1138,39 @@ export class App {
       }
     }
 
-    const result = await gitCommit(root, message, Math.max(this.config.bashTimeoutMs, 120000));
-    const output = stripControl(`${result.stdout}${result.stderr}`.trim());
-    if (result.code !== 0) {
-      ui.error(result.missing ? "No encuentro git en este ordenador." : "git commit no ha funcionado:");
+    const timeoutMs = Math.max(this.config.bashTimeoutMs, 120000);
+    const result = await gitCommit(root, message, timeoutMs, ui.signal);
+    const output = result.output;
+    if (!result.done) {
+      if (result.missing) {
+        ui.error("No encuentro git en este ordenador.");
+      } else if (result.stopped === "abort") {
+        ui.info("Cancelado: no he hecho el commit (lo preparado sigue preparado).");
+      } else if (result.stopped === "timeout") {
+        ui.error(`git commit no ha terminado en ${Math.round(timeoutMs / 1000)} s y lo he parado (¿un hook de git que se queda esperando?):`);
+      } else {
+        ui.error("git commit no ha funcionado:");
+      }
       if (output) {
         ui.block(output.slice(0, 4000));
+      }
+      if (ui.remember) {
+        // El que has escrito tú ya está entre lo que recuperas con ↑
+        if (!given) {
+          ui.remember(`/commit ${message}`);
+        }
+        ui.info("El mensaje no se pierde: pulsa ↑ para recuperarlo y volver a intentarlo.");
       }
       if (/user\.(email|name)/.test(output)) {
         ui.info("Git necesita saber quién eres: «git config --global user.name \"Tu nombre\"» y «git config --global user.email tu@correo».");
       }
       return;
     }
-    ui.info(`Commit hecho: ${output.split("\n")[0]}`);
+    if (result.stopped) {
+      ui.info("El commit ya estaba hecho: solo he parado lo que venía detrás (un hook de git).");
+    } else {
+      ui.info(`Commit hecho: ${commitLine(output)}`);
+    }
     ui.info("No lo he subido (eso lo hace «git push» cuando quieras). /undo no deshace commits: si te arrepientes, «git reset --soft HEAD~1» lo quita y deja los cambios preparados.");
   }
 

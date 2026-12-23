@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { redactSecrets } from "./debug.js";
+import { killTree, spawnGroup, watchChild } from "./process.js";
 import { stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
 import { findProgram } from "./shell.js";
@@ -229,7 +230,43 @@ export function cleanCommitMessage(text: string): string {
   return message;
 }
 
-// El commit, con el mensaje por la entrada estándar (nunca en una línea de shell) y sin saltarse los hooks
-export function gitCommit(root: string, message: string, timeoutMs: number): Promise<GitResult> {
-  return runGit(root, ["commit", "-F", "-"], { input: message.endsWith("\n") ? message : `${message}\n`, timeoutMs });
+export interface CommitResult {
+  // El commit está hecho (aunque se haya parado después: un hook post-commit que tardaba)
+  done: boolean;
+  // Lo que han escrito git y sus hooks, juntos
+  output: string;
+  missing: boolean;
+  // Se ha parado a medias: lo has cancelado o se ha pasado de tiempo
+  stopped: "abort" | "timeout" | null;
+}
+
+// El commit, con el mensaje por la entrada estándar (nunca en una línea de shell) y sin saltarse los hooks. Va como los
+// comandos del agente: un hook puede tardar o quedarse colgado, y al pararlo se para también lo que haya lanzado
+export async function gitCommit(root: string, message: string, timeoutMs: number, signal?: AbortSignal): Promise<CommitResult> {
+  const head = async () => (await runGit(root, [...READ, "rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+  const before = await head();
+  let child: ReturnType<typeof spawnGroup>;
+  try {
+    child = spawnGroup(findProgram("git") || "git", ["commit", "-F", "-"], {
+      cwd: root,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+      windowsHide: true,
+      input: message.endsWith("\n") ? message : `${message}\n`,
+    });
+  } catch (err) {
+    return { done: false, output: (err as Error).message, missing: false, stopped: null };
+  }
+  const result = await watchChild(child, { timeoutMs, signal });
+  const output = stripControl(result.output.trim());
+  if (result.reason === null) {
+    return { done: result.code === 0, output: output || result.error || "", missing: /ENOENT/.test(result.error || ""), stopped: null };
+  }
+  // Hasta que git no se haya parado del todo no suelta el índice, y puede haber acabado el commit justo antes
+  await killTree(child);
+  return { done: (await head()) !== before, output, missing: false, stopped: result.reason === "abort" ? "abort" : "timeout" };
+}
+
+// La línea con la que git cuenta el commit que ha hecho («[main 1a2b3c4] Mensaje»): los hooks escriben antes lo suyo
+export function commitLine(output: string): string {
+  return output.match(/^\[.*\b[0-9a-f]{7,64}\] .*$/gm)?.pop() ?? output.split("\n")[0];
 }

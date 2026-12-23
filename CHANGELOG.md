@@ -11,6 +11,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ### Corregido
 
+- **`/commit` se puede cancelar, y el mensaje no se pierde.** Mientras la IA escribía el mensaje o trabajaban tus hooks de git no se veía nada en marcha ni valía Esc, y si entretanto mandabas un mensaje, la pregunta del commit podía pisar un permiso y dejar al agente esperando para siempre. Ahora se ve que está en marcha, Esc lo para (también lo que haya lanzado un hook) y lo que escribas espera a que termine. Si el commit falla, ↑ recupera el mensaje que propuso la IA; y si un hook se queda colgado, se corta y te lo dice.
 - **Windows sin Git Bash: los hooks reciben lo que les toca.** En PowerShell, `"$VIPCODE_FILE"` (como en los ejemplos del README) llegaba vacío, `$input` no traía nada y las tildes de la entrada podían llegar estropeadas. Los errores de PowerShell se leen bien también cuando se mezclan con los de otro programa, o en `!comando`.
 - **Windows: con `VIPCODE_SHELL=cmd`, los comandos con comillas funcionan** y lo que escriben sale con sus tildes.
 
