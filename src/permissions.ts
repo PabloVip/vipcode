@@ -87,7 +87,9 @@ export function alwaysAsk(command: string): boolean {
   // Las opciones, también como le llegarán al programa: «--out""put» y «--out\put» son --output
   const forms = [command, command.replace(/["'\\^\u2018-\u201f]/g, "")];
   const writes = /[<>]\(|>/.test(command.replace(HARMLESS_REDIRECTS, " ")) || forms.some((form) => /--output\b|\r/.test(form));
-  if (writes || /\$\(|`/.test(command) || forms.some((form) => RISKY_GIT.test(form)) || hasBareParentheses(command)) {
+  // La ayuda de git se abre con el programa, o en la dirección, que diga el repositorio
+  const help = forms.some((form) => /\bgit\b.*\s--help\b/i.test(form));
+  if (writes || help || /\$\(|`/.test(command) || forms.some((form) => RISKY_GIT.test(form)) || hasBareParentheses(command)) {
     return true;
   }
   // Los que se aprueban solos (git status/diff/log/show, ls) no pueden mirar fuera del proyecto: «git diff /dev/null
@@ -188,6 +190,8 @@ function leavesProject(word: string): boolean {
   return [word.replace(/\\/g, "/"), word.replace(/\\/g, "")].some((form) => {
     const value = form.slice(form.indexOf("=") + 1);
     return (
+      // «git diff -O/ruta»: la ruta va pegada a la opción
+      OUTSIDE_PATH.test(form.replace(/^-\w*?O/, "")) ||
       OUTSIDE_PATH.test(form) ||
       OUTSIDE_PATH.test(value) ||
       // Un «..» como parte de una ruta (main..feature es otra cosa)
@@ -219,11 +223,11 @@ export function linksOutside(command: string, root: string): boolean {
       return true;
     }
     // Con -L, ls sigue los enlaces que se encuentra
-    if (program === "ls" && words.some((word) => /^(-\w*L|--deref)/.test(word))) {
+    if (program === "ls" && words.some((word) => /^(-\w*L|--deref)/.test(word.replace(/\\/g, "")))) {
       return true;
     }
     return words
-      .flatMap((word) => [word, word.replace(/\\/g, ""), word.slice(word.indexOf("=") + 1)])
+      .flatMap((word) => [word, word.replace(/\\/g, ""), word.slice(word.indexOf("=") + 1), word.replace(/^-\w*?O/, "")])
       .some((word) => (program === "ls" ? expand(root, word) : [path.join(root, word)]).some(outside));
   });
 }
@@ -306,13 +310,23 @@ function globReachesGit(segment: string): boolean {
   if (!/[*?[]/.test(segment) || /^\*+$/.test(segment)) {
     return false;
   }
-  const source = segment
-    .replace(/\[[^\]]*\]?/g, "\u0000")
-    .split("")
-    .map((letter) => (letter === "\u0000" || letter === "?" ? "." : letter === "*" ? ".*" : letter.replace(/[.+^${}()|\\]/g, "\\$&")))
-    .join("");
-  const pattern = new RegExp(`^${source}$`);
-  return GIT_NAMES.some((name) => pattern.test(name));
+  const pattern = segment.replace(/\[[^\]]*\]?/g, "?");
+  return GIT_NAMES.some((name) => globMatches(pattern, name));
+}
+
+// ¿Encaja «name» con un comodín de la shell? Letra a letra y sin expresiones regulares: uno muy largo daría error o no acabaría
+function globMatches(pattern: string, name: string): boolean {
+  // reached[i]: lo que va de comodín vale para las i primeras letras
+  let reached = Array.from({ length: name.length + 1 }, (_, i) => i === 0);
+  for (const letter of pattern) {
+    const before = reached;
+    let some = false;
+    reached = before.map((here, i) => {
+      some ||= here;
+      return letter === "*" ? some : i > 0 && before[i - 1] && (letter === "?" || letter === name[i - 1]);
+    });
+  }
+  return reached[name.length];
 }
 
 // ¿La ruta pasa por alguno de esos nombres? (con / o con \, «./», «..» o mayúsculas, da igual)
@@ -453,8 +467,32 @@ export function gitInternalPath(subject: string, root?: string, options: { writi
   return false;
 }
 
-// Opciones de git que van antes del subcomando
-const GIT_OPTIONS = String.raw`(?:-C\s+\S+\s+|-c\s+\S+\s+|--?[\w-]+(?:=\S*)?\s+)*`;
+// ¿Llega git, detrás de sus opciones, a «config» o a una opción que cambia la configuración? Palabra a palabra: con una expresión
+// regular, un comando con muchas opciones seguidas dejaría vipcode colgado
+function setsGitConfig(raw: string): boolean {
+  const words = raw.split(/\s+/);
+  // Las que pueden ser una opción o el subcomando de un git
+  const open = new Set<number>();
+  return words.some((word, i) => {
+    if (open.has(i)) {
+      if (/^(config|-c|--config-env)\b/.test(word)) {
+        return true;
+      }
+      if (/^--?[\w-]+(=.*)?$/.test(word)) {
+        open.add(i + 1);
+      }
+      // Llevan el valor detrás, separado
+      if (/^(-C|--git-dir|--work-tree|--namespace|--attr-source)$/.test(word)) {
+        open.add(i + 2);
+      }
+    }
+    if (/\bgit(\.exe)?$/i.test(word)) {
+      open.add(i + 1);
+    }
+    return false;
+  });
+}
+
 // Variables de entorno con las que git usa otra configuración, otra carpeta interna u otros programas
 const GIT_ENV = /\bgit_(dir|work_tree|common_dir|index_file|object_directory|config\w*|exec_path|ssh\w*|editor|sequence_editor|pager|external_diff|askpass|proxy_command|template_dir)\b/;
 
@@ -463,8 +501,9 @@ const GIT_ENV = /\bgit_(dir|work_tree|common_dir|index_file|object_directory|con
 export function gitCommandRisk(command: string, root?: string, workdir?: string): boolean {
   // Las opciones de git distinguen mayúsculas (-C es «en esta carpeta», -c cambia la configuración); el programa no en Windows
   const raw = command.replace(IGNORABLE, "");
-  const git = String.raw`\b[Gg][Ii][Tt](\.[Ee][Xx][Ee])?\s+${GIT_OPTIONS}`;
-  if (new RegExp(`${git}config\\b`).test(raw) || new RegExp(`${git}(-c|--config-env)\\b`).test(raw)) {
+  // Sin comillas, y con la \ como escape de bash o como separador de Windows
+  const bare = raw.replace(/["']/g, "");
+  if (setsGitConfig(bare) || setsGitConfig(bare.replace(/\\/g, ""))) {
     return true;
   }
   const text = raw.toLowerCase();
@@ -479,7 +518,7 @@ export function gitCommandRisk(command: string, root?: string, workdir?: string)
   for (let i = 0; i < 5 && /\{[^{}]*\}/.test(clean); i++) {
     clean = clean.replace(/\{[^{}]*\}/g, "*");
   }
-  const words = clean.split(/[\s=:;&|<>(),]+/).filter((word) => word !== "");
+  const words = [...new Set(clean.split(/[\s=:;&|<>(),]+/))].filter((word) => word !== "");
   // La barra \ es un separador en Windows y un escape en bash: se mira de las dos formas
   return words.some((word) => [word, word.replace(/\\/g, "")].some((form) => gitInternalPath(form, root, { cwd: workdir, globs: true })));
 }

@@ -13,7 +13,7 @@ process.env.VIPCODE_HOME = path.join(HOME, ".vipcode");
 process.env.HOME = HOME;
 process.env.USERPROFILE = HOME;
 
-const { readRegular } = await import("../dist/readfile.js");
+const { readRegular, regularSize } = await import("../dist/readfile.js");
 const { scanFiles } = await import("../dist/filelist.js");
 const windows = process.platform === "win32" && "en Windows no hay tuberías con nombre, y los enlaces piden permisos";
 const project = (name) => fs.mkdtempSync(path.join(HOME, `${name}-`));
@@ -34,6 +34,13 @@ test("ficheros del proyecto: solo se lee lo que es un fichero normal", { skip: w
   assert.equal(readRegular(path.join(root, "dispositivo")), null);
   assert.equal(readRegular(root), null);
   assert.equal(readRegular(path.join(root, "no-existe")), null);
+});
+
+test("ficheros del proyecto: uno de /proc que dice ocupar 0 y no se acaba no se lee", { skip: process.platform !== "linux" }, () => {
+  const file = path.join(project("proc"), "vipcode.json");
+  fs.symlinkSync("/proc/self/maps", file);
+  assert.equal(readRegular(file), "");
+  assert.equal(regularSize(file), null);
 });
 
 test("ficheros del proyecto: un .gitignore que es un enlace no se lee", { skip: windows }, async () => {

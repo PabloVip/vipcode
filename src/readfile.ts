@@ -17,12 +17,35 @@ export function readRegular(file: string, max = MAX_PROJECT_FILE, links = true):
     }
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (links ? 0 : fs.constants.O_NOFOLLOW || 0));
     const stat = fs.fstatSync(fd);
-    return stat.isFile() && stat.size <= max ? fs.readFileSync(fd, "utf8") : null;
+    if (!stat.isFile() || stat.size > max) {
+      return null;
+    }
+    // Solo lo que dice que ocupa: en Linux hay ficheros de /proc que dicen 0 y no se acaban
+    const buffer = Buffer.alloc(stat.size);
+    let length = 0;
+    for (let read = -1; read !== 0 && length < buffer.length; length += read) {
+      read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+    }
+    return buffer.toString("utf8", 0, length);
   } catch {
     return null;
   } finally {
     if (fd !== null) {
       fs.closeSync(fd);
     }
+  }
+}
+
+// Lo que ocupa un fichero que van a leer otros programas, siguiendo los enlaces: 0 si no existe o es una carpeta, y null si no es
+// un fichero normal
+export function regularSize(file: string): number | null {
+  try {
+    const stat = fs.statSync(file);
+    if (stat.isDirectory()) {
+      return 0;
+    }
+    return stat.isFile() && !(process.platform === "linux" && /^\/(proc|sys)\//.test(fs.realpathSync.native(file))) ? stat.size : null;
+  } catch {
+    return 0;
   }
 }

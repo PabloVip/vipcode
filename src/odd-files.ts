@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { MAX_GIT_FILE, gitFolder } from "./git-folder.js";
 import { wildcardMatch } from "./match.js";
-import { readRegular } from "./readfile.js";
+import { readRegular, regularSize } from "./readfile.js";
 import { showLine } from "./sanitize.js";
 
 // Lo que pueden ocupar entre todos los que lee rg. Los de un proyecto normal no llegan a 50 KB
@@ -15,17 +15,8 @@ const MAX_SEARCH_IGNORES = 512 * 1024;
 const MAX_MS = 30000;
 // Reglas que se miran de un fichero de ignorar
 const MAX_RULES = 1000;
+const MAX_LINE = 1000;
 export const TOO_LONG = "el proyecto es demasiado grande para comprobarlo";
-
-// Lo que ocupa, siguiendo los enlaces: 0 si no existe o es una carpeta, y null si no es un fichero normal
-function sizeOf(file: string): number | null {
-  try {
-    const stat = fs.statSync(file);
-    return stat.isFile() ? stat.size : stat.isDirectory() ? 0 : null;
-  } catch {
-    return 0;
-  }
-}
 
 // Las carpetas en las que esos programas no entran: de serie («skip») o porque lo dice el proyecto, y solo si no hay un «!nombre»
 // que diga lo contrario. De las reglas del proyecto valen las que son un nombre tal cual («target/», «/dist»): es para no recorrer
@@ -41,7 +32,12 @@ class Folders {
     const names: string[] = [];
     // De un fichero con miles de reglas valen las primeras: con las demás solo se recorrería menos
     for (const line of text === null ? ["!*"] : text.replace(/^\ufeff/, "").split(/\r?\n/)) {
-      if (line.startsWith("!")) {
+      if (line.length > MAX_LINE) {
+        // No es una regla de verdad, y analizarla podría no acabar nunca
+        if (line.startsWith("!")) {
+          this.want("*");
+        }
+      } else if (line.startsWith("!")) {
         this.want(line.slice(1).trim().replace(/\/+$/, "").split("/").pop() || "*");
       } else if (names.length < MAX_RULES && /^\/?[\w.@+-]+\/?$/.test(line)) {
         names.push(line.replace(/\/$/, ""));
@@ -59,6 +55,11 @@ class Folders {
   enters(name: string, ignored: string[]): boolean {
     return !(this.skip(name) || ignored.includes(name) || ignored.includes(`/${name}`)) || [...this.wanted].some((pattern) => wildcardMatch(pattern, name.toLowerCase()));
   }
+}
+
+// En Windows, una carpeta de OneDrive sale en la lista como si fuera un enlace
+function isFolder(dir: string, entry: fs.Dirent): boolean {
+  return entry.isDirectory() || (process.platform === "win32" && entry.isSymbolicLink() && fs.lstatSync(path.join(dir, entry.name), { throwIfNoEntry: false })?.isDirectory() === true);
 }
 
 // Lo que vale para una carpeta y las de debajo: los nombres que se descartan y si están en un repositorio
@@ -97,7 +98,7 @@ async function walk(root: string, folders: Folders, start: Scope, visit: (dir: s
     // Las que empiezan por / solo valen aquí
     const below = seen === above ? above : { repo: seen.repo, ignored: seen.ignored.filter((name) => !name.startsWith("/")) };
     for (const entry of entries) {
-      if (entry.isDirectory() && entry.name !== ".git" && folders.enters(entry.name, seen.ignored)) {
+      if (isFolder(dir, entry) && entry.name !== ".git" && folders.enters(entry.name, seen.ignored)) {
         pending.push({ dir: path.join(dir, entry.name), above: below });
       }
     }
@@ -118,7 +119,7 @@ export function oddForGit(root: string, heavy: string[]): Promise<string | null>
     const ignored = [...above.ignored];
     for (const name of [".gitignore", ".gitattributes"]) {
       const file = path.join(dir, name);
-      const size = names.has(name) ? sizeOf(file) : 0;
+      const size = names.has(name) ? regularSize(file) : 0;
       total += size ?? 0;
       if (size === null || total > MAX_GIT_FILE) {
         return { odd: `${shown(root, file)} no es un fichero normal o es enorme` };
@@ -158,7 +159,7 @@ export async function oddForSearch(root: string, options: { single?: boolean; in
     const ignored = own ? [] : [...above.ignored];
     const files = [".gitignore", ".ignore", ".rgignore"].filter((name) => names.has(name)).map((name) => path.join(dir, name));
     for (const file of [...files, ...(own ? excludeFiles(dir, root) : [])]) {
-      const size = sizeOf(file);
+      const size = regularSize(file);
       total += size ?? 0;
       if (size === null || total > MAX_SEARCH_IGNORES) {
         return { odd: `${shown(root, file)} no es un fichero normal o es enorme` };

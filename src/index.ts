@@ -660,12 +660,12 @@ async function main() {
     // Sin configuración también vale: es lo que deja arrancar los servidores de lenguaje que ejecutan código de la carpeta y usar
     // su git sin preguntar cuando puede ejecutar programas
     if (!trust.fingerprint) {
-      trustProject(root, trust);
+      trustProject(root, trust, { git: true });
       ui.info("Hecho: confías en esta carpeta. vipcode arrancará también los servidores de lenguaje que ejecutan código de ella (rust-analyzer, gopls, pyright…) y usará su git sin preguntarte, aunque pueda ejecutar programas.");
       return;
     }
     showTrust(trust);
-    trustProject(root, trust);
+    trustProject(root, trust, { git: true });
     ui.info("Hecho: vipcode usará esa configuración en esta carpeta, los servidores de lenguaje que ejecutan código de ella y su git, aunque pueda ejecutar programas. Si la configuración cambia, te volverá a preguntar.");
     return;
   }

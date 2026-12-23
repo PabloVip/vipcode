@@ -4,13 +4,15 @@
 // show)? Un proyecto descargado puede traer la suya, y esos comandos se aprueban solos. Si no es claramente un repositorio
 // normal, se pregunta
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { runGit } from "./commit.js";
 import { MAX_GIT_FILE, findGitFolder, oddGitDir, realPath, samePath } from "./git-folder.js";
 import { isInside, realInside } from "./paths.js";
 import { shellWords, splitCommand } from "./permissions.js";
-import { readRegular } from "./readfile.js";
+import { readRegular, regularSize } from "./readfile.js";
 import { showLine } from "./sanitize.js";
+import { projectTrust } from "./trust.js";
 
 // Lo que puede llevar la configuración de un repositorio, como «sección.nombre=valor» (sin lo que va entre comillas en la
 // sección: el nombre del remoto, de la rama…). Es una lista de lo que se deja pasar y no de lo que se prohíbe: cada versión
@@ -18,16 +20,16 @@ import { showLine } from "./sanitize.js";
 // Están también las que ejecutan algo pero no al mirar (alias, editor, merge.*.driver…), porque son de lo más normal
 const NORMAL = [
   // Secciones en las que nada se ejecuta al mirar el repositorio
-  /^(user|author|committer|branch|url|alias|advice|color|column|pull|push|fetch|rebase|commit|tag|log|status|init|i18n|index|pack|rerere|stash|checkout|worktree|merge|mergetool|difftool|guitool|gui|gitk|submodule|format|pretty|apply|am|blame|grep|notes|gc|maintenance|feature|receive|transfer|sendemail|interactive|trailer|extensions|fsmonitor|clean|clone|fsck|help|pager|revert|review|safe|sequence|uploadpack|versionsort)\./,
+  /^(user|author|committer|branch|url|alias|advice|color|column|pull|push|fetch|rebase|commit|tag|log|status|init|i18n|index|pack|rerere|stash|checkout|worktree|merge|mergetool|difftool|guitool|gui|gitk|submodule|format|pretty|apply|am|blame|grep|notes|gc|maintenance|feature|receive|transfer|sendemail|interactive|trailer|extensions|fsmonitor|clean|clone|fsck|help|pager|revert|review|safe|sequence|uploadpack|versionsort|commitgraph|splitindex|bash|spice)\./,
   // Menos lo que escribe en el fichero que diga (las cookies) o manda la conexión a otro servidor
   /^http\.(?!(cookiefile|savecookies|curloptresolve)=)/,
   // De otros programas. Ninguna sección ni opción de git lleva un guion
   /^(svn|github|gitlab|hub|gitflow|gitbutler|gitreview|tgit|bugtraq|magit|forge|[a-z0-9]+-[a-z0-9-]+)\./,
   /^(core|remote|diff)\.[a-z0-9]+-[a-z0-9-]+=/,
-  /^core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|protecthfs|protectntfs|symlinks|autocrlf|eol|safecrlf|checkroundtripencoding|hidedotfiles|longpaths|fscache|quotepath|untrackedcache|preloadindex|trustctime|checkstat|ignorestat|sparsecheckout|sparsecheckoutcone|splitindex|commitgraph|multipackindex|compression|loosecompression|bigfilethreshold|deltabasecachelimit|packedgitlimit|packedgitwindowsize|sharedrepository|attributesfile|excludesfile|whitespace|commentchar|commentstring|abbrev|notesref|fsync|fsyncmethod|fsyncobjectfiles|warnambiguousrefs|hookspath|editor|pager)=/,
+  /^core\.(repositoryformatversion|usereplacerefs|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|protecthfs|protectntfs|symlinks|autocrlf|eol|safecrlf|checkroundtripencoding|hidedotfiles|longpaths|fscache|quotepath|untrackedcache|preloadindex|trustctime|checkstat|ignorestat|sparsecheckout|sparsecheckoutcone|splitindex|commitgraph|multipackindex|compression|loosecompression|bigfilethreshold|deltabasecachelimit|packedgitlimit|packedgitwindowsize|sharedrepository|attributesfile|excludesfile|whitespace|commentchar|commentstring|abbrev|notesref|fsync|fsyncmethod|fsyncobjectfiles|warnambiguousrefs|hookspath|editor|pager)=/,
   // El vigilante de ficheros que trae git, no un programa
   /^core\.fsmonitor=(true|false|yes|no|on|off|0|1|)$/i,
-  /^remote\.(url|pushurl|fetch|push|mirror|prune|prunetags|tagopt|skipdefaultupdate|skipfetchall|followremotehead|serveroption|proxy|proxyauthmethod|lfsurl|lfspushurl)=/,
+  /^remote\.(url|pushurl|fetch|push|mirror|prune|prunetags|tagopt|skipdefaultupdate|skipfetchall|followremotehead|serveroption|proxy|proxyauthmethod|lfsurl|lfspushurl|pushdefault)=/,
   // Con lo que git se conecta a un remoto. Mirando solo se conecta en un clon parcial, y ese se pregunta siempre
   /^(core\.(sshcommand|gitproxy|askpass)|remote\.(uploadpack|receivepack|vcs)|credential\.[a-z]+|protocol\.[a-z]+|ssh\.variant)=/,
   /^diff\.(algorithm|autorefreshindex|colormoved|colormovedws|context|dirstat|ignoresubmodules|indentheuristic|interhunkcontext|mnemonicprefix|noprefix|srcprefix|dstprefix|orderfile|relative|renamelimit|renames|statgraphwidth|statnamewidth|suppressblankempty|wserrorhighlight|tool|guitool|xfuncname|funcname|wordregex|binary|cachetextconv)=/,
@@ -48,6 +50,8 @@ const QUIET = { args: ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=f
 
 // Las que dicen qué fichero leer: si no es uno normal de dentro del repositorio, git enseñaría lo de fuera o no acabaría de leerlo
 const FILES = /^(core\.(attributesfile|excludesfile)|diff\.orderfile)=/;
+// Las de firmas suelen estar en tu carpeta personal, y no se enseñan: basta con que se puedan leer
+const SIGNERS = /^gpg\.(allowedsignersfile|revocationfile)=/;
 
 // Submódulos que se miran como mucho, y cuántos a la vez: cada uno son tres órdenes de git
 const MAX_REPOS = 300;
@@ -121,7 +125,7 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
       if (other.code !== 0 || other.stdout.trim() !== gitDir) {
         return "core.worktree";
       }
-    } else if (!NORMAL.some((pattern) => pattern.test(text)) || (FILES.test(text) && !ownFile(top, value))) {
+    } else if (!NORMAL.some((pattern) => pattern.test(text)) || (FILES.test(text) && !ownFile(top, value)) || (SIGNERS.test(text) && !readable(top, value))) {
       return showLine(key).slice(0, 80);
     }
   }
@@ -160,8 +164,12 @@ function ownFile(top: string, value: string): boolean {
   if (value === "" || !fs.existsSync(file)) {
     return true;
   }
-  const stat = fs.statSync(file);
-  return stat.isFile() && stat.size <= MAX_GIT_FILE && realInside(file, top);
+  return !fs.statSync(file).isDirectory() && readable(top, value) && realInside(file, top);
+}
+
+function readable(top: string, value: string): boolean {
+  const size = regularSize(path.resolve(top, value.replace(/^~(?=[/\\]|$)/, os.homedir())));
+  return !/^(~[^/\\]|%)/.test(value) && size !== null && size <= MAX_GIT_FILE;
 }
 
 // «filter.lfs.clean\ngit-lfs clean» → filter.clean=git-lfs clean. Una opción sin valor es «true»
@@ -183,8 +191,20 @@ function hasGitEntry(dir: string): boolean {
   }
 }
 
-// Lo mismo para un comando, en todas las carpetas en las que usa git: la suya y las que nombre con cd o con «git -C»
-export async function commandGitRisk(command: string, cwd: string): Promise<string | null> {
+// ¿Has dicho que te fías del git de esta carpeta? Vale lo que hayas dicho del proyecto («root») si está dentro de él; si no, lo que
+// hayas dicho de ella: confiar en un proyecto no es confiar en otro al que se llegue con cd
+export function trustsGit(root: string, folder: string): boolean {
+  const real = realPath(folder);
+  if (isInside(real, realPath(root)) && projectTrust(root).gitTrusted) {
+    return true;
+  }
+  const top = findGitFolder(real)?.top;
+  return [real, top].some((dir) => dir !== undefined && projectTrust(dir).gitTrusted);
+}
+
+// Lo mismo que gitRisk para un comando, en todas las carpetas en las que usa git: la suya y las que nombre con cd o con «git -C».
+// Con «root», menos en las que ya has dicho que te fías
+export async function commandGitRisk(command: string, cwd: string, root?: string): Promise<string | null> {
   if (!/\bgit\b/i.test(command)) {
     return null;
   }
@@ -212,7 +232,7 @@ export async function commandGitRisk(command: string, cwd: string): Promise<stri
   }
   for (const folder of folders) {
     const risk = await gitRisk(folder);
-    if (risk) {
+    if (risk && !(root !== undefined && trustsGit(root, folder))) {
       return risk;
     }
   }

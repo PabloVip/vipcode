@@ -35,6 +35,9 @@ export interface ProjectTrust {
   // falta para lo que ejecuta código del proyecto aunque no venga en su configuración, como los servidores de lenguaje
   // que cargan sus dependencias (rust-analyzer y los build.rs, por ejemplo)
   folderTrusted: boolean;
+  // true si además has dicho que te fías de su git, que puede ejecutar programas: solo con «vipcode trust». Al abrir la carpeta se te
+  // pregunta por su configuración de vipcode, y decir que sí a eso no es decir que sí a lo demás
+  gitTrusted: boolean;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -62,10 +65,16 @@ function markdownFiles(root: string, dirs: string[]): string[] {
   return files;
 }
 
-function readStore(): Record<string, { fingerprint: string; date: string }> {
+interface TrustEntry {
+  fingerprint: string;
+  date: string;
+  git?: boolean;
+}
+
+function readStore(): Record<string, TrustEntry> {
   try {
     const data = JSON.parse(fs.readFileSync(TRUST_PATH, "utf8"));
-    return isObject(data) ? (data as Record<string, { fingerprint: string; date: string }>) : {};
+    return isObject(data) ? (data as Record<string, TrustEntry>) : {};
   } catch {
     return {};
   }
@@ -112,28 +121,30 @@ export function projectTrust(root: string): ProjectTrust {
   }
   const files = sources.map((source) => source.file);
   if (unreadable.length > 0) {
-    return { files, sources, unreadable, fingerprint: null, trusted: false, folderTrusted: false };
+    return { files, sources, unreadable, fingerprint: null, trusted: false, folderTrusted: false, gitTrusted: false };
   }
   const entry = readStore()[key(root)];
   if (files.length === 0) {
     // Si ya no trae configuración, la confianza que diste sigue valiendo: quitarla no la hace más peligrosa
-    return { files, sources, unreadable, fingerprint: null, trusted: true, folderTrusted: entry !== undefined };
+    return { files, sources, unreadable, fingerprint: null, trusted: true, folderTrusted: entry !== undefined, gitTrusted: entry?.git === true };
   }
   const parts = sources.map((source) => `${source.file}\u0000${source.text}`);
   const fingerprint = crypto.createHash("sha256").update(parts.join("\u0000\u0000")).digest("hex");
   // Si la configuración ha cambiado desde que confiaste, tampoco vale para la carpeta hasta que vuelvas a confiar
   const trusted = entry?.fingerprint === fingerprint;
-  return { files, sources, unreadable, fingerprint, trusted, folderTrusted: trusted };
+  return { files, sources, unreadable, fingerprint, trusted, folderTrusted: trusted, gitTrusted: trusted && entry?.git === true };
 }
 
 // Confías en la carpeta y en la configuración que trae tal como la has visto: si cambia después, no vale y se te vuelve
 // a preguntar. Sin configuración, se apunta igual (con la huella vacía): es confiar en la carpeta
-export function trustProject(root: string, seen: ProjectTrust = projectTrust(root)): ProjectTrust {
+// «git»: si te fías también de su git. Si ya lo habías dicho, sigue valiendo
+export function trustProject(root: string, seen: ProjectTrust = projectTrust(root), options: { git?: boolean } = {}): ProjectTrust {
   const store = readStore();
-  store[key(root)] = { fingerprint: seen.fingerprint ?? "", date: new Date().toISOString() };
+  const git = options.git === true || store[key(root)]?.git === true;
+  store[key(root)] = { fingerprint: seen.fingerprint ?? "", date: new Date().toISOString(), ...(git ? { git } : {}) };
   ensureHomeDir();
   writeFileAtomic(TRUST_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
-  return { ...seen, trusted: true, folderTrusted: true };
+  return { ...seen, trusted: true, folderTrusted: true, gitTrusted: git };
 }
 
 export function untrustProject(root: string): boolean {

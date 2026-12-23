@@ -107,7 +107,7 @@ function gitignoredNames(root: string): { anywhere: Set<string>; atRoot: Set<str
   const text = readRegular(path.join(root, ".gitignore"), 1024 * 1024, false) || "";
   for (const raw of text.split(/\r?\n/).slice(0, 1000)) {
     const line = raw.trim();
-    if (line === "" || line.startsWith("#") || line.startsWith("!") || /[*?[\]\\]/.test(line)) {
+    if (line === "" || line.length > 1000 || line.startsWith("#") || line.startsWith("!") || /[*?[\]\\]/.test(line)) {
       continue;
     }
     const rooted = line.startsWith("/");

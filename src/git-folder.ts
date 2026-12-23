@@ -13,6 +13,9 @@ import { showLine } from "./sanitize.js";
 export const MAX_GIT_FILE = 16 * 1024 * 1024;
 const MAX_POINTER = 1024 * 1024;
 const MAX_ENTRIES = 100_000;
+// Objetos sueltos: solo se mira qué son, y en un repositorio sin compactar puede haber muchos
+const MAX_LOOSE = 200_000;
+const TOO_MANY = "tiene demasiados ficheros para mirarlos";
 // Los que no lee enteros, o no lee (.git/tags es de ctags)
 const BIG = /^(index|tags|sharedindex\..*)$/;
 const TREES = ["refs", "logs", "info", "reftable", "rebase-merge", "rebase-apply", "sequencer"];
@@ -60,7 +63,12 @@ export function gitFolder(top: string): GitFolder | null {
   const entry = path.join(top, ".git");
   const stat = kind(entry);
   if (stat?.isFile()) {
-    const target = /^gitdir: ([^]*?)[\r\n]*$/.exec(readRegular(entry, MAX_POINTER, false) || "")?.[1];
+    const text = readRegular(entry, MAX_POINTER, false) || "";
+    let end = text.length;
+    while (end > 0 && /[\r\n]/.test(text[end - 1])) {
+      end--;
+    }
+    const target = text.startsWith("gitdir: ") ? text.slice("gitdir: ".length, end) : "";
     const dir = target ? realPath(path.resolve(top, target)) : "";
     return dir && kind(path.join(dir, "HEAD")) ? { top, dir, linked: true, odd: oddGitDir(dir) } : null;
   }
@@ -107,12 +115,21 @@ function oddRepo(dir: string, budget: { left: number }): string | null {
       return odd;
     }
   }
-  return oddObjects(path.join(dir, "objects"), budget, 0);
+  return oddObjects(path.join(dir, "objects"), budget, 0, new Set());
 }
 
-// Los objetos no se recorren: qué es cada carpeta, y la que dice en qué otras hay más (git clone --shared o --reference)
-function oddObjects(dir: string, budget: { left: number }, depth: number): string | null {
-  const odd = oddEntries(dir, budget, {}) ?? oddEntries(path.join(dir, "pack"), budget, { big: /./ }) ?? oddEntries(path.join(dir, "info"), budget, { big: /^commit-graph/, deep: true });
+// De los objetos no se mira lo que ocupan, solo que sean ficheros; y la lista que dice en qué otras carpetas hay más (git clone
+// --shared o --reference)
+function oddObjects(dir: string, budget: { left: number }, depth: number, seen: Set<string>): string | null {
+  // Una lista puede repetir carpetas, o nombrarse a sí misma, para no acabar nunca
+  if (seen.has(dir)) {
+    return null;
+  }
+  seen.add(dir);
+  if (--budget.left < 0) {
+    return TOO_MANY;
+  }
+  const odd = oddEntries(dir, budget, {}) ?? oddEntries(path.join(dir, "pack"), budget, { big: /./ }) ?? oddEntries(path.join(dir, "info"), budget, { big: /^commit-graph/, deep: true }) ?? oddLoose(dir);
   // git tampoco sigue más allá de cinco
   if (odd || depth > 5) {
     return odd;
@@ -121,9 +138,20 @@ function oddObjects(dir: string, budget: { left: number }, depth: number): strin
     if (line.startsWith('"')) {
       return "objects/info/alternates no se entiende";
     }
-    const other = line && !line.startsWith("#") ? oddObjects(path.resolve(dir, line), budget, depth + 1) : null;
+    const other = line && !line.startsWith("#") ? oddObjects(path.resolve(dir, line), budget, depth + 1, seen) : null;
     if (other) {
       return other;
+    }
+  }
+  return null;
+}
+
+function oddLoose(dir: string): string | null {
+  const budget = { left: MAX_LOOSE };
+  for (const name of names(dir).filter((folder) => /^[0-9a-f]{2}$/i.test(folder))) {
+    const odd = oddEntries(path.join(dir, name), budget, { big: /./ });
+    if (odd) {
+      return odd;
     }
   }
   return null;
@@ -139,10 +167,12 @@ function oddEntries(dir: string, budget: { left: number }, options: { big?: RegE
   } catch (err) {
     return ["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code || "") ? null : said(dir, "no se puede leer");
   }
-  for (const entry of entries) {
-    const file = path.join(dir, entry.name);
+  for (const listed of entries) {
+    const file = path.join(dir, listed.name);
+    // En Windows, lo que está en OneDrive sale en la lista como si fuera un enlace: se mira de verdad
+    const entry = listed.isDirectory() || listed.isFile() ? listed : (kind(file) ?? listed);
     if (--budget.left < 0) {
-      return "tiene demasiados ficheros para mirarlos";
+      return TOO_MANY;
     }
     if (entry.isDirectory()) {
       const odd = options.deep ? oddEntries(file, budget, options) : null;
@@ -151,10 +181,10 @@ function oddEntries(dir: string, budget: { left: number }, options: { big?: RegE
       }
     } else if (!entry.isFile()) {
       // Un socket no se puede leer como un fichero: el vigilante de git deja ahí el suyo
-      if (!entry.isSocket() && !options.links?.test(entry.name)) {
+      if (!entry.isSocket() && !options.links?.test(listed.name)) {
         return said(file, entry.isSymbolicLink() ? "es un enlace" : "no es un fichero normal");
       }
-    } else if (!options.big?.test(entry.name) && (kind(file)?.size ?? 0) > MAX_GIT_FILE) {
+    } else if (!options.big?.test(listed.name) && (kind(file)?.size ?? 0) > MAX_GIT_FILE) {
       return said(file, "ocupa demasiado");
     }
   }

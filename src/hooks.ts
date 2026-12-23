@@ -9,7 +9,6 @@ import { spawnGroup, watchChild } from "./process.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { commandShell, decodeClixml, withoutSecrets } from "./shell.js";
 import { gitSafetyEnv, truncate } from "./tools.js";
-import { projectTrust } from "./trust.js";
 
 // Hooks: comandos de tu configuración que vipcode ejecuta solo en ciertos momentos. Se lanzan como los de bash (misma
 // shell, en la carpeta del proyecto, con todo lo que lancen parado si se pasan de tiempo), pero sin tus claves en el
@@ -197,8 +196,8 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
 // Un hook con git («git status» al empezar) en un proyecto cuyo .git puede ejecutar programas no se ejecuta hasta que confías
 // en la carpeta: los hooks se ejecutan solos, sin que haya a quién preguntar
 async function blockedByGit(hook: HookConfig, run: HookRun): Promise<HookResult | null> {
-  const risk = await commandGitRisk(hook.command, run.root);
-  if (!risk || projectTrust(run.root).folderTrusted) {
+  const risk = await commandGitRisk(hook.command, run.root, run.root);
+  if (!risk) {
     return null;
   }
   const output = `No se ha ejecutado: usa git, y el de esta carpeta puede ejecutar programas (${risk}). Si te fías de ella, cierra vipcode y escribe «vipcode trust».`;
