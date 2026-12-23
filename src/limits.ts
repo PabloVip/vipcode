@@ -150,7 +150,7 @@ export function limitsReport(router: Router, now = Date.now()): string {
     const label = provider.label || provider.name;
     const slots = router.slots.filter((slot) => slot.provider === provider);
     const usage = day.providers[provider.name];
-    const shown = slots.filter((slot) => (usage?.models[slot.model.id] || 0) > 0 || pausedUntil(router, slot, now) || router.limits[slot.key]);
+    const shown = slots.filter((slot) => (usage?.models[slot.model.id] || 0) > 0 || pausedUntil(router, slot, now) || router.faultUntil(slot.key, now) || router.limits[slot.key]);
     if (!usage && shown.length === 0) {
       unused.push(label);
       continue;
@@ -183,6 +183,10 @@ export function limitsReport(router: Router, now = Date.now()): string {
         if (until) {
           parts.push(pc.yellow(`en pausa hasta ${clock(until, now)}`));
         }
+      }
+      const fault = router.faultUntil(slot.key, now);
+      if (fault) {
+        parts.push(pc.yellow(`en pausa hasta ${clock(fault, now)} (falla una y otra vez)`));
       }
       const tokens = fromHeaders(router.limits[slot.key]?.tokens, now, " tokens");
       if (tokens) {

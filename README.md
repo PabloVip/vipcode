@@ -116,7 +116,8 @@ vipcode calcula lo que te cuesta cada llamada con los precios oficiales de Anthr
 
 vipcode empieza por los mejores modelos gratis que tienes disponibles y va cambiando de uno a otro según haga falta:
 
-- **Límites.** Cuando un modelo llega al límite de su plan gratis, lo deja en pausa hasta que vuelve (lo que diga el proveedor, o hasta el día siguiente si es un límite diario) y sigue con el siguiente. Las pausas se recuerdan aunque cierres vipcode.
+- **Límites.** Cuando un modelo llega al límite de su plan gratis, lo deja en pausa hasta que vuelve (lo que diga el proveedor, o hasta el día siguiente si es un límite diario) y sigue con el siguiente. Las pausas se recuerdan aunque cierres vipcode. Si el proveedor dice que tarda más de una hora sin decir que sea un límite diario, vipcode te dice cuándo vuelve según él, pero lo prueba antes (a los 10 minutos, y cada vez más tarde si repite lo mismo, como mucho una vez al día): muchos límites son por IP y se acaban al cambiar de red.
+- **Modelos que fallan.** Si un modelo da un error raro o contesta vacío y otro sí puede con la misma petición, el problema es suyo: a la segunda vez seguida lo aparta 5 minutos, y más cada vez que siga fallando (15, 45, una hora), hasta que conteste bien. Te lo dice, sobre todo si es uno de tus favoritos o el fijado con `/model`, y lo usa igualmente si no queda otro. Si no contesta ninguno, el problema puede ser la petición y no aparta a nadie.
 - **Saturados.** Si un proveedor dice que el modelo está saturado (el famoso error 503), lo deja descansar un par de minutos y usa otro mientras tanto.
 - **Lentos.** Si un modelo no empieza a contestar en unos 40 segundos (60 en Gemini, que suele tardar más; algo más con conversaciones largas), prueba otro y se acuerda de que es lento para ponerlo detrás. Si ya ha empezado a contestar, se le espera.
 - **Proveedores caídos.** Si dos modelos distintos del mismo proveedor no responden en pocos minutos, lo que falla es el proveedor: lo pausa entero 5 minutos y sigue enseguida con otros, en vez de esperar a cada uno de sus modelos.
@@ -128,7 +129,7 @@ vipcode empieza por los mejores modelos gratis que tienes disponibles y va cambi
 
 Para una tarea compleja puede que prefieras que no entre cualquier modelo: con **`/favoritos`** eliges con cuáles trabajar y solo se usan esos, también para los subagentes y los resúmenes (en el orden de tu lista; solo lo que fijes en `models` se usa aunque no esté en ella). Si se agotan, vipcode espera si vuelven pronto y, si no, para y te dice cuándo vuelven, en vez de pasarle tu tarea a otro modelo; `/favoritos off` usa todos durante esa sesión. Mejor 3 modelos o más, de al menos 2 proveedores: el cupo gratis se acaba antes cuantos menos sean.
 
-`/models` enseña cada modelo con su estado (disponible, en pausa hasta…, lento, atascado) y un ♥ en tus favoritos, `/model <proveedor/modelo>` fija uno (también para los resúmenes y los subagentes, salvo lo que fijes en `models`) y `/model auto` vuelve a la rotación. En la [configuración](#configuración), `order` pone primero los que prefieras.
+`/models` enseña cada modelo con su estado (disponible, en pausa hasta…, falla, lento, atascado) y un ♥ en tus favoritos, `/model <proveedor/modelo>` fija uno (también para los resúmenes y los subagentes, salvo lo que fijes en `models`) y `/model auto` vuelve a la rotación. En la [configuración](#configuración), `order` pone primero los que prefieras.
 
 ## Conversaciones largas
 
@@ -212,7 +213,7 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/procesos [parar [id]]` | Lo que el agente ha dejado en segundo plano, como unas pruebas largas: verlo, pararlo y ver cómo acabaron los que han terminado hace poco |
 | `/mcp [login\|logout <servidor>]`, `/lsp` | Estado de los servidores MCP y de lenguaje; iniciar o cerrar sesión en los MCP que lo piden |
 | `/yolo [on\|off]` | Aprobar todo sin preguntar durante la sesión (menos leer ficheros con secretos y escribir en la configuración de git) |
-| `/reset-limits` | Olvidar las pausas guardadas de los proveedores |
+| `/reset-limits` | Olvidar las pausas guardadas (por límites y de los modelos que fallan) |
 | `/update` | Actualizar vipcode |
 | `/init` | Crea o mejora `AGENTS.md` con las instrucciones del proyecto |
 | `/review` | Revisa los cambios sin confirmar (sin tocar nada) |
