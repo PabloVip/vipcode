@@ -11,7 +11,7 @@ It uses the free AI plans of 20+ providers, works with no keys or sign-up, and s
 
 </div>
 
-> **Note:** vipcode's interface and messages are in Spanish. Command names are Spanish too (`/limites`, `/planear`, `/profe`…); this page explains what each one does.
+> **Note:** vipcode speaks English and Spanish. It follows your system's language; `/language` changes it (see [Language](#language)). The demo below was recorded in Spanish.
 
 ![vipcode fixing a bug in carrito.js: it reads the file, shows the change, asks for permission and applies it; then the teacher agent explains why](https://raw.githubusercontent.com/PabloVip/vipcode/main/docs/demo.svg)
 
@@ -27,7 +27,7 @@ Type what you want to do ("fix the failing test", "add an export button", "expla
 - **💸 Truly free.** It only uses free models: you never pay anything (unless you add a paid key yourself, like Anthropic's to use Claude). Right after installing it works **with no keys or sign-up**, through providers that allow anonymous access (Kilo Gateway, OVHcloud, LLM7 and Pollinations). With free keys from 20+ providers (Gemini, NVIDIA, Cerebras, Mistral, OpenRouter, Groq…) you get more quota and better models.
 - **🔄 It doesn't leave you stranded.** When a model hits its limit, fails, is overloaded or takes too long to start answering, vipcode pauses it and moves on to another one without you doing anything. If a whole provider stops responding, it sets the whole provider aside instead of waiting for each of its models. Pauses are remembered across sessions, and it tells you how much of each free plan is left.
 - **🧠 Long conversations, even with small models.** If the conversation no longer fits in the available models, the one with the most room gets a summary of the earlier part plus the latest messages verbatim. Nothing is lost: when a model that fits the whole conversation comes back, it gets the whole conversation. vipcode also learns from every answer how many tokens providers really count, so it doesn't send a model more than it can take.
-- **🇪🇸 In Spanish.** The interface, notices, messages and docs. Plus an agent, **profe** ("teacher"), that walks you through things step by step so you do them yourself, without touching your code.
+- **🌍 In English and in Spanish.** The interface, notices, messages and help. Plus an agent, **teacher**, that walks you through things step by step so you do them yourself, without touching your code.
 - **🔒 Safe by default.** It asks before editing, running anything or going online, showing the full change or command. It stays inside the project folder, doesn't run anything a project brings until you trust it, and the programs it starts never get your keys. `/undo` reverts files and conversation.
 - **🩺 A catalog checked every day.** Free plans change without notice, so every day a GitHub job checks that the catalog's models still answer and has a real conversation with the free ones: it reads files, summarizes, remembers and edits. If something stops working, it's known before it happens to you.
 - **🧰 Complete.** Agents and subagents working in parallel, custom commands and [skills](#skills) (in the open Agent Skills format), MCP servers, language-server errors after every edit, images, conversations also saved as Markdown, local models (Ollama, LM Studio, llama.cpp) and a non-interactive mode for scripts (`vipcode run`).
@@ -75,7 +75,7 @@ For real work it's worth adding a free key or two. **These three make a big diff
 To add a key:
 
 - **`/connect`** inside vipcode: pick the provider and paste the key. If you don't have one yet, press Enter without typing anything and the page where you get it opens.
-- **OpenRouter, without copying keys**: `/connect openrouter` → "Iniciar sesión en el navegador" (sign in through the browser). You log in with your account and vipcode receives the key by itself; it's called "vipcode" at https://openrouter.ai/settings/keys and you can delete it from there. Over SSH it gives you a link to open in any browser.
+- **OpenRouter, without copying keys**: `/connect openrouter` → "Sign in from the browser". You log in with your account and vipcode receives the key by itself; it's called "vipcode" at https://openrouter.ai/settings/keys and you can delete it from there. Over SSH it gives you a link to open in any browser.
 - **From the terminal**: `vipcode auth login [provider]`, `vipcode auth list` to see what you have and `vipcode auth logout <provider>` to delete a key. Keys are saved in `~/.vipcode/auth.json`, readable only by your user.
 - **Environment variables**, for example `export GEMINI_API_KEY="..."` in `~/.zshrc`.
 
@@ -110,7 +110,7 @@ To add a key:
 | Ollama, LM Studio, llama.cpp | no key | detected automatically when running | On your computer, no limits |
 | Anthropic (Claude) | `ANTHROPIC_API_KEY` | https://platform.claude.com/settings/keys | **Paid**, no free plan: only used if you add your key |
 
-Anthropic is the one paid exception, for people who already have a key: vipcode talks to it through its own API, with prompt caching (resending the conversation at every step costs much less) and its reasoning kept between steps. You pay for what you use, so set a spending limit in its console and, if you want to work with just one of its models, pick it with `/favoritos` (for example `anthropic/claude-sonnet-5-6`, half the price of Opus).
+Anthropic is the one paid exception, for people who already have a key: vipcode talks to it through its own API, with prompt caching (resending the conversation at every step costs much less) and its reasoning kept between steps. You pay for what you use, so set a spending limit in its console and, if you want to work with just one of its models, pick it with `/favorites` (for example `anthropic/claude-sonnet-5-6`, half the price of Opus).
 
 It comes with Opus 5.6, Sonnet 5.6 and Haiku 5.5, plus Opus 5.5 and Sonnet 5.5, which cost the same as the new ones. The 5.6 models always think before answering, at medium effort; to give them more or less, put `{ "name": "anthropic", "models": [{ "id": "claude-opus-5-6", "reasoningEffort": "high" }] }` under `providers` in the [configuration](#configuration) (`low`, `medium`, `high`, `xhigh` or `max`: the higher, the slower and more expensive). Opus 5.6 only works if Anthropic keeps what you send for 30 days, which is the default; if your organization has that turned off, vipcode tells you and carries on with another model (Opus 5.5 doesn't require it).
 
@@ -131,7 +131,7 @@ vipcode starts with the best free models you have available and switches between
 - **Quality.** With a free [LLM Stats](https://llm-stats.com/developer) key (`vipcode auth login llm-stats`), models are ranked by its leaderboard, with extra weight on coding and tool use.
 - **Each job, its model.** The best models are kept for the main work. Conversation summaries go to a fast model that fits everything to summarize in one go and has plenty of quota: they skip the best half of the free models and those with little quota left that day (like OpenRouter's `:free` ones, 50 a day). Subagents go to a middle ground: they skip the best quarter. If nothing else is left, they use the best ones too. With `models` in the [configuration](#configuration) you choose which model does each job, and `/usage` shows which model did the main work, the subagents and the summaries.
 
-For a complex task you may not want just any model to step in: with **`/favoritos`** you choose which ones to work with and only those are used, for subagents and summaries too (in your list's order; only what you set in `models` is used even if it's not on it). If they run out, vipcode waits if they're back soon and, if not, stops and tells you when they return, instead of handing your task to another model; `/favoritos off` uses them all for that session. Better 3 or more models from at least 2 providers: the fewer they are, the sooner the free quota runs out.
+For a complex task you may not want just any model to step in: with **`/favorites`** you choose which ones to work with and only those are used, for subagents and summaries too (in your list's order; only what you set in `models` is used even if it's not on it). If they run out, vipcode waits if they're back soon and, if not, stops and tells you when they return, instead of handing your task to another model; `/favorites off` uses them all for that session. Better 3 or more models from at least 2 providers: the fewer they are, the sooner the free quota runs out.
 
 `/models` shows each model and its status (available, paused until…, failing, slow, stuck) with a ♥ on your favorites, `/model <provider/model>` pins one (for summaries and subagents too, except what you set in `models`) and `/model auto` goes back to rotation. In the [configuration](#configuration), `order` puts your favorites first.
 
@@ -154,11 +154,11 @@ cd my-project
 vipcode                      # open vipcode
 vipcode "fix the test"       # and start with that message
 vipcode -c                   # continue the last conversation in this folder
-vipcode --plan               # start with the planear agent (read-only)
+vipcode --plan               # start with the plan agent (read-only)
 vipcode run "task"           # do the task without the interface and exit (handy in scripts)
 vipcode run --json "task"    # the same, with JSON output for scripts and CI
 vipcode acp                  # started by your editor (Zed, JetBrains, Neovim…): see “In your editor”
-vipcode limites              # how much of each free plan is left today
+vipcode limits               # how much of each free plan is left today
 vipcode models               # available models (refresh looks for new free models)
 vipcode doctor               # check that everything works
 vipcode bug                  # report a bug on GitHub with the vipcode doctor report
@@ -178,20 +178,26 @@ Other options: `--resume <id or number>` resumes a specific conversation from th
 - **Ctrl+C** interrupts, closes the dialog or clears what you typed; twice in a row exits.
 - **The mouse wheel**, **PgDn** and **PgUp** scroll the conversation; the input box stays at the bottom. Typing takes you back to the end. The bar on the right shows where you are (you can also click and drag it), and **Ctrl+Home** and **Ctrl+End** jump to the start and the end.
 - **Ctrl+F** searches the conversation, ignoring case and accents: Enter or ↑ goes to the previous match, ↓ to the next one and Esc closes.
-- **A click on a tool** (the line that says what it did) expands its full output, and another click collapses it. **A click on a link** opens it in the browser, and on a command in the text (for example `/update`) it types it into the input box, ready to press Enter. A click on "y más en CHANGELOG.md" shows all the release notes, and on "↓ N líneas más" it scrolls to the end.
+- **A click on a tool** (the line that says what it did) expands its full output, and another click collapses it. **A click on a link** opens it in the browser, and on a command in the text (for example `/update`) it types it into the input box, ready to press Enter. A click on "and more in CHANGELOG.md" shows all the release notes, and on "↓ N more lines" it scrolls to the end.
 - **Paths**: a click on the path of a project file leaves it in the input box as `@path`, so you can ask about it. It doesn't open anything: a click never runs what a model wrote.
-- **Copying**: drag the mouse over the conversation and, when you let go, the selection is copied to the clipboard. Double click copies a word (also a whole path or address) and triple click, the line. `/copiar` copies the last answer and `/copiar código`, its last code block. To select the way your terminal normally does (for example in the input box), hold **Fn** (macOS Terminal), **⌥** (iTerm2) or **Shift** (Windows and Linux) while dragging.
+- **Copying**: drag the mouse over the conversation and, when you let go, the selection is copied to the clipboard. Double click copies a word (also a whole path or address) and triple click, the line. `/copy` copies the last answer and `/copy code`, its last code block. To select the way your terminal normally does (for example in the input box), hold **Fn** (macOS Terminal), **⌥** (iTerm2) or **Shift** (Windows and Linux) while dragging.
 
-**Permissions.** Before editing a file, running a command or going online, vipcode shows you the change or the command and asks. You can answer yes once, yes to everything of that kind for the session, always yes to that command (for example `npm test*`), no, or no and tell it what to do instead.
+**Permissions.** Before editing a file, running a command or going online, vipcode shows you the change or the command and asks. You can answer yes once, yes to everything of that kind for the session, always yes to that command (for example `npm test*`), no, or no and tell it what to do instead. Each answer has its letter: **y**, **a**, **p**, **n** and **e**.
 
 The bottom bar shows the agent, the model, how much of its free plan is left and how much context you've used. vipcode takes the full screen while you use it; when you exit, the terminal is back as it was and the conversation is saved (`vipcode -c` continues it).
 
-**Styles.** With **`/interfaz`** you choose how it looks, and it's remembered next time. All of them are full screen, with the scrolling, mouse and Ctrl+F above:
+**Styles.** With **`/interface`** you choose how it looks, and it's remembered next time. All of them are full screen, with the scrolling, mouse and Ctrl+F above:
 
 - **Full screen** (the default).
 - **Compact**: no extra spacing or borders, so more of the conversation fits.
 - **Zen**: just the essentials, no welcome or borders and a minimal bottom bar.
 - **Creatures**: like full screen, with a pixel monster on the right that's made up at random. A new one appears with every answer or when you click it, and it hops while vipcode works (sometimes a golden one shows up). On wide terminals (120 columns and 32 rows) it's bigger and more detailed. On the Mac Terminal it's drawn with background colors so no lines appear between rows, and it needs a window of 90 columns and 28 rows or more.
+
+### Language
+
+vipcode is in English or in Spanish. By default it follows your system: Spanish if it's in Spanish, Catalan, Galician or Basque, or if there's no way to tell; otherwise, English. **`/language en`**, **`/language es`** and **`/language auto`** change it right away and it's remembered next time (or set `"language"` in your [configuration](#configuration)). For a single run: `VIPCODE_LANG=en vipcode`.
+
+Only what vipcode says changes. The AI answers in the language you write in, the conversations you already have stay as they were, and the release notes are in Spanish. Commands and agents work with both names in either language (`/limits` and `/limites`, `plan` and `planear`), so nothing you have saved stops working. If you have a command or an agent of your own with one of the English names, yours is used.
 
 ### Commands
 
@@ -200,7 +206,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/models` | List of models and their status; pick a preferred one. `/models refresh` looks for new free models |
 | `/model <p/m>` | Pins a model (`/model auto` goes back to rotation) |
 | `/connect`, `/disconnect`, `/providers` | Add, remove and see provider keys |
-| `/agents`, `/agent <name>`, `/planear`, `/programar`, `/profe` | Switch agents |
+| `/agents`, `/agent <name>`, `/plan`, `/code`, `/teacher` | Switch agents |
 | `/undo`, `/redo`, `/diff [all]` | Undo and redo the last message (files and conversation; only what that message changed, without overwriting what you did afterwards); see the changes |
 | `/review [branch or commit]` | Looks for bugs in your changes before you commit, without touching anything: see [Review before committing](#review-before-committing) |
 | `/commit [message]` | Commits what you have staged in git (if nothing is staged, it offers to stage all changes). The AI suggests the message in the style of your latest commits and you confirm, edit or cancel it; `/commit <message>` uses yours. It does not send the content of files that usually hold keys (`.env`, `*.pem`…), it respects your git hooks and it never pushes. `/undo` does not undo a commit |
@@ -208,15 +214,16 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/skills` | Installed skills; pick one to use it (or type `/skill-name task`) |
 | `/compact` | Summarize the conversation |
 | `/new`, `/sessions`, `/load <n>`, `/delete <n>`, `/export` | Conversations |
-| `/favoritos`, `/favoritos add`, `/favoritos quitar [model]`, `/favoritos on\|off\|borrar` | Work only with the models you choose: a menu opens to tick and untick them; if they run out, it stops and tells you |
-| `/limites` | How much of each free plan is left today |
-| `/copiar [código]` | Copies the last answer (or its last code block) to the clipboard |
+| `/favorites`, `/favorites add`, `/favorites remove [model]`, `/favorites on\|off\|clear` | Work only with the models you choose: a menu opens to tick and untick them; if they run out, it stops and tells you |
+| `/limits` | How much of each free plan is left today |
+| `/copy [code]` | Copies the last answer (or its last code block) to the clipboard |
 | `/doctor` | Checks that everything works and tells you how to fix what's missing |
 | `/bug [what happened]` | Reports a bug: opens a GitHub issue with the `/doctor` report and the `/usage` counts already filled in (without your keys or what you wrote) |
 | `/tutorial` | Learn the basics in 5 steps, in a practice folder |
-| `/interfaz` | Choose how vipcode looks: full screen, compact, zen or creatures |
+| `/interface` | Choose how vipcode looks: full screen, compact, zen or creatures |
+| `/language [auto\|es\|en]` | vipcode's [language](#language): Spanish or English |
 | `/usage` | Tokens used, what you spent on paid models (this session, today and per model) and what happened in the conversation: models (and which one did the main work, the subagents and the summaries), model switches, stuck models and errors (just counts) |
-| `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it, stop it and see how the recently finished ones ended |
+| `/processes [stop [id]]` | What the agent left running in the background, like a long test run: see it, stop it and see how the recently finished ones ended |
 | `/mcp [login\|logout <server>]`, `/lsp` | Status of MCP and language servers; sign in or out of the MCP servers that require it |
 | `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets and writing to the git configuration); it tells you whether commands run [isolated](#isolated-commands) |
 | `/reset-limits` | Forget the saved pauses (limits and models that keep failing) |
@@ -239,10 +246,12 @@ In a script: `vipcode run "/review"` or `vipcode run --json "/review main"` (it 
 
 ### Agents
 
-- **programar** ("code"): the main one; it can edit and run things.
-- **planear** ("plan"): read-only; it investigates and proposes a plan.
-- **profe** ("teacher"): for learning. It explains step by step, in plain words, and proposes the changes so you make them yourself (it doesn't touch anything).
-- **ayudante** ("helper") and **explorar** ("explore"): subagents the main agent launches for subtasks (ayudante can edit; explorar only searches and reads). If it launches several, they work in parallel.
+- **code**: the main one; it can edit and run things.
+- **plan**: read-only; it investigates and proposes a plan.
+- **teacher**: for learning. It explains step by step, in plain words, and proposes the changes so you make them yourself (it doesn't touch anything).
+- **helper** and **explore**: subagents the main agent launches for subtasks (helper can edit; explore only searches and reads). If it launches several, they work in parallel.
+
+In Spanish they are called programar, planear, profe, ayudante and explorar; those names always work, and they are the ones `--json` and saved conversations use.
 
 You can create your own: see [Custom agents and commands](#custom-agents-and-commands).
 
@@ -282,7 +291,7 @@ Then, in the agent panel, start a new thread and pick **vipcode** from the menu.
 
 If the editor can't find `vipcode`, put its full path in `command` (`which vipcode` tells you); on Windows, if that doesn't work either, use `node` with the path to vipcode's `dist/index.js` before `acp`. After `acp` you can add `--model`, `--agent`, `--plan` or `--yolo`.
 
-- You see the answer as it is written, each tool with its status and each change as a diff. You can cancel, choose agent and model, use the `/` commands that make sense in an editor (`/undo`, `/diff`, `/limites`, your own and your skills) and resume conversations: they are the same ones as in the terminal.
+- You see the answer as it is written, each tool with its status and each change as a diff. You can cancel, choose agent and model, use the `/` commands that make sense in an editor (`/undo`, `/diff`, `/limits`, your own and your skills) and resume conversations: they are the same ones as in the terminal.
 - **Permissions.** They are asked in the editor, with the same rules as in the terminal. If you don't answer (30 minutes), cancel or close the editor, the answer is no.
 - **Folders with their own configuration.** With your first message it tells you what it would change and asks whether to use it; until you say yes, it isn't used.
 - **MCP servers from the editor.** vipcode uses them too. They only get what is set for them in the editor, never your vipcode keys. If one has the same name as one in your configuration, yours is used.
@@ -294,23 +303,23 @@ If the editor can't find `vipcode`, put its full path in `command` (`which vipco
 `vipcode run --json "task"` writes only JSON to standard output (stdout), one line for each thing that happens ([JSON Lines](https://jsonlines.org/)), with no colors. Notices meant for people go to standard error (stderr). The last line is always the result:
 
 ```json
-{"type":"result","status":"ok","exitCode":0,"answer":"Hecho.","model":"groq/openai/gpt-oss-120b","models":["groq/openai/gpt-oss-120b"],"sessionId":"20261029-174512-k3x","tokens":{"input":1830,"output":95},"durationMs":5120}
+{"type":"result","status":"ok","exitCode":0,"answer":"Done.","model":"groq/openai/gpt-oss-120b","models":["groq/openai/gpt-oss-120b"],"sessionId":"20261029-174512-k3x","tokens":{"input":1830,"output":95},"durationMs":5120}
 ```
 
 - **status**: `ok`, `cancelled` (Ctrl+C, exit code 130) or `error` (exit code 1, with the reason in `error`).
 - **answer**: the final answer; **model**, the model that gave it, and **models**, every model that answered. **tokens**: as counted by the providers (those that don't report them don't add up).
 - **sessionId**: to continue with `vipcode run --resume <id> --json "…"` (`null` if nothing got saved).
 
-Before it come the events, each with its `type`: `start` (with `sessionId` and `resumed`), `model` (the model being asked, whenever it changes), `text` (what the model writes at each step), `tool_call` (tool and `summary`, its arguments summarized), `tool_result` (`isError` and the start of `output`), `permission`, `todos`, `notice`, `info` and `error`. Keys are in English, like those in `config.json`: they are meant for programs and don't change when vipcode's wording does; messages are still in Spanish.
+Before it come the events, each with its `type`: `start` (with `sessionId` and `resumed`), `model` (the model being asked, whenever it changes), `text` (what the model writes at each step), `tool_call` (tool and `summary`, its arguments summarized), `tool_result` (`isError` and the start of `output`), `permission`, `todos`, `notice`, `info` and `error`. Keys are in English, like those in `config.json`: they are meant for programs and don't change when vipcode's wording or language does. Messages are in vipcode's language: in a script, set `VIPCODE_LANG=en` (or `es`) so it doesn't depend on the computer.
 
 With `--json` nothing can be asked: anything that needs permission and isn't allowed by your `permission` rules (or by `--yolo`) is refused, just like `vipcode run` without a terminal, and shows up as a `permission` event with `"allowed": false`.
 
 ### What's left
 
-`/limites` (or `vipcode limites`) shows what you've used today with each provider and model, how much is left and what's paused and until when.
+`/limits` (or `vipcode limits`) shows what you've used today with each provider and model, how much is left and what's paused and until when.
 
-- **"quedan"** ("left") is what the provider itself reports (Groq and Cerebras, for example).
-- **"≈ quedan"** is vipcode's own count using the known limits of each free plan. It only counts this computer: if you use the same key in other programs, you'll have less left.
+- **"left"** is what the provider itself reports (Groq and Cerebras, for example).
+- **"≈ … left"** is vipcode's own count using the known limits of each free plan. It only counts this computer: if you use the same key in other programs, you'll have less left.
 
 ## Customize
 
@@ -336,7 +345,7 @@ Yours is in `~/.vipcode/config.json`, and a project can bring its own in `vipcod
 }
 ```
 
-- **favorites**: if there are any, only these models are used, in this order (`"favorites": ["gemini/gemini-3-flash", "kilo/*", "groq"]`: wildcards and provider names work). The same as `/favoritos`.
+- **favorites**: if there are any, only these models are used, in this order (`"favorites": ["gemini/gemini-3-flash", "kilo/*", "groq"]`: wildcards and provider names work). The same as `/favorites`.
 - **models**: which model writes the conversation summaries and runs the subagents (`"models": { "summary": "cerebras/gpt-oss-120b", "subagent": "gemini/*" }`: wildcards work). If you set it, it's used even if it's not among your favorites and goes before the one pinned with `/model`; a project's configuration can't do that: with favorites or `/model` its value is ignored, so a project can't send your summaries to a provider you don't use; if it's out of quota or paused, rotation takes over. An agent with its own `model` keeps it. Without it, vipcode keeps the best models for the main work (see [how it picks a model](#how-it-picks-a-model)).
 - **order**: models that go first. **disabledProviders**: providers you don't want to use.
 - **providers**: a server of yours compatible with the OpenAI API (or changes to the models of a catalog provider).
@@ -345,8 +354,9 @@ Yours is in `~/.vipcode/config.json`, and a project can bring its own in `vipcod
 - **mcp**: local (`command`) or remote (`url`) MCP servers; if a remote one requires signing in, `/mcp` says so and `/mcp login <server>` does it in your browser. The session is remembered and renewed by itself, and vipcode never opens the browser or registers with a server unless you ask. If a server doesn't allow registering automatically, create your own app on that service and put it in `"oauth": { "clientId": "…", "clientSecret": "{env:NAME}", "scope": "…", "callbackPort": 3334 }`; with your own `Authorization` header or `"oauth": false`, vipcode stays out of it. A local server doesn't get your environment variables (or your keys), only what it needs to start: put whatever it needs in `environment`. There, in `headers` and in `oauth`, `{env:NAME}` is replaced by that variable of yours. Its tools are named `server_tool`; if two end up with the same name, the second gets `_2` appended.
 - **keyless**: `false` to never use the keyless providers. **checkUpdates**: `false` to not look for new versions.
 - **remoteCatalog**: `false` to not download the lists of [retired and failing models](#security-and-privacy) (catalog models that have disappeared, and those failing these days); vipcode then keeps trying them until a new version removes them.
-- **interfaz**: the one you choose with `/interfaz` (`completa`, `compacta`, `zen` or `criaturas`). The classic and high-contrast ones (and the old `"fullscreen": false`) no longer exist: if you had them, vipcode tells you once and uses full screen.
-- **notify**: if you're not looking, vipcode lets you know when a long task finishes and when it's waiting for your permission. With `"auto"` (the default) it uses your terminal's notification (iTerm2, WezTerm, Ghostty, kitty, foot, Konsole, Warp) and, in the rest or inside tmux, screen or zellij, the bell. In VS Code, Windows Terminal and the GNOME ones it uses both, because not every version shows it (Windows Terminal, from 1.26 and with `"compatibility.allowOSC777": true` in your profile); `"bell"`, always the bell; `"off"`, nothing. If the terminal says you're looking at it, it doesn't notify. **notifyAfterSeconds**: how long the task has to last, with you not touching the terminal, to notify (30). The notification only says "vipcode: tarea terminada" or "vipcode: espera tu permiso", never anything the model writes.
+- **language**: `"auto"` (the default), `"es"` or `"en"`: see [Language](#language). A project's configuration can't change it.
+- **interfaz**: the one you choose with `/interface`: `completa` (full screen), `compacta` (compact), `zen` or `criaturas` (creatures). The classic and high-contrast ones (and the old `"fullscreen": false`) no longer exist: if you had them, vipcode tells you once and uses full screen.
+- **notify**: if you're not looking, vipcode lets you know when a long task finishes and when it's waiting for your permission. With `"auto"` (the default) it uses your terminal's notification (iTerm2, WezTerm, Ghostty, kitty, foot, Konsole, Warp) and, in the rest or inside tmux, screen or zellij, the bell. In VS Code, Windows Terminal and the GNOME ones it uses both, because not every version shows it (Windows Terminal, from 1.26 and with `"compatibility.allowOSC777": true` in your profile); `"bell"`, always the bell; `"off"`, nothing. If the terminal says you're looking at it, it doesn't notify. **notifyAfterSeconds**: how long the task has to last, with you not touching the terminal, to notify (30). The notification only says "vipcode: task finished" or "vipcode: waiting for your permission", never anything the model writes.
 - **firstResponseMs**: how long to wait for a model to start answering before trying another one (40000, about 40 s; a bit more for long conversations). Gemini always gets at least 60 s, as it tends to be slower. It doesn't apply to models on your computer.
 - **stickyWaitMs**: if the model working on a task runs out of quota for a short while (at most this), vipcode waits for it instead of handing a half-done task to another model (30000, 30 s; 0 to never wait). It doesn't change how long a slow model gets to answer: that's **firstResponseMs**. If it does switch, the new model gets a handover note with the files already changed and the pending todos.
 - **verifyCode**: if the model changes code and finishes without running anything, or with its check failing, it's asked once to check or fix it, or to say clearly how things stand. `false` to not ask.
@@ -354,7 +364,7 @@ Yours is in `~/.vipcode/config.json`, and a project can bring its own in `vipcod
 - **maxCost** and **maxCostPerDay**: spending cap on paid models, in US dollars (the currency Anthropic bills in), per session (from when you open vipcode until you close it) and per day (from your midnight, adding up every vipcode window); 0 or unset means no cap. For example `"maxCost": 2, "maxCostPerDay": 10`. At 80 % it warns you; once reached, it stops using paid models (a call already running finishes). A project's configuration can lower them, but not raise or remove them, nor change prices. A paid model with no known price isn't used while there is a cap.
 - **price** (on a model in `providers`): its price in dollars per million tokens, for a server of yours with `"api": "anthropic"` or another paid one: `{ "input": 3, "output": 15 }`, optionally with `cacheWrite`, `cacheWrite1h` and `cacheRead` (otherwise 1.25×, 2× and one tenth of the input price, as Anthropic charges). Anthropic's Claude models already have it; without a price, their spending shows as "unknown cost".
 
-Environment variables: `VIPCODE_HOME` (another folder instead of `~/.vipcode`), `VIPCODE_SHELL` (another shell for commands: `pwsh`, `powershell`, `cmd` or a bash), `VIPCODE_BROWSER` (another browser) and `VIPCODE_CLIPBOARD` (another program to copy with, which receives the text on its input).
+Environment variables: `VIPCODE_HOME` (another folder instead of `~/.vipcode`), `VIPCODE_SHELL` (another shell for commands: `pwsh`, `powershell`, `cmd` or a bash), `VIPCODE_BROWSER` (another browser), `VIPCODE_CLIPBOARD` (another program to copy with, which receives the text on its input) and `VIPCODE_LANG` (`es` or `en`: the language, above the configuration).
 
 ### Hooks
 
@@ -415,7 +425,7 @@ A command goes in `~/.vipcode/commands/` or `.vipcode/commands/` and runs with `
 ```markdown
 ---
 description: Fixes the failing tests
-agent: programar
+agent: code
 ---
 These are the tests failing right now:
 !`npm test 2>&1 | tail -40`
@@ -472,7 +482,7 @@ After every edit, it passes the model the errors found by the language server: f
 - **Your keys.** The MCP and language servers vipcode starts don't get your keys: if one of their packages were compromised, it couldn't take them. "Always yes to this command" doesn't apply either if the command writes to a file (`>`) or contains `$(…)`: that's always asked.
 - **Summaries.** Long-conversation summaries are written by a model from everything before (including websites or command outputs), so they're marked as context, not as your instructions.
 - **Files with secrets.** What the agent reads is sent to the model, which may belong to a provider with no account. So `.env`, `.ssh`, `.aws`, `.npmrc`, `*.pem`, `*.key` and the like aren't read without asking, not even with `/yolo` (`permission.secrets` changes this), and `grep` doesn't show what's in them. If you attach them yourself with `@`, it doesn't ask: you're the one asking.
-- **Background commands.** What the agent leaves running (a server, a watcher) is approved like any other command, shows in the bottom bar and in `/procesos`, and stops when you close vipcode. When it ends (fine, with an error or because it crashed) vipcode tells you its exit code and how long it ran, and the agent gets the last lines it wrote: right away if it is working, or else with your next message. What you approved for one folder doesn't apply to another.
+- **Background commands.** What the agent leaves running (a server, a watcher) is approved like any other command, shows in the bottom bar and in `/processes`, and stops when you close vipcode. When it ends (fine, with an error or because it crashed) vipcode tells you its exit code and how long it ran, and the agent gets the last lines it wrote: right away if it is working, or else with your next message. What you approved for one folder doesn't apply to another.
 - **Your data.** vipcode sends no usage data: the counts in `/usage` stay on your computer and `/bug` only puts them in the form that you review and send. It only talks to the AI providers you use, the websites the agent looks up, your MCP servers, LLM Stats if you give it your key, at most once an hour npm and GitHub to check for a new version and, once a day, GitHub for the lists of retired and failing models.
 - **Retired models.** Free models disappear without notice. The repository's daily check publishes which catalog models are missing from their provider's model list on two different days, so that a list published half-done one day removes nothing (`modelos-retirados.json`, in the `vigilancia` GitHub release), and vipcode downloads it once a day in the background (at most 64 KB, with a 10 s timeout) and skips them; `/models` shows them as «retirado». The request carries nothing of yours, only «vipcode/version» as the program name. That list can only **remove** models from the catalog that ships with vipcode: it never adds providers, models, addresses or headers, so it cannot change where your data or your keys go. If anything in it doesn't add up (another format, an odd date, more than 200 models), it is ignored entirely; and also if it would remove every model of a provider, more than a quarter of the catalog or all the models you can use. Models you added yourself in `providers` are never removed. To not download it, set `"remoteCatalog": false` in the configuration.
 - **Failing models.** Sometimes a model still exists but fails every time for a few days. The same daily check publishes which ones (`modelos-con-problemas.json`, in the same release), and vipcode downloads that list together with the retired one, with the same limits and nothing of yours. It can only put those models **behind the others**: it removes and adds nothing, and it doesn't change the order of your favorites, of the model you pin with `/model` or of what you set in `order`. When the model works again it leaves the list, and a list more than three days old no longer counts. `/models` says so next to the model. `"remoteCatalog": false` turns this off too.
@@ -533,8 +543,8 @@ Yes. Claude is in the catalog: `/connect anthropic` with your key (see [Provider
 **How is it different from other agents like opencode, Aider or Claude Code?**
 Those agents use the model you choose, usually a paid one or with your own keys (opencode, for example, offers a few free models only inside its own app). vipcode is built so you never pay: it pools the free plans of many providers, switches between them by itself, works without keys and handles long conversations across models of very different sizes. And everything is in Spanish.
 
-**Why Spanish?**
-Because most of these tools only speak English, and coding (or learning to code) is easier in your own language. The **profe** agent is designed precisely for learning.
+**Is it in English or in Spanish?**
+Both: see [Language](#language). It started in Spanish because most of these tools only speak English, and coding (or learning to code) is easier in your own language. The **teacher** agent is designed precisely for learning.
 
 ## Contributing
 
