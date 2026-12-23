@@ -8,14 +8,13 @@ import fg from "fast-glob";
 import { debugLog } from "./debug.js";
 import { msg, t } from "./i18n.js";
 import { oddForSearch } from "./odd-files.js";
-import { projectMap } from "./projectmap.js";
 import { isSecretPath } from "./secrets.js";
 import { findProgram } from "./shell.js";
 import { utf16Encoding, utf16WithoutBom } from "./text-encoding.js";
 import { type Tool, isTrue, protectedIgnore, rel, resolvePath } from "./tools-base.js";
 import { secretRefused } from "./tools-read.js";
 
-// Encontrar cosas en el proyecto: list_dir, project_map, glob y grep
+// Encontrar cosas en el proyecto: list_dir, glob y grep
 
 const IGNORE = [
   "**/node_modules/**",
@@ -82,21 +81,6 @@ export const listDir: Tool = {
       return t("(carpeta vacía)");
     }
     return lines.join("\n");
-  },
-};
-
-export const mapTool: Tool = {
-  name: "project_map",
-  description: msg("Mapa del código: los ficheros importantes y sus funciones y clases, para saber dónde está cada cosa."),
-  parameters: {
-    type: "object",
-    properties: { path: { type: "string", description: msg("Carpeta o fichero (por defecto, todo)") } },
-  },
-  permission: "none",
-  readOnly: true,
-  async run(args, ctx) {
-    const target = resolvePath(ctx.root, args.path);
-    return await projectMap(ctx.root, target, { skip: protectedIgnore(target).map((pattern) => pattern.replace(/\/\*\*$/, "")), signal: ctx.signal });
   },
 };
 

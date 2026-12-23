@@ -8,7 +8,7 @@ import { backgroundTool, bashTool } from "./tools-bash.js";
 import { type Todo, type Tool, type ToolContext, type ToolOutput, isTrue, rel, resolvePath } from "./tools-base.js";
 import { editFile, multiEdit, writeFile } from "./tools-edit.js";
 import { readFile } from "./tools-read.js";
-import { globTool, grepTool, listDir, mapTool } from "./tools-search.js";
+import { globTool, grepTool, listDir } from "./tools-search.js";
 import { webFetch, webSearch } from "./tools-web.js";
 
 // Lo que las pruebas piden aquí aunque viva en otro fichero (en src se importa de donde está)
@@ -150,7 +150,6 @@ export const CORE_TOOLS: Tool[] = [
   editFile,
   multiEdit,
   listDir,
-  mapTool,
   globTool,
   grepTool,
   backgroundTool,

@@ -465,8 +465,6 @@ vipcode también lee las skills que ya tengas de otros programas (`~/.claude/ski
 
 vipcode lee `AGENTS.md` (o `CLAUDE.md`) de tu proyecto y tus instrucciones generales de `~/.vipcode/AGENTS.md`. `/init` crea un `AGENTS.md` analizando el proyecto.
 
-Para no gastar peticiones buscando a ciegas, el agente puede pedir un **mapa del proyecto**: los ficheros de código más importantes (los que más usan los demás, primero) con sus funciones y clases, en unos 1.500 tokens como mucho, de todo el proyecto, de una carpeta o de un solo fichero. Entiende TypeScript y JavaScript, Python, Java, C#, Kotlin, Swift, Go, Rust, PHP, Ruby, C y C++; de otros lenguajes salen los nombres de los ficheros. Se hace en tu ordenador cuando lo pide, sin instalar nada ni guardar nada en el disco, respeta los `.gitignore` y no incluye los ficheros que suelen guardar claves. Si no lo quieres en un agente tuyo, pon `project_map: false` en sus `tools`.
-
 Después de cada edición, le pasa al modelo los errores que encuentre el servidor de lenguaje: con TypeScript y JavaScript sin instalar nada, y con otros lenguajes si tienes su servidor instalado en tu ordenador (pyright, gopls, rust-analyzer, clangd…). Los que traiga un proyecto en su `node_modules` no se usan. Los que pueden ejecutar código del proyecto (rust-analyzer ejecuta sus `build.rs`, pyright su entorno de Python, gopls su `go`…) y los que añadas en `lsp` no arrancan hasta que confías en la carpeta con `vipcode trust`; `/lsp` y `vipcode doctor` te dicen cuáles y por qué.
 
 ## Seguridad y privacidad

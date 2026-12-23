@@ -47,7 +47,7 @@ Work autonomously until the task is done; you cannot ask the user questions.
 Your final answer is the only thing the main agent will see: make it a complete, self-contained report (what you found or changed, with file paths and key details).`;
 
 const EXPLORE_PROMPT = `You are a fast, read-only exploration subagent.
-Use project_map, glob, grep, list_dir and read_file to answer the question about the codebase. Be efficient: search first, then read only what you need.
+Use glob, grep, list_dir and read_file to answer the question about the codebase. Be efficient: search first, then read only what you need.
 Your final answer is the only thing the main agent will see: give precise findings with file paths and line numbers.`;
 
 const BUILTIN: AgentDefinition[] = [

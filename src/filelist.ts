@@ -209,13 +209,6 @@ export async function scanFiles(root: string, skip: string[] = [], limits: Parti
   return { files: scan.files, partial: scan.partial };
 }
 
-// Un recorrido suelto de una carpeta, con los mismos límites, sin tocar la lista de las @rutas (para el mapa del proyecto)
-export async function walkFiles(dir: string, skip: string[] = [], limits: Partial<ScanLimits> = {}): Promise<{ files: string[]; partial: boolean }> {
-  const files: string[] = [];
-  const partial = await walk(dir, files, { ...DEFAULT_LIMITS, ...limits }, new Set(skip), () => {});
-  return { files, partial };
-}
-
 function refresh(root: string, skip: string[], limits: ScanLimits): Scan {
   if (!current || current.root !== root) {
     current = { root, files: [], at: 0, running: null, partial: false };
