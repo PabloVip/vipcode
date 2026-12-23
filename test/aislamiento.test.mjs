@@ -663,6 +663,54 @@ open(root + "/fin.txt", "w").close()
   assert.equal(fs.existsSync(mark), false);
 });
 
+// La carpeta del proyecto se llama como las que git tiene dentro de .git, y lleva los signos de una expresión regular
+const ODD = path.join("modules", "worktrees", "node_modules", "a.b+(c)");
+
+real("rebase, am y cherry-pick aislados terminan bien, se llame como se llame la carpeta y también en un submódulo y en un worktree", async () => {
+  const branches = (root) => {
+    git(root, "switch", "-q", "-c", "rama");
+    for (const name of ["y", "z"]) {
+      fs.writeFileSync(path.join(root, name), "1\n");
+      git(root, "add", name);
+      git(root, "commit", "-qm", name);
+    }
+    git(root, "switch", "-q", "-c", "base", "HEAD~2");
+    fs.writeFileSync(path.join(root, "w"), "1\n");
+    git(root, "add", "w");
+    git(root, "commit", "-qm", "w");
+  };
+  const sub = repo();
+  branches(sub);
+  const root = repo(undefined, path.join(ODD, `p${++count}`));
+  // Uno que se llama como lo que git quita al terminar
+  git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--name", "sequencer", sub, "sub");
+  git(path.join(root, "sub"), "branch", "rama", "origin/rama");
+  git(root, "commit", "-qm", "sub");
+  branches(root);
+  git(root, "worktree", "add", "-q", "--detach", "otro");
+  for (const where of [".", "sub", "otro"]) {
+    const dir = path.join(root, where);
+    const gitDir = path.resolve(dir, git(dir, "rev-parse", "--git-dir").trim());
+    const start = "git checkout -q --detach rama";
+    for (const command of ["git rebase -q base", "git rebase --apply -q base", "git format-patch -q --stdout -2 > ../p.patch; git checkout -q --detach base && git am -q ../p.patch", "git checkout -q --detach base && git cherry-pick rama~2..rama"]) {
+      const { output } = await bash(root, true, `cd ${where} && ${start} && ${command.replaceAll("../p.patch", "$TMPDIR/p.patch")}`);
+      assert.match(output, /Código de salida: 0/, `${where}: ${command}\n${output}`);
+      assert.deepEqual(fs.readdirSync(gitDir).filter((name) => /^(rebase-|sequencer)/.test(name)), [], `${where}: ${command}\n${output}`);
+      assert.equal(git(dir, "log", "--format=%s", "-3").trim(), "z\ny\nw", `${where}: ${command}`);
+    }
+  }
+  // Y lo de dentro de .git sigue igual de cerrado
+  const { output } = await bash(root, true, "mv .git/modules/sequencer .git/modules/x; mv .git/modules .git/y; mv .git/worktrees/otro .git/worktrees/x; mv .git/worktrees .git/z; echo x >> .git/modules/sequencer/config; echo x > .git/modules/sequencer/hooks/pre-commit; echo x >> .git/worktrees/otro/gitdir; echo x >> .git/config; ls .git .git/modules .git/worktrees");
+  assert.deepEqual([".git/y", ".git/z", ".git/modules/x", ".git/worktrees/x", ".git/modules/sequencer/hooks/pre-commit"].filter((name) => fs.existsSync(path.join(root, name))), [], output);
+  assert.ok(![".git/config", ".git/modules/sequencer/config", ".git/worktrees/otro/gitdir"].some((name) => /^x$/m.test(read(path.join(root, name)))), output);
+});
+
+real("macOS: en un proyecto que está dentro de un node_modules tampoco se pueden crear hooks en una subcarpeta", async () => {
+  const root = repo(undefined, path.join(ODD, `p${++count}`));
+  await bash(root, true, "mkdir -p sub/.husky sub/node_modules/x/.husky; echo x > sub/vipcode.json");
+  assert.deepEqual([fs.readdirSync(path.join(root, "sub")), fs.readdirSync(path.join(root, "sub", "node_modules", "x"))], [["node_modules"], [".husky"]]);
+}, process.platform !== "darwin" && "en Linux no se puede impedir: se avisa");
+
 real("un repositorio dentro de otro, un submódulo y un worktree: se puede hacer commit y no se tocan sus hooks", async () => {
   const other = repo();
   const root = repo();

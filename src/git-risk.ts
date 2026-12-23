@@ -12,7 +12,7 @@ import { MAX_GIT_FILE, findGitFolder, oddGitDir, realPath, samePath } from "./gi
 import { isInside, realInside } from "./paths.js";
 import { shellWords, splitCommand } from "./permissions.js";
 import { readRegular, regularSize } from "./readfile.js";
-import { doubtsIn } from "./sandbox-guard.js";
+import { checkIsolated, doubtsIn } from "./sandbox-guard.js";
 import { showLine } from "./sanitize.js";
 import { projectTrust } from "./trust.js";
 
@@ -205,12 +205,10 @@ function hasGitEntry(dir: string): boolean {
 }
 
 // ¿Has dicho que te fías del git de esta carpeta? Vale lo que hayas dicho del proyecto («root») si está dentro de él; si no, lo que
-// hayas dicho de ella: confiar en un proyecto no es confiar en otro al que se llegue con cd. Tampoco en lo que haya aparecido
-// después con un comando aislado en marcha
+// hayas dicho de ella: confiar en un proyecto no es confiar en otro al que se llegue con cd
 export function trustsGit(root: string, folder: string): boolean {
-  if (doubtsIn(folder)) {
-    return false;
-  }
+  // Lo que haya aparecido con un comando aislado en marcha quita la confianza
+  checkIsolated();
   const real = realPath(folder);
   if (isInside(real, realPath(root)) && projectTrust(root).gitTrusted) {
     return true;
@@ -259,5 +257,5 @@ export async function commandGitRisk(command: string, cwd: string, root?: string
 // Para lo que se ejecuta sin preguntar (los hooks y los !`comando` de tus comandos). gitRisk no mira los hooks de git, porque lo
 // normal es tenerlos, pero uno que acaba de aparecer con un comando aislado en marcha no lo has puesto tú
 export async function unattendedGitRisk(command: string, root: string): Promise<string | null> {
-  return (await commandGitRisk(command, root, root)) ?? (/\bgit\b/i.test(command) ? doubtsIn(root) : null);
+  return (await commandGitRisk(command, root, root)) ?? (/\bgit\b/i.test(command) && !trustsGit(root, root) ? doubtsIn(root) : null);
 }

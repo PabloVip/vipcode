@@ -3,9 +3,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { debugLog } from "./debug.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { t } from "./i18n.js";
-import { HOME_DIR, TRUST_PATH, ensureHomeDir, isDataDir, realInside, writeFileAtomic } from "./paths.js";
+import { HOME_DIR, TRUST_PATH, ensureHomeDir, isDataDir, isInside, realInside, writeFileAtomic } from "./paths.js";
 import { readRegular } from "./readfile.js";
 
 // Lo que un proyecto puede traer y que cambia qué ejecuta vipcode o a dónde manda tus claves: servidores MCP y
@@ -37,7 +38,7 @@ export interface ProjectTrust {
   // que cargan sus dependencias (rust-analyzer y los build.rs, por ejemplo)
   folderTrusted: boolean;
   // true si además has dicho que te fías de su git, que puede ejecutar programas: solo con «vipcode trust». Al abrir la carpeta se te
-  // pregunta por su configuración de vipcode, y decir que sí a eso no es decir que sí a lo demás
+  // pregunta por su configuración de vipcode, y decir que sí a eso no es decir que sí a lo demás. Se pierde con distrustGit
   gitTrusted: boolean;
 }
 
@@ -125,15 +126,16 @@ export function projectTrust(root: string): ProjectTrust {
     return { files, sources, unreadable, fingerprint: null, trusted: false, folderTrusted: false, gitTrusted: false };
   }
   const entry = readStore()[key(root)];
+  const git = entry?.git === true && !withdrawn.has(stamp(key(root), entry));
   if (files.length === 0) {
     // Si ya no trae configuración, la confianza que diste sigue valiendo: quitarla no la hace más peligrosa
-    return { files, sources, unreadable, fingerprint: null, trusted: true, folderTrusted: entry !== undefined, gitTrusted: entry?.git === true };
+    return { files, sources, unreadable, fingerprint: null, trusted: true, folderTrusted: entry !== undefined, gitTrusted: git };
   }
   const parts = sources.map((source) => `${source.file}\u0000${source.text}`);
   const fingerprint = crypto.createHash("sha256").update(parts.join("\u0000\u0000")).digest("hex");
   // Si la configuración ha cambiado desde que confiaste, tampoco vale para la carpeta hasta que vuelvas a confiar
   const trusted = entry?.fingerprint === fingerprint;
-  return { files, sources, unreadable, fingerprint, trusted, folderTrusted: trusted, gitTrusted: trusted && entry?.git === true };
+  return { files, sources, unreadable, fingerprint, trusted, folderTrusted: trusted, gitTrusted: trusted && git };
 }
 
 // Confías en la carpeta y en la configuración que trae tal como la has visto: si cambia después, no vale y se te vuelve
@@ -146,6 +148,31 @@ export function trustProject(root: string, seen: ProjectTrust = projectTrust(roo
   ensureHomeDir();
   writeFileAtomic(TRUST_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
   return { ...seen, trusted: true, folderTrusted: true, gitTrusted: git };
+}
+
+// Una dentro de la otra: el git de una carpeta entra en los repositorios que tiene dentro y usa el de la que la contiene
+export const related = (a: string, b: string) => isInside(a, b) || isInside(b, a);
+
+// Las quitadas que no se han podido escribir: al menos no valen hasta que se cierre vipcode o las repitas
+const withdrawn = new Set<string>();
+const stamp = (dir: string, entry: TrustEntry) => `${entry.date} ${dir}`;
+
+// Ha aparecido en estas carpetas algo que git ejecutaría y puede que no lo hayas puesto tú (sandbox-guard.ts): lo que dijiste del git de
+// ellas, y de las que las contienen o están dentro, no vale hasta que lo repitas. Devuelve de cuáles, para decirlo
+export function distrustGit(folders: string[]): string[] {
+  const store = readStore();
+  const found = Object.keys(store).filter((dir) => store[dir].git && !withdrawn.has(stamp(dir, store[dir])) && folders.some((folder) => related(dir, folder)));
+  if (found.length === 0) {
+    return [];
+  }
+  found.forEach((dir) => delete store[dir].git);
+  try {
+    writeFileAtomic(TRUST_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
+  } catch (err) {
+    debugLog("distrustGit", String(err));
+    found.forEach((dir) => withdrawn.add(stamp(dir, store[dir])));
+  }
+  return found;
 }
 
 export function untrustProject(root: string): boolean {

@@ -28,7 +28,7 @@ const { gitRisk, trustsGit, unattendedGitRisk } = await import("../dist/git-risk
 const { expandCommand } = await import("../dist/commands.js");
 const { runHooks } = await import("../dist/hooks.js");
 const { Snapshots } = await import("../dist/snapshot.js");
-const { trustProject } = await import("../dist/trust.js");
+const { projectTrust, trustProject } = await import("../dist/trust.js");
 
 after(() => fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
@@ -228,7 +228,7 @@ test("cada cosa se avisa una vez, a la persona y al modelo, y lo que has aprobad
   const notices = [];
   const job = startWatch(policyOf(root), (text) => notices.push(text));
   // Una edición aprobada, un comando aprobado y otro aislado que termina mientras tanto
-  approved(() => put(root, { ".husky/pre-commit": "x\n" }));
+  approved(path.join(root, ".husky", "pre-commit"), () => put(root, { ".husky/pre-commit": "x\n" }));
   assert.equal(doubtsIn(root), null);
   const child = spawn("sh", ["-c", "read x; git init -q clonado; echo listo; read x; mkdir .githooks; echo x > .githooks/pre-commit"], { cwd: root, stdio: ["pipe", "pipe", "ignore"] });
   approvedChild(child);
@@ -240,7 +240,7 @@ test("cada cosa se avisa una vez, a la persona y al modelo, y lo que has aprobad
   assert.deepEqual(startWatch(policyOf(root)).end(), []);
   assert.deepEqual(notices, []);
   // Con los dos a la vez no se sabe de quién es: no se avisa, pero /commit preguntará
-  assert.match(doubtsIn(root), /^`?clonado\/\.git`? ha aparecido/);
+  assert.match(doubtsIn(root), /^clonado\/\.git y \.githooks ha aparecido/);
   settleDoubts(root);
   // Y lo que no
   put(root, { "vipcode.json": "{}" });
@@ -257,29 +257,174 @@ test("cada cosa se avisa una vez, a la persona y al modelo, y lo que has aprobad
   assert.equal(notices.length, 1);
 });
 
-test("lo que ha aparecido cuenta aunque ya te fíes del git de la carpeta, hasta que dices que sí o lo quitas", unix, async () => {
-  const root = repo();
-  git(root, "config", "core.hooksPath", ".husky");
-  trustProject(root, undefined, { git: true });
-  assert.equal(trustsGit(root, root), true);
-  const watch = startWatch(policyOf(root));
+const trusted = (root) => (trustProject(root, undefined, { git: true }), root);
+// Lo que diría vipcode si se abriera otra vez
+const reopened = (root) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `import { trustsGit } from ${JSON.stringify(new URL("../dist/git-risk.js", import.meta.url).href)}; console.log(trustsGit(process.argv[1], process.argv[1]))`, root], { encoding: "utf8" }));
+
+test("si aparece algo se pierde la confianza en ese git, también la de las carpetas de arriba, y se dice; vuelve con «vipcode trust»", unix, async () => {
+  const outer = path.join(BASE, `codigo-${++count}`);
+  const top = path.join(outer, "repo");
+  const root = path.join(top, "paquete");
+  const inner = path.join(root, "dentro");
+  put(inner, { "a.txt": "a\n" });
+  git(top, "init", "-q");
+  [outer, top, root, inner].forEach(trusted);
+  const other = trusted(repo());
+  assert.deepEqual([trustsGit(root, root), trustsGit(top, top)], [true, true]);
+  const notices = [];
+  let watch = startWatch(policyOf(root), (text) => notices.push(text));
   put(root, { ".husky/pre-commit": "x\n" });
-  watch.end();
-  assert.equal(trustsGit(root, root), false);
+  const notes = watch.end();
+  assert.equal(notices.length, 1);
+  // La que contiene el repositorio y las de dentro también: con ella vale para git -C, y las de dentro usan el mismo .git
+  assert.ok([`${outer},`, `${top},`, `${root} y`, `${inner},`].every((dir) => notices[0].includes(dir)), notices[0]);
+  assert.match(notices[0], /\.husky.*ya no me fío del git de .*vuelve a escribir «vipcode trust»/s);
+  // Al modelo se le cuenta lo que ha aparecido, no cómo devolver la confianza
+  assert.match(notes.join(), /\.husky/);
+  assert.doesNotMatch(notes.join(), /vipcode trust/);
+  assert.deepEqual([trustsGit(root, root), trustsGit(top, top), trustsGit(outer, root), trustsGit(inner, inner), trustsGit(other, other), reopened(root)], [false, false, false, false, true, false]);
+  // Solo la del git: lo demás que dijiste sigue valiendo
+  assert.equal(projectTrust(root).folderTrusted, true);
   // Unos hooks son normales para gitRisk, pero estos no los has puesto tú: un hook tuyo que haga un commit los ejecutaría
   assert.equal(await gitRisk(root), null);
   assert.match(await unattendedGitRisk("git commit -am auto", root), /\.husky/);
   assert.equal(await unattendedGitRisk("npm test", root), null);
+  assert.equal(doubtsIn(other), null);
+  // Decir que sí en /commit vale para eso; la confianza, solo diciéndolo otra vez
   settleDoubts(root);
-  assert.deepEqual([trustsGit(root, root), await unattendedGitRisk("git commit -am auto", root)], [true, null]);
-  const again = startWatch(policyOf(root));
+  assert.deepEqual([doubtsIn(root), trustsGit(root, root)], [null, false]);
+  watch = startWatch(policyOf(root), (text) => notices.push(text));
   put(root, { "vipcode.json": "{}" });
-  again.end();
-  assert.match(doubtsIn(root), /vipcode\.json/);
-  // Otro proyecto no tiene nada que ver
-  assert.equal(doubtsIn(repo()), null);
-  fs.rmSync(path.join(root, "vipcode.json"));
-  assert.equal(doubtsIn(root), null);
+  watch.end();
+  assert.match(await unattendedGitRisk("git status", root), /vipcode\.json/);
+  assert.doesNotMatch(notices[1], /ya no me fío/);
+  trusted(root);
+  assert.deepEqual([trustsGit(root, root), await unattendedGitRisk("git status", root), reopened(root)], [true, null, true]);
+  // Y si vuelve a pasar, se vuelve a perder
+  watch = startWatch(policyOf(root), (text) => notices.push(text));
+  put(root, { ".gitmodules": "[submodule]\n" });
+  watch.end();
+  assert.match(notices[2], /\.gitmodules.*ya no me fío/s);
+  assert.equal(trustsGit(root, root), false);
+});
+
+test("con «vipcode trust», lo que aparece no se ejecuta sin preguntar, llegue como llegue", unix, async () => {
+  const mark = path.join(BASE, `testigo-${++count}`);
+  // Un repositorio que ejecuta un programa en cuanto git entra en él, apuntado en el índice del proyecto
+  const bad = (root, name) => (evil(path.join(root, name), mark), link(root, name));
+  const isolated = async (root, change, settings) => {
+    const notices = [];
+    const watch = startWatch(policyOf(root, settings), (text) => notices.push(text));
+    await change();
+    watch.end();
+    return notices;
+  };
+  const whileRunning = async (child, change) => {
+    await once(child.stdout, "data");
+    change();
+    child.stdin.end("\n");
+    await once(child, "exit");
+  };
+  const wait = ["-c", "echo ya; read x"];
+  const ways = {
+    "mientras dura algo aprobado": (root) => isolated(root, async () => {
+      const child = spawn("sh", wait, { cwd: root, stdio: ["pipe", "pipe", "ignore"] });
+      approvedChild(child);
+      await whileRunning(child, () => bad(root, "x"));
+    }),
+    "mientras se ejecuta un hook tuyo": (root) => isolated(root, async () => {
+      const hook = runHooks({ turnEnd: ["touch empieza; while [ ! -e sigue ]; do sleep 0.05; done"] }, { event: "turnEnd", root });
+      while (!fs.existsSync(path.join(root, "empieza"))) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      bad(root, "x");
+      put(root, { sigue: "" });
+      await hook;
+    }),
+    "mientras se escribe una edición aprobada": (root) => isolated(root, () => approved(path.join(root, "a.txt"), () => bad(root, "x"))),
+    "y otro comando mueve la carpeta": async (root) => {
+      const notices = await isolated(root, () => bad(root, "p/x"));
+      await isolated(root, () => {
+        fs.renameSync(path.join(root, "p"), path.join(root, "q"));
+        git(root, "update-index", "--force-remove", "p/x");
+        link(root, "q/x");
+      });
+      return notices;
+    },
+    "tras llenar el proyecto de carpetas": async (root) => {
+      fs.mkdirSync(path.join(root, "zz", "dentro"), { recursive: true });
+      const notices = await isolated(root, () => crowd(root));
+      await isolated(root, () => bad(root, "zz/dentro/x"));
+      return notices;
+    },
+  };
+  for (const [name, make] of Object.entries(ways)) {
+    const root = trusted(repo());
+    const notices = await make(root);
+    fs.rmSync(mark, { force: true });
+    // Con el aviso, siempre: es lo que explica por qué se vuelve a preguntar
+    assert.equal(notices.length, 1, name);
+    assert.match(notices[0], /ya no me fío del git de/, name);
+    assert.deepEqual([trustsGit(root, root), reopened(root)], [false, false], name);
+    const [hook] = await runHooks({ turnEnd: ["git status"] }, { event: "turnEnd", root });
+    assert.match(hook.output, /No se ha ejecutado/, name);
+    assert.equal(fs.existsSync(mark), false, name);
+  }
+  // En una carpeta de «write», la suya y la del proyecto
+  const [root, other] = [trusted(repo()), trusted(repo())];
+  const [notice] = await isolated(root, () => bad(other, "x"), { write: [other] });
+  assert.ok(notice.includes(root) && notice.includes(other), notice);
+  assert.deepEqual([trustsGit(other, other), trustsGit(root, root)], [false, false]);
+  assert.match(await unattendedGitRisk("git status", other), /^x: /);
+});
+
+test("la confianza no se pierde por lo que apruebas sin nada aislado a la vez, ni por el tamaño de un proyecto que ya era grande", unix, async () => {
+  const root = trusted(repo());
+  const child = spawn("git", ["init", "-q", "clonado"], { cwd: root, stdio: "ignore" });
+  approvedChild(child);
+  await once(child, "exit");
+  const notices = [];
+  const run = (change) => {
+    const watch = startWatch(policyOf(root), (text) => notices.push(text));
+    change();
+    watch.end();
+  };
+  run(() => put(root, { "b.txt": "b\n" }));
+  assert.equal(trustsGit(root, root), true);
+  crowd(root);
+  // Con un submódulo muy hondo, que solo se encuentra por el índice
+  for (const name of ["paquetes/web/lib", "paquetes/web/lib/1/2/3/4/5/6/m"]) {
+    put(root, { [`${name}/a.txt`]: "a\n" });
+    git(root, "init", "-q", name);
+    git(path.join(root, name), "add", "a.txt");
+    git(path.join(root, name), "commit", "-qm", "uno");
+  }
+  link(path.join(root, "paquetes", "web", "lib"), "1/2/3/4/5/6/m");
+  run(() => put(root, { "c.txt": "c\n" }));
+  run(() => (fs.rmSync(path.join(root, "informes"), { recursive: true }), checkIsolated()));
+  assert.deepEqual([notices, trustsGit(root, root)], [[], true]);
+  // Al crecer de golpe sí, pero sin confianza que quitar no hay nada que decir
+  run(() => crowd(root));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /tantas carpetas que no puedo mirarlas todas.*ya no me fío/s);
+  fs.rmSync(path.join(root, "informes"), { recursive: true });
+  run(() => crowd(root));
+  assert.deepEqual([notices.length, doubtsIn(root)], [1, null]);
+});
+
+test("si no se puede escribir que has perdido la confianza, no vale igualmente", { skip: unix.skip || (process.getuid?.() === 0 && "root escribe en todo") }, () => {
+  const root = trusted(repo());
+  const watch = startWatch(policyOf(root));
+  put(root, { ".husky/pre-commit": "x\n" });
+  fs.chmodSync(process.env.VIPCODE_HOME, 0o500);
+  try {
+    watch.end();
+    assert.equal(trustsGit(root, root), false);
+  } finally {
+    fs.chmodSync(process.env.VIPCODE_HOME, 0o700);
+  }
+  trusted(root);
+  assert.equal(trustsGit(root, root), true);
 });
 
 test("en un proyecto tan grande que no se mira entero, no se da por nuevo lo que antes no se vio", unix, () => {
@@ -287,7 +432,10 @@ test("en un proyecto tan grande que no se mira entero, no se da por nuevo lo que
   crowd(root);
   put(root, { "paquetes/web/app/.husky/pre-commit": "x\n", "paquetes/web/app/vipcode.json": "{}" });
   git(root, "init", "-q", "paquetes/web/lib");
-  // Lo que aparece donde sí se había mirado, sí
+  // Lo que está en el índice sí, porque se mira siempre: si no estaba, es que ha aparecido
+  const mark = path.join(BASE, `testigo-${++count}`);
+  assert.deepEqual(during(root, () => (evil(path.join(root, "paquetes", "web", "app", "x"), mark), link(root, "paquetes/web/app/x"))), ["paquetes/web/app/x/.git"]);
+  // Y lo que aparece donde sí se había mirado
   assert.deepEqual(during(root, () => (fs.rmSync(path.join(root, "informes"), { recursive: true }), put(root, { "nuevo/vipcode.json": "{}" }))), ["nuevo/vipcode.json"]);
 });
 
@@ -330,15 +478,15 @@ test("/undo no borra un repositorio tuyo que un comando aislado no ha tocado, ni
 
 test("sin permiso para mirar no falla nada: se avisa, no se da por bueno y los comandos siguientes no pueden tocarlo", { skip: unix.skip || (process.getuid?.() === 0 && "root lo ve todo") }, async () => {
   for (const [name, mode] of [[".git", 0o000], [".vipcode", 0o000], ["sub", 0o644], [".", 0o644]]) {
-    const root = repo({ ".vipcode/config.json": "{}", "sub/vipcode.json": "{}", "sub/mas/a.txt": "a\n" });
+    const root = trusted(repo({ ".vipcode/config.json": "{}", "sub/vipcode.json": "{}", "sub/mas/a.txt": "a\n" }));
     const dir = path.join(root, name);
     const notices = [];
     const watch = startWatch(policyOf(root), (text) => notices.push(text));
     fs.chmodSync(dir, mode);
     try {
-      assert.deepEqual(watch.end(), notices, name);
+      assert.match(watch.end().join(), /No tengo permiso para mirar/, name);
       assert.equal(notices.length, 1, name);
-      assert.match(notices[0], /No tengo permiso para mirar/, name);
+      assert.match(notices[0], /No tengo permiso para mirar.*ya no me fío del git de/s, name);
       assert.ok(doubtsIn(root), name);
       assert.ok(await unattendedGitRisk("git status", root), name);
       const next = startWatch(policyOf(root), (text) => notices.push(text));
@@ -351,6 +499,11 @@ test("sin permiso para mirar no falla nada: se avisa, no se da por bueno y los c
     } finally {
       fs.chmodSync(dir, 0o755);
     }
+    // Arreglar los permisos no devuelve la confianza (se ha dicho cómo), y al devolverla no se vuelve a quitar
+    assert.equal(trustsGit(root, root), false, name);
+    trusted(root);
+    startWatch(policyOf(root), (text) => notices.push(text)).end();
+    assert.deepEqual([trustsGit(root, root), await unattendedGitRisk("git status", root), notices.length], [true, null, 1], name);
   }
 });
 

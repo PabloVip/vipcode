@@ -18,9 +18,10 @@ import { joinList } from "./trustinfo.js";
 function gitGate(app: App, root: string, ui: UiAdapter): () => Promise<boolean> {
   const accepted = new Set<string>();
   return async () => {
+    // Antes de mirar la confianza: lo que haya aparecido la quita
     const recent = doubtsIn(root);
-    const own = !recent && projectTrust(app.root).gitTrusted ? null : await gitRisk(root);
-    const risks = [recent, own].filter((risk) => risk !== null && !accepted.has(risk)) as string[];
+    const found = projectTrust(app.root).gitTrusted ? [] : [recent, await gitRisk(root)];
+    const risks = found.filter((risk) => risk !== null && !accepted.has(risk)) as string[];
     if (risks.length === 0) {
       return true;
     }

@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import path from "node:path";
 import { LOCKED_GIT_NAMES, LOCKED_NAMES, type SandboxPolicy, parentsOf } from "./sandbox-policy.js";
 
 // El aislamiento en macOS: un perfil de Seatbelt para sandbox-exec. Apple lo da por obsoleto desde hace años, pero no hay otra
@@ -75,7 +76,11 @@ const LOCAL_NETWORK = `
 (allow network-inbound (local ip "localhost:*"))
 `;
 
-export function seatbeltArgs(policy: SandboxPolicy): string[] {
+// Lo que git quita solo al terminar un rebase, un «am» o un cherry-pick de varios
+const GIT_STEPS = "(rebase-merge|rebase-apply|sequencer)";
+
+// «pins»: las carpetas de git que ya hay y no se pueden mover (sandbox-guard.ts)
+export function seatbeltArgs(policy: SandboxPolicy, pins: string[] = []): string[] {
   const params: string[] = [];
   const param = (value: string) => {
     params.push("-D", `P${params.length / 2}=${value}`);
@@ -87,12 +92,16 @@ export function seatbeltArgs(policy: SandboxPolicy): string[] {
   // proyecto, que al mover una carpeta el sistema no mira lo que lleva dentro
   const everywhere = [...policy.writable, policy.tmp].map(param);
   const git = LOCKED_GIT_NAMES.map(anyCase).join("|");
+  // Contando desde esa carpeta, no la ruta entera: el proyecto puede estar en una que se llame «modules», «worktrees» o
+  // «node_modules». La ruta tampoco va escrita aquí: la pone Seatbelt, con sus signos escapados
+  const within = (dir: string, tail: string) => `(regex (string-append "^" (regex-quote ${dir}) #"${tail}"))`;
   // Los repositorios de los submódulos y las fichas de los worktrees, que están dentro de la carpeta de git: ni su configuración ni
   // mover sus carpetas (se pondrían otras en su lugar)
-  const nested = (dir: string, prefix: string) => `(deny file-write*
-  (require-all (subpath ${dir}) (regex #"${prefix}/modules/(.*/)?(${git})(/|$)"))
-  (require-all (subpath ${dir}) (regex #"${prefix}/worktrees/[^/]+/(${git}|gitdir)(/|$)")))
-(deny file-write-unlink (require-all (subpath ${dir}) (regex #"${prefix}/(modules|worktrees)(/|$)") (vnode-type DIRECTORY)))`;
+  const nested = (dir: string, prefix = "") => `(deny file-write*
+  ${within(dir, `${prefix}/${anyCase("modules")}/(.*/)?(${git})(/|$)`)}
+  ${within(dir, `${prefix}/${anyCase("worktrees")}/[^/]+/(${git}|gitdir)(/|$)`)})
+(deny file-write-unlink (require-all ${within(dir, `${prefix}/(${anyCase("modules")}|${anyCase("worktrees")})(/|$)`)} (vnode-type DIRECTORY)
+  (require-not ${within(dir, `${prefix}/(modules|worktrees)/(.*/)?${GIT_STEPS}(/|$)`)})))`;
   const sections = [
     BASE,
     policy.network === true ? NETWORK : policy.network === "local" ? LOCAL_NETWORK : "",
@@ -103,14 +112,14 @@ export function seatbeltArgs(policy: SandboxPolicy): string[] {
     // el propio .git, que no se puede crear, mover ni cambiar por otro
     `\n; Lo que se ejecutaría después sin aislar\n(deny file-write*\n${each("subpath", policy.locked)}
 ${everywhere.map((dir) => `  (require-all (subpath ${dir}) (regex #"/${anyCase(".git")}(/(${git})(/|$)|$)"))`).join("\n")}
-${open.map((dir) => `  (require-all (subpath ${dir}) (require-not (regex #"/node_modules/")) (regex #"/(${LOCKED_NAMES.map(anyCase).join("|")})(/|$)"))`).join("\n")})`,
-    ...open.map((dir) => nested(dir, `/${anyCase(".git")}`)),
-    ...policy.gitDirs.map((dir) => nested(param(dir), "")),
+${open.map((dir) => `  (require-all (subpath ${dir}) (require-not ${within(dir, "/(.*/)?node_modules/")}) (regex #"/(${LOCKED_NAMES.map(anyCase).join("|")})(/|$)"))`).join("\n")})`,
+    ...open.map((dir) => nested(dir, `/(.*/)?${anyCase(".git")}`)),
+    ...[...policy.gitDirs, ...policy.open.filter((dir) => path.basename(dir) === ".git")].map((dir) => nested(param(dir))),
     // Los secretos: ni leerlos ni cambiarlos. Que existen y cuánto ocupan sí se ve (si no, fallaría hasta «ls -la ~»)
     `\n; Secretos\n(deny file-read* file-write*\n${each("subpath", policy.hidden)})\n(allow file-read-metadata)`,
     // Ni quitar o mover las carpetas que llevan a todo lo anterior: en su lugar se pondría otra, o un enlace a tu carpeta personal
     // que el siguiente comando seguiría
-    `(deny file-write-unlink\n${each("literal", parentsOf([...[...policy.writable, policy.tmp].map((dir) => `${dir}/x`), ...policy.locked, ...policy.hidden]))})`,
+    `(deny file-write-unlink\n${each("literal", [...parentsOf([...[...policy.writable, policy.tmp].map((dir) => `${dir}/x`), ...policy.locked, ...policy.hidden]), ...pins])})`,
   ];
   return ["-p", sections.join("\n"), ...params];
 }

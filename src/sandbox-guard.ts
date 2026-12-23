@@ -11,14 +11,15 @@ import { realPath } from "./permissions.js";
 import { readRegular } from "./readfile.js";
 import { showLine } from "./sanitize.js";
 import { LOCKED_GIT_NAMES, type SandboxPolicy, parentsOf } from "./sandbox-policy.js";
+import { distrustGit, related } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
 // Lo que git o vipcode ejecutarían después, ya sin aislar: la configuración y los hooks de los repositorios del proyecto (los
 // de dentro, los submódulos, los que se llaman de otra forma), lo que esa configuración incluye y la de vipcode.
 //
 // Se apunta lo que hay antes de cada comando aislado, para que el aislamiento lo proteja, y se compara al terminar. Si ha
-// aparecido o cambiado algo, se avisa y nada más: no se puede saber si ha sido el comando o tú en otra terminal, así que aquí no
-// se mueve, se repone ni se borra nada. Lo que impide que se ejecute es otra cosa: el aislamiento, que no deja tocar lo que ya
+// aparecido o cambiado algo, se avisa y se deja de confiar en ese git: no se puede saber si ha sido el comando o tú en otra terminal,
+// así que aquí no se mueve, se repone ni se borra nada. Lo que impide que se ejecute es otra cosa: el aislamiento, que no deja tocar lo que ya
 // hay (ni crearlo, en macOS), y preguntar antes de usar git (git-risk.ts)
 
 // Hasta dónde se busca dentro del proyecto. Los submódulos y lo que ya se conocía se miran siempre, estén donde estén
@@ -47,6 +48,8 @@ export interface Scene {
   gitDirs: Set<string>;
   // Las carpetas a las que no se ha llegado, porque el proyecto es muy grande
   unseen: Set<string>;
+  // Las que ha mirado porque un repositorio que ya se conocía las tiene en su índice
+  linked: Set<string>;
   // Las que no se han podido mirar
   blind: Set<string>;
   // Para bubblewrap: las carpetas de git que no se pueden mover y los ficheros .git
@@ -138,7 +141,7 @@ function readGitConfig(file: string): { includes: string[]; hooks: string[]; wor
 }
 
 export function emptyScene(): Scene {
-  return { things: new Map(), gitDirs: new Set(), unseen: new Set(), blind: new Set(), pins: [], pointers: [], locked: [] };
+  return { things: new Map(), gitDirs: new Set(), unseen: new Set(), linked: new Set(), blind: new Set(), pins: [], pointers: [], locked: [] };
 }
 
 // Lo que hay ahora. Con «before» se vuelve a mirar también todo lo que ya se conocía. No falla nunca: lo que no se puede mirar
@@ -285,10 +288,11 @@ function fill(scene: Scene, policy: SandboxPolicy, before?: Scene) {
         add(file, { owner });
       }
       // «git status» entra en los submódulos, y el comando puede apuntar uno nuevo en el índice, en cualquier carpeta
-      if (!before || before.gitDirs.has(owner)) {
-        for (const folder of gitLinks(path.join(dir, "index")).map((link) => path.join(work, link.name))) {
-          if (writable(folder) && lstat(path.join(folder, ".git")) && realPath(folder) === folder) {
-            look(folder);
+      for (const folder of gitLinks(path.join(dir, "index")).map((link) => path.join(work, link.name))) {
+        if (writable(folder) && lstat(path.join(folder, ".git")) && realPath(folder) === folder) {
+          look(folder);
+          if (before?.gitDirs.has(owner)) {
+            scene.linked.add(folder);
           }
         }
       }
@@ -358,7 +362,8 @@ export function changes(before: Scene, now: Scene): string[] {
   const known = new Set([...before.things.values()].map(same));
   // …salvo que así acabe donde un repositorio busca los hooks o parte de su configuración
   const used = new Set(now.locked);
-  // Lo que hay en una carpeta a la que antes no se había llegado podía estar ya
+  // Lo que hay en una carpeta a la que antes no se había llegado podía estar ya. Pero si está en el índice, o es nuevo (el índice se
+  // mira siempre entero) o lo es que git entre ahí
   const unseen = (dir: string): boolean => before.unseen.has(dir) || (path.dirname(dir) !== dir && unseen(path.dirname(dir)));
   const found = [...now.things].filter(([key, thing]) => {
     const old = before.things.get(key);
@@ -370,7 +375,7 @@ export function changes(before: Scene, now: Scene): string[] {
       (known.has(same(thing)) && !used.has(thing.file)) ||
       // De un repositorio nuevo: basta con nombrar su .git
       (thing.owner !== undefined && !before.gitDirs.has(thing.owner)) ||
-      (before.unseen.size > 0 && thing.place !== undefined && unseen(thing.place))
+      (before.unseen.size > 0 && thing.place !== undefined && !now.linked.has(thing.place) && unseen(thing.place))
     );
   });
   return [...new Set(found.map(([, thing]) => thing.file))];
@@ -383,32 +388,51 @@ interface Watch {
   scene: Scene;
   // Los comandos aislados en marcha, con lo que hay que contarle al modelo de cada uno
   running: Set<{ notice?: (text: string) => void; notes: string[] }>;
-  // Lo que has aprobado y va sin aislar, mientras dura
-  approved: number;
 }
 const watches = new Map<string, Watch>();
-// Todo lo que ha aparecido o cambiado así en esta sesión, con su proyecto: git no se usa sin preguntar mientras siga ahí
-const doubts = new Map<string, string>();
+// Los comandos en marcha que has aprobado sin aislar, los tuyos y los hooks
+let approvals = 0;
+// Lo que ha aparecido o cambiado así, con las carpetas a las que afecta. No se comprueba si sigue ahí: puede estar en otro sitio
+const doubts = new Map<string, string[]>();
 
-function check(watch: Watch) {
+// La carpeta de cada repositorio, además del proyecto y las de «write»
+const foldersOf = (policy: SandboxPolicy) => [...policy.open, policy.repo, ...policy.gitDirs.map((dir) => (path.basename(dir) === ".git" ? path.dirname(dir) : dir))].filter(Boolean);
+
+function check(watch: Watch, edited?: string) {
   const { policy, scene } = watch;
   const now = scanScene(policy, scene);
   watch.scene = now;
-  const found = changes(scene, now);
+  const found = changes(scene, now).filter((file) => !edited || !isInside(edited, file));
   const blind = [...now.blind].filter((dir) => !scene.blind.has(dir));
-  for (const file of [...found, ...blind]) {
-    doubts.set(file, policy.root);
-  }
-  // Con algo aprobado en marcha no se sabe de quién es, y de eso no se avisa: solo se pregunta antes de usar git
-  if (found.length + blind.length === 0 || watch.approved > 0) {
+  const files = [...found, ...blind];
+  // Tantas carpetas nuevas que ya no se ven todas: puede haber algo donde no se ha llegado
+  const crowded = scene.unseen.size === 0 && now.unseen.size > 0;
+  if (files.length === 0 && !crowded) {
     return;
   }
-  const text = [
+  const folders = [policy.root, ...foldersOf(policy).filter((dir) => files.some((file) => isInside(file, dir)))];
+  files.forEach((file) => doubts.set(file, folders));
+  const distrusted = distrustGit(folders);
+  const told = [
     found.length > 0 ? t`[Aislamiento] Mientras se ejecutaba un comando aislado ha aparecido o cambiado ${names(found, policy.root)}: con eso, git o vipcode podrían ejecutar programas fuera del aislamiento. No lo he tocado. Si no sabes de dónde sale, míralo antes de usar git ahí.` : "",
     blind.length > 0 ? t`[Aislamiento] No tengo permiso para mirar ${names(blind, policy.root)}, así que no sé si un comando aislado ha dejado ahí algo que git o vipcode ejecutarían. Míralo antes de usar git ahí.` : "",
-  ].filter(Boolean).join("\n");
-  watch.running.forEach((one) => one.notes.push(text));
-  new Set([...watch.running].map((one) => one.notice)).forEach((notice) => notice?.(text));
+  ].filter(Boolean);
+  // Con algo aprobado en marcha no se sabe de quién es, y no se avisa: se pregunta antes de usar git. Que se ha perdido la confianza se
+  // dice siempre, pero solo a ti: al modelo no le toca devolverla
+  if (approvals === 0) {
+    watch.running.forEach((one) => one.notes.push(...told));
+  }
+  if (distrusted.length > 0) {
+    told.push(
+      ...(told.length === 0 ? [t("[Aislamiento] Mientras se ejecutaba un comando aislado han aparecido tantas carpetas que no puedo mirarlas todas.")] : []),
+      t`Por si acaso, ya no me fío del git de ${joinList(distrusted.map(showLine))}, aunque lo hayas dicho antes. Cuando lo hayas mirado, vuelve a escribir «vipcode trust» en esa carpeta, en la terminal.`,
+    );
+  } else if (approvals > 0) {
+    return;
+  }
+  if (told.length > 0) {
+    new Set([...watch.running].map((one) => one.notice)).forEach((notice) => notice?.(told.join("\n")));
+  }
 }
 
 // Antes de lanzar un comando aislado: apunta lo que hay. «end», al terminar, devuelve lo que hay que contarle al modelo
@@ -418,7 +442,7 @@ export function startWatch(policy: SandboxPolicy, notice?: (text: string) => voi
   if (known) {
     check(known);
   }
-  const watch = known ?? { policy, scene: scanScene(policy), running: new Set(), approved: 0 };
+  const watch = known ?? { policy, scene: scanScene(policy), running: new Set() };
   watches.set(key, watch);
   const one = { notice, notes: [] as string[] };
   watch.running.add(one);
@@ -438,58 +462,46 @@ export function startWatch(policy: SandboxPolicy, notice?: (text: string) => voi
 }
 
 // Con algún comando aislado en marcha (en segundo plano), mira ya si hay algo nuevo
-export function checkIsolated() {
-  watches.forEach(check);
+export function checkIsolated(edited?: string) {
+  watches.forEach((watch) => check(watch, edited));
 }
 
-// Algo que has aprobado y va sin aislar: un comando o una edición. Lo que cambie mientras tanto no es para avisar
-export function approved<T>(run: () => T): T {
+// Una edición que has aprobado: de ese fichero no se avisa ni se duda
+export function approved<T>(file: string, run: () => T): T {
   checkIsolated();
   const result = run();
-  accept();
+  approvals++;
+  checkIsolated(realPath(file));
+  approvals--;
   return result;
 }
 
+// Un comando que has aprobado y va sin aislar. Si a la vez hay uno aislado, lo que aparezca puede ser de cualquiera de los dos
 export function approvedChild(child: ChildProcess): void {
-  const mine = [...watches.values()];
-  mine.forEach((watch) => watch.approved++);
+  approvals++;
   let ended = false;
   const done = () => {
     if (!ended) {
       ended = true;
-      mine.forEach((watch) => watch.approved--);
-      accept(mine);
+      checkIsolated();
+      approvals--;
     }
   };
   child.once("exit", done);
   child.once("error", done);
 }
 
-function accept(list = [...watches.values()]) {
-  for (const watch of list) {
-    watch.scene = scanScene(watch.policy, watch.scene);
-  }
-}
-
 function doubtful(folder: string): string[] {
   const dir = realPath(folder);
-  return [...doubts].filter(([, root]) => isInside(root, dir) || isInside(dir, root)).map(([file]) => file);
+  return [...doubts].filter(([, folders]) => folders.some((one) => related(one, dir))).map(([file]) => file);
 }
 
-// Lo de «doubts» que sigue ahí y es de esta carpeta, para preguntar antes de usar git en ella, o null
+// Lo que ha aparecido en esta sesión y es de esta carpeta, para preguntar antes de usar git en ella, o null. Quien la llama mira antes
+// si te fías de su git: si es que sí, lo has dicho después, porque al aparecer se quita la confianza
 export function doubtsIn(folder: string): string | null {
   checkIsolated();
-  const found = doubtful(folder).filter(remains);
+  const found = doubtful(folder);
   return found.length > 0 ? t`${names(found, realPath(folder))} ha aparecido o cambiado con un comando aislado en marcha` : null;
-}
-
-function remains(file: string): boolean {
-  try {
-    return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
-  } catch {
-    // Sin permiso para verlo, sigue la duda
-    return true;
-  }
 }
 
 // Has dicho que sigas: no se vuelve a preguntar por lo mismo

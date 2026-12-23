@@ -81,7 +81,7 @@ let usernsFlag: boolean | null = null;
 
 function wrap(policy: SandboxPolicy, command: { file: string; args: string[] }, cwd: string, env: Env, scene: Scene): Wrapped {
   if (process.platform === "darwin") {
-    return { file: SANDBOX_EXEC, args: [...seatbeltArgs(policy), command.file, ...command.args], env: sandboxEnv(env, policy, policy.tmp), tmp: policy.tmp, placeholders: [] };
+    return { file: SANDBOX_EXEC, args: [...seatbeltArgs(policy, scene.pins), command.file, ...command.args], env: sandboxEnv(env, policy, policy.tmp), tmp: policy.tmp, placeholders: [] };
   }
   const bwrap = findBwrap(policy.root)!;
   // Sin espacios de nombres dentro de este: solo lo saben hacer las versiones nuevas (0.8 o más)
