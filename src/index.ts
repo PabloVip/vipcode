@@ -412,8 +412,11 @@ async function runOnce(app: App, options: Options, root: string, json: JsonRun |
     let input = { text, images };
     let runOptions: RunOptions = {};
     if (text.startsWith("/")) {
-      const result = await app.handleCommand(text, plainAdapter);
+      const result = await app.handleCommand(text, { ...plainAdapter, signal: controller.signal });
       if (!result.run) {
+        if (controller.signal.aborted) {
+          process.exitCode = 130;
+        }
         return;
       }
       input = { ...result.run.input, images };
@@ -585,7 +588,10 @@ async function plainLoop(app: App, options: Options, root: string) {
       continue;
     }
     if (text.startsWith("/")) {
-      const result = await app.handleCommand(text, adapter);
+      // /commit puede tardar (la IA, los hooks de git): Ctrl+C lo cancela, como una tarea
+      current = /^\/commit(\s|$)/.test(text) ? new AbortController() : null;
+      const result = await app.handleCommand(text, { ...adapter, signal: current?.signal });
+      current = null;
       if (result.exit) {
         break;
       }

@@ -8,8 +8,10 @@ import { stripControl } from "./sanitize.js";
 // entiende, con el pitido (BEL)
 
 export type NotifyMode = "auto" | "bell" | "off";
-// osc9: iTerm2, WezTerm, Ghostty, Windows Terminal · osc777: las de VTE (GNOME, Ptyxis…), Konsole, foot · osc99: kitty
-export type NotifyStyle = "osc9" | "osc777" | "osc99" | "bell";
+// osc9: iTerm2, WezTerm, Ghostty · osc777: Konsole, foot, Warp · osc99: kitty. Con «+bell», la notificación y además el
+// pitido: la terminal solo la enseña en algunas versiones o si la activas, no hay forma de saberlo y la que no la conoce la
+// ignora sin decir nada
+export type NotifyStyle = "osc9" | "osc777" | "osc99" | "osc777+bell" | "osc99+bell" | "bell";
 
 export const DEFAULT_NOTIFY_SECONDS = 30;
 
@@ -45,8 +47,8 @@ export function notifyStyle(mode: NotifyMode, env: NodeJS.ProcessEnv = process.e
   }
   const term = env.TERM || "";
   // Dentro de tmux o screen, la terminal de fuera no recibe la secuencia (salvo si tmux la deja pasar, y por defecto no):
-  // el pitido sí lo reenvían
-  if (env.TMUX || env.STY || /^(screen|tmux)/.test(term)) {
+  // el pitido sí lo reenvían. Zellij solo la pasa en sus últimas versiones
+  if (env.TMUX || env.STY || env.ZELLIJ || /^(screen|tmux)/.test(term)) {
     return "bell";
   }
   // TERM_PROGRAM lo pone la terminal en la que estás; las demás variables pueden venir heredadas de otra (por ejemplo, la
@@ -58,17 +60,35 @@ export function notifyStyle(mode: NotifyMode, env: NodeJS.ProcessEnv = process.e
   if (program === "kitty") {
     return "osc99";
   }
-  if (program) {
+  if (program === "WarpTerminal") {
+    return "osc777";
+  }
+  // VS Code (y los que salen de él, como Cursor) enseña las de OSC 99 desde la 1.110, si no las has quitado
+  if (program === "vscode") {
+    return "osc99+bell";
+  }
+  // TERMINAL_EMULATOR la pone la terminal de los programas de JetBrains
+  if (program || env.TERMINAL_EMULATOR) {
     return "bell";
   }
   if (env.KITTY_WINDOW_ID || term === "xterm-kitty") {
     return "osc99";
   }
   // LC_TERMINAL es la que iTerm2 manda también por SSH
-  if (env.LC_TERMINAL === "iTerm2" || term === "xterm-ghostty" || term === "wezterm" || env.WT_SESSION) {
+  if (env.LC_TERMINAL === "iTerm2" || term === "xterm-ghostty" || term === "wezterm") {
     return "osc9";
   }
-  if (env.VTE_VERSION || env.KONSOLE_VERSION || /^foot/.test(term)) {
+  // Windows Terminal no enseña las de OSC 9: para ella «9;4» es la barra de progreso, «9;9» la carpeta, y lo demás lo ignora.
+  // Entiende OSC 777 desde la 1.26, y solo si activas «compatibility.allowOSC777» en tu perfil
+  if (env.WT_SESSION) {
+    return "osc777+bell";
+  }
+  // La VTE de GNOME Terminal, Ptyxis y otras solo atiende a «notify;Command completed» (y de serie, ni eso). Las que sí las
+  // enseñan llevan un parche de su distribución
+  if (env.VTE_VERSION) {
+    return "osc777+bell";
+  }
+  if (Number(env.KONSOLE_VERSION) >= 230400 || /^foot/.test(term)) {
     return "osc777";
   }
   return "bell";
@@ -90,6 +110,11 @@ export function notificationText(text: string): string {
 export function notifySequence(style: NotifyStyle, text: string): string {
   const body = notificationText(text);
   switch (style) {
+    case "osc777+bell":
+      return notifySequence("osc777", text) + notifySequence("bell", text);
+    case "osc99+bell":
+      return notifySequence("osc99", text) + notifySequence("bell", text);
+    // Nunca empieza por un número y «;»: «OSC 9;4;…» no es una notificación, es la barra de progreso
     case "osc9":
       return `\x1b]9;vipcode: ${body}\x07`;
     case "osc777":

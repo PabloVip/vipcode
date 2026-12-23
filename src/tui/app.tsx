@@ -67,6 +67,9 @@ const REPLAY_MAX = 300;
 // Comandos que se pueden usar mientras el agente trabaja (solo consultan)
 const SAFE_WHILE_BUSY = ["/help", "/usage", "/todos", "/mcp", "/lsp", "/providers", "/skills", "/exit", "/quit"];
 
+// Los que tardan y se pueden cancelar con Esc: llaman a la IA o a git con sus hooks. Mientras, cuentan como trabajando
+const CANCELLABLE = ["/commit"];
+
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 function Spinner(props: { color?: string }) {
@@ -401,6 +404,8 @@ function Main(props: { app: App; initial: string }) {
     paintEditor(latestEditor.current);
   };
   const [busy, setBusy] = useState(false);
+  // El comando que está en marcha («/commit»), si es uno de los que tardan
+  const [busyWith, setBusyWith] = useState("");
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [todos, setTodos] = useState<Todo[]>(app.agent.session.todos);
   const [progress, setProgress] = useState<(Progress & { since: number; stepSince: number }) | null>(null);
@@ -528,7 +533,21 @@ function Main(props: { app: App; initial: string }) {
             },
           });
         }),
-      setInput: (text) => setEditor({ value: text, cursor: text.length }),
+      setInput: (text) => {
+        // Lo que estuvieras escribiendo mientras tanto no se pierde: queda en el historial (↑)
+        const typed = latestEditor.current.value;
+        if (typed.trim() !== "" && typed !== text) {
+          history.current.push(typed);
+        }
+        historyIndex.current = null;
+        setEditor({ value: text, cursor: text.length });
+        // Si acaba en «@algo», Enter tiene que enviarlo y no elegir un fichero
+        setSuggestionsClosed(true);
+      },
+      remember: (text) => {
+        appendHistory(text);
+        history.current.push(text);
+      },
       progress: (state) => setProgress((previous) => (state ? { ...state, since: previous?.since ?? Date.now(), stepSince: Date.now() } : null)),
       updated: (version) => push({ kind: "updated", version }),
       tutorial: (card) => push({ kind: "tutorial", ...card }),
@@ -683,6 +702,26 @@ function Main(props: { app: App; initial: string }) {
     }
   };
 
+  // Un comando que tarda: se ve que está en marcha, Esc lo cancela y lo que escribas mientras espera a que termine
+  const runCancellable = async (command: string, text: string) => {
+    const abort = new AbortController();
+    setBusy(true);
+    setBusyWith(command);
+    startedAt.current = Date.now();
+    controller.current = abort;
+    try {
+      return await app.handleCommand(text, { ...adapter, signal: abort.signal });
+    } finally {
+      controller.current = null;
+      setBusy(false);
+      setBusyWith("");
+      const next = quitting.current ? undefined : app.agent.queue.shift();
+      if (next) {
+        void runAgent(next, {});
+      }
+    }
+  };
+
   const submit = async (raw: string) => {
     const text = raw.trim();
     if (text === "" && attachments.length === 0) {
@@ -726,7 +765,7 @@ function Main(props: { app: App; initial: string }) {
       }
       push({ kind: "info", text: `❯ ${text}` });
       try {
-        const result = await app.handleCommand(text, adapter);
+        const result = CANCELLABLE.includes(command) ? await runCancellable(command, text) : await app.handleCommand(text, adapter);
         setAgentName(app.agent.agent.name);
         setTodos([...app.agent.session.todos]);
         refresh();
@@ -1439,7 +1478,15 @@ function Main(props: { app: App; initial: string }) {
       ) : null}
       <TodoPanel todos={todos} />
       {progress ? <ProgressBar progress={progress} width={columns} /> : null}
-      {busy && !shell && running.length === 0 && !liveText && !answered.current ? (
+      {busyWith && !dialog ? (
+        <Box marginTop={look.gap}>
+          <Text wrap="truncate-end">
+            <Spinner /> <Text dimColor>{busyWith} en marcha (Esc lo cancela)… </Text>
+            <Elapsed since={startedAt.current} hideUnderMs={1000} />
+          </Text>
+        </Box>
+      ) : null}
+      {busy && !busyWith && !shell && running.length === 0 && !liveText && !answered.current ? (
         <Box marginTop={look.gap}>
           <Text wrap="truncate-end">
             <Spinner /> <Text dimColor>Pensando{live.current.model ? ` con ${live.current.model}` : ""}… </Text>

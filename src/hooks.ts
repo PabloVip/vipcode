@@ -72,10 +72,12 @@ export function fileMatches(pattern: string, file: string): boolean {
   });
 }
 
-// ¿Se aplica este hook a esta herramienta y a estos ficheros? Con «files», hace falta un fichero que encaje
+// ¿Se aplica este hook a esta herramienta y a estos ficheros? Con «files», hace falta un fichero que encaje. multi_edit
+// también cuenta como edit_file: son los mismos cambios, y es el agente quien elige cómo mandarlos
 export function hookApplies(hook: HookConfig, tool: string | undefined, files: string[]): boolean {
   if (typeof hook.tools === "string" && hook.tools.trim() !== "") {
-    if (!tool || !patterns(hook.tools).some((item) => wildcardMatch(item, tool))) {
+    const names = tool === "multi_edit" ? ["edit_file", "multi_edit"] : [tool || ""];
+    if (!tool || !patterns(hook.tools).some((item) => names.some((name) => wildcardMatch(item, name)))) {
       return false;
     }
   }
@@ -151,10 +153,28 @@ export function hookName(hook: HookConfig): string {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 }
 
+// En Windows, lo que recibe un .cmd o un .bat (los que instala npm, mvn, gradlew…) lo vuelve a leer cmd.exe, y ni PowerShell
+// ni Git Bash lo protegen: con un fichero llamado «a&programa&.ts», «prettier "$VIPCODE_FILE"» ejecutaría «programa». Solo
+// se mira la parte de la ruta que elige el modelo, y solo si el comando nombra el fichero
+export function unsafeFileName(hook: HookConfig, root: string, file: string | null | undefined, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "win32" && Boolean(file) && /VIPCODE_FILE/i.test(hook.command) && /[&|<>"\r\n]|%.*%/.test(relativeFile(root, file!));
+}
+
+// JSON sin ninguna letra de fuera de ASCII (\u00f1 en vez de ñ): en Windows, PowerShell, Python y otros leen su entrada en la
+// página de códigos del sistema y no en UTF-8, y así les llega bien a todos
+export function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[\u007f-\uffff]/g, (letter) => `\\u${letter.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 // Ejecuta un hook. Recibe lo que pasa en variables de entorno (VIPCODE_HOOK, VIPCODE_TOOL, VIPCODE_FILE, VIPCODE_ROOT) y
 // todo junto, en JSON, por la entrada. El fichero va en una variable y nunca dentro del comando: un nombre de fichero
 // elegido por el modelo no puede colarse como parte de la orden
 export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResult> {
+  if (unsafeFileName(hook, run.root, run.file)) {
+    const output = "No se ha ejecutado: el nombre del fichero lleva alguno de estos caracteres: & | < > \" o %…%. En Windows, un programa .cmd o .bat ejecutaría lo que va detrás. Usa otro nombre para el fichero.";
+    // Un hook que decide si se puede usar la herramienta y no se ha podido ejecutar no puede contar como un sí
+    return { hook, code: run.event === "beforeTool" ? BLOCK_CODE : 1, output, reason: null };
+  }
   const shell = commandShell();
   const timeoutMs = hookTimeout(hook);
   const env: Record<string, string> = {
@@ -170,7 +190,8 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
     GIT_PAGER: "cat",
     PAGER: "cat",
   };
-  const input = JSON.stringify(
+  const toJson = process.platform === "win32" ? asciiJson : JSON.stringify;
+  const input = toJson(
     clip({
       event: run.event,
       root: run.root,
@@ -183,7 +204,7 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
   );
   let child: ReturnType<typeof spawnGroup>;
   try {
-    child = spawnGroup(shell.file, shell.args(hook.command), { cwd: run.root, env, windowsHide: true, input });
+    child = spawnGroup(shell.file, shell.args(hook.command, true), { cwd: run.root, env, windowsHide: true, input });
   } catch (err) {
     return { hook, code: null, output: "", reason: null, error: (err as Error).message };
   }

@@ -72,6 +72,11 @@ test("hooks: a qué herramientas y ficheros se aplican, y el comando a secas", (
   assert.ok(hooks.hookApplies({ command: "x", tools: "edit_file|write_file", files: "*.ts" }, "edit_file", ["src/a.ts"]));
   assert.ok(!hooks.hookApplies({ command: "x", tools: "edit_file|write_file", files: "*.ts" }, "edit_file", ["src/a.js"]));
   assert.ok(!hooks.hookApplies({ command: "x", tools: "edit_file|write_file" }, "bash", []));
+  // Varios cambios de una vez (multi_edit) son también ediciones: el agente no se salta el hook eligiendo la otra
+  assert.ok(hooks.hookApplies({ command: "x", tools: "edit_file|write_file", files: "*.ts" }, "multi_edit", ["src/a.ts"]));
+  assert.ok(hooks.hookApplies({ command: "x", tools: "multi_edit" }, "multi_edit", ["src/a.ts"]));
+  assert.ok(!hooks.hookApplies({ command: "x", tools: "multi_edit" }, "edit_file", ["src/a.ts"]));
+  assert.ok(!hooks.hookApplies({ command: "x", tools: "write_file" }, "multi_edit", ["src/a.ts"]));
   assert.ok(hooks.hookApplies({ command: "x", tools: "github_*" }, "github_issue", []));
   assert.ok(hooks.hookApplies({ command: "x" }, "read_file", []));
   // Con «files», sin fichero no se aplica
@@ -170,6 +175,30 @@ test("hooks beforeTool: con código 2 la herramienta no se usa y el agente sabe 
   assert.match(forBash, /no se permite bash aqui/);
   assert.equal(events.tools[0].isError, true);
   assert.equal(readLog(log)[0].input.input.command, "echo x > creado.txt");
+  await mock.close();
+  ws.cleanup();
+});
+
+test("hooks: uno que no deja editar tampoco deja con multi_edit, y al terminar cuenta los ficheros que cambió", async () => {
+  const ws = tempWorkspace({ "a.txt": "uno\ndos\n", "b.txt": "uno\ndos\n" });
+  const log = path.join(ws.dir, "log.txt");
+  const edits = [{ old_string: "uno", new_string: "1" }, { old_string: "dos", new_string: "2" }];
+  const mock = await startMock(({ body }) => {
+    if (lastMessage(body).role === "user") {
+      return { tools: ["a.txt", "b.txt"].flatMap((file) => [{ name: "read_file", args: { path: file } }, { name: "multi_edit", args: { path: file, edits } }]) };
+    }
+    return { text: "vale" };
+  });
+  const { app } = makeApp(ws, mock.url, {
+    hooks: { beforeTool: [{ tools: "edit_file", files: "a.txt", command: hookCommand("block", log) }], onFinish: [{ files: "b.txt", command: hookCommand("fin", log) }] },
+  });
+  await app.runPrompt({ text: "cambia los dos" }, {});
+  assert.equal(ws.read("a.txt"), "uno\ndos\n");
+  assert.equal(ws.read("b.txt"), "1\n2\n");
+  const entries = readLog(log);
+  assert.deepEqual(entries.map((entry) => entry.mode), ["block", "fin"]);
+  assert.equal(entries[0].env.tool, "multi_edit");
+  assert.deepEqual(entries[1].input.files, ["b.txt"]);
   await mock.close();
   ws.cleanup();
 });

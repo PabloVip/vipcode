@@ -85,7 +85,8 @@ export interface Shell {
   // Cómo se le cuenta al modelo
   name: string;
   file: string;
-  args(command: string): string[];
+  // «hook»: el comando es un hook (en PowerShell se le preparan sus variables y su entrada)
+  args(command: string, hook?: boolean): string[];
   env: Record<string, string>;
   // Solo PowerShell: «windows» es Windows PowerShell 5.1 (powershell.exe), sin && ni ||; «core», PowerShell 7 (pwsh)
   flavor?: "windows" | "core";
@@ -116,8 +117,11 @@ function bash(file: string, name: string, login: boolean): Shell {
 // El script que se manda a PowerShell con el comando dentro. El comando va en una cadena y se comprueba su sintaxis antes
 // de ejecutarlo: así un error de sintaxis (por ejemplo un «&&» en Windows PowerShell 5.1) sale en UTF-8 y en claro, con una
 // pista, en vez de en la página de códigos de la consola («En l�nea»). Después se ejecuta en el mismo ámbito y con el
-// código de salida del último programa (o 1 si falló el último comando de PowerShell)
-export function powershellScript(command: string): string {
+// código de salida del último programa (o 1 si falló el último comando de PowerShell).
+// En un hook, además, $VIPCODE_FILE y las demás valen como en bash (en PowerShell solo existirían como $env:VIPCODE_FILE, y el
+// mismo hook recibiría un fichero vacío), y $input trae lo que llega por la entrada: PowerShell solo la lee si ve $input en
+// lo que se le manda, y aquí va dentro de una cadena. Si el hook no usa $input no se toca, para que la lea el programa que lance
+export function powershellScript(command: string, hook = false): string {
   // En una cadena de comillas simples solo hay que doblarlas, incluidas las tipográficas, que para PowerShell son lo mismo.
   // No va en base64 porque se codifica otra vez al mandarlo, y Windows no admite más de 32.767 caracteres
   const source = command.replace(/['\u2018\u2019\u201a\u201b]/g, (quote) => quote + quote);
@@ -130,14 +134,20 @@ export function powershellScript(command: string): string {
     `$vipcodeSource = '${source}'`,
     "$vipcodeTokens = $null",
     "$vipcodeErrors = $null",
-    "[void][System.Management.Automation.Language.Parser]::ParseInput($vipcodeSource, [ref]$vipcodeTokens, [ref]$vipcodeErrors)",
+    "$vipcodeAst = [System.Management.Automation.Language.Parser]::ParseInput($vipcodeSource, [ref]$vipcodeTokens, [ref]$vipcodeErrors)",
     "if ($vipcodeErrors) {",
     "  foreach ($vipcodeError in $vipcodeErrors) { [Console]::Out.WriteLine(\"Error de sintaxis de PowerShell (línea $($vipcodeError.Extent.StartLineNumber)): $($vipcodeError.Message)\") }",
     "  if ($PSVersionTable.PSVersion.Major -lt 7 -and $vipcodeSource -match '&&|\\|\\|') { [Console]::Out.WriteLine('Pista: esto es Windows PowerShell 5.1, que no tiene && ni ||. Separa los comandos con ; o usa: comando1; if ($?) { comando2 }') }",
     "  exit 1",
     "}",
     "$global:vipcodeOk = $true",
-    ". ([ScriptBlock]::Create($vipcodeSource + \"`n`$global:vipcodeOk = `$?\"))",
+    "$vipcodeBlock = [ScriptBlock]::Create($vipcodeSource + \"`n`$global:vipcodeOk = `$?\")",
+    ...(hook
+      ? [
+          "foreach ($vipcodeName in 'HOOK', 'TOOL', 'FILE', 'ROOT') { Set-Variable \"VIPCODE_$vipcodeName\" ([string][Environment]::GetEnvironmentVariable(\"VIPCODE_$vipcodeName\")) }",
+          "if ($vipcodeAst.Find({ param($node) $node -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.VariablePath.UserPath -eq 'input' }, $false)) { [Console]::In.ReadToEnd() | . $vipcodeBlock } else { . $vipcodeBlock }",
+        ]
+      : [". $vipcodeBlock"]),
     "if ($LASTEXITCODE) { exit $LASTEXITCODE }",
     "if (-not $global:vipcodeOk) { exit 1 }",
   ].join("\n");
@@ -152,7 +162,7 @@ function powershell(file: string): Shell {
     // -OutputFormat Text: sin él, con -EncodedCommand PowerShell 7 saca los errores en CLIXML («#< CLIXML <Objs…»), ilegibles
     // para el modelo. Windows PowerShell 5.1 los saca así de todos modos: los decodifica decodeClixml. Va codificado para
     // que las comillas del comando lleguen tal cual
-    args: (command) => [
+    args: (command, hook) => [
       "-NoProfile",
       "-NonInteractive",
       "-ExecutionPolicy",
@@ -160,18 +170,20 @@ function powershell(file: string): Shell {
       "-OutputFormat",
       "Text",
       "-EncodedCommand",
-      Buffer.from(powershellScript(command), "utf16le").toString("base64"),
+      Buffer.from(powershellScript(command, hook), "utf16le").toString("base64"),
     ],
     env: {},
   };
 }
 
-// Windows PowerShell 5.1 manda los errores en CLIXML aunque se le pida texto: el texto de los errores, decodificado
+// Windows PowerShell 5.1 manda los errores en CLIXML aunque se le pida texto: el texto de los errores, decodificado. La
+// cabecera sale con el primer error y el XML, al terminar: en medio puede estar lo que han escrito los programas que ha
+// lanzado (se deja), y si se le ha parado antes el XML está sin acabar o ni siquiera está
 export function decodeClixml(text: string): string {
   if (!text.includes("#< CLIXML")) {
     return text;
   }
-  return text.replace(/#< CLIXML\s*(<Objs[\s\S]*?<\/Objs>)/g, (_, xml: string) => {
+  return text.replace(/#< CLIXML\r?\n?/g, "").replace(/<Objs Version="[^"]*" xmlns="http:\/\/schemas\.microsoft\.com\/powershell\/[\s\S]*?(?:<\/Objs>|$)/g, (xml: string) => {
     const parts: string[] = [];
     for (const match of xml.matchAll(/<S S="(?:Error|Warning)">([\s\S]*?)<\/S>/g)) {
       parts.push(
@@ -189,8 +201,15 @@ export function decodeClixml(text: string): string {
   });
 }
 
+// Las comillas de fuera las quita /s, y lo de dentro le llega tal cual (spawnGroup no lo vuelve a entrecomillar): si no, las
+// comillas del comando le llegarían como \". Con chcp, lo que escriban sus órdenes sale en UTF-8 (en su propia consola, oculta)
 function cmd(file: string): Shell {
-  return { name: "cmd", file, args: (command) => ["/d", "/s", "/c", command], env: {} };
+  return { name: "cmd", file, args: (command) => ["/d", "/s", "/c", `">nul 2>&1 chcp 65001 & ${command}"`], env: {} };
+}
+
+// ¿Es cmd.exe? Entiende las comillas a su manera, y no como los demás programas
+export function isCmd(file: string): boolean {
+  return /^cmd(\.exe)?$/i.test(path.win32.basename(file));
 }
 
 // La shell de los comandos: bash en macOS y Linux; en Windows, el bash de Git para Windows si lo tienes (los modelos

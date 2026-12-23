@@ -25,7 +25,7 @@ process.env.GIT_CONFIG_GLOBAL = emptyGitConfig;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 
 const { App } = await import("../dist/app.js");
-const { cleanCommitMessage } = await import("../dist/commit.js");
+const { cleanCommitMessage, commitLine } = await import("../dist/commit.js");
 
 function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
@@ -176,6 +176,94 @@ test("/commit respeta los hooks de git y enseña su error", async () => {
   assert.match(out.block.join("\n"), /el hook dice que no/);
   assert.equal(git(ws.proj, "rev-parse", "HEAD"), before);
   await mock.close();
+});
+
+// Un hook de git que tarda mucho más que la prueba
+function slowHook(ws, name) {
+  const hooks = path.join(ws.dir, "hooks");
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, name), "#!/bin/sh\necho empieza\necho x > ../en-marcha\nsleep 60\n", { mode: 0o755 });
+  git(ws.proj, "config", "core.hooksPath", hooks);
+  return async () => {
+    for (let i = 0; i < 200 && !fs.existsSync(path.join(ws.dir, "en-marcha")); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+}
+
+test("/commit: se cancela mientras la IA piensa y mientras trabaja un hook de git, sin hacer el commit", async () => {
+  const mock = await startMock(() => new Promise((resolve) => setTimeout(() => resolve({ text: "tarde" }), 5000).unref()));
+  const ws = repo();
+  fs.writeFileSync(path.join(ws.proj, "a.txt"), "dos\n");
+  git(ws.proj, "add", "a.txt");
+  const app = makeApp(ws, mock.url);
+  const before = git(ws.proj, "rev-parse", "HEAD");
+  let { out, adapter } = capture(["commit"]);
+  let abort = new AbortController();
+  setTimeout(() => abort.abort(), 300);
+  let started = Date.now();
+  await app.handleCommand("/commit", { ...adapter, signal: abort.signal });
+  assert.ok(Date.now() - started < 4000);
+  assert.deepEqual(out.error, []);
+  assert.match(out.info.join("\n"), /Cancelado: no he hecho el commit/);
+
+  const running = slowHook(ws, "pre-commit");
+  ({ out, adapter } = capture());
+  abort = new AbortController();
+  started = Date.now();
+  const done = app.handleCommand("/commit Cambia a.txt", { ...adapter, signal: abort.signal });
+  await running();
+  abort.abort();
+  await done;
+  assert.ok(Date.now() - started < 30000);
+  assert.match(out.info.join("\n"), /Cancelado: no he hecho el commit/);
+  assert.equal(git(ws.proj, "rev-parse", "HEAD"), before);
+  assert.equal(git(ws.proj, "diff", "--cached", "--name-only").trim(), "a.txt");
+  await mock.close();
+});
+
+test("/commit: si se para cuando el commit ya está hecho (un hook post-commit que tarda), no dice que no lo ha hecho", async () => {
+  const mock = await startMock(() => ({ text: "no debería llamarse" }));
+  const ws = repo();
+  fs.writeFileSync(path.join(ws.proj, "a.txt"), "dos\n");
+  git(ws.proj, "add", "a.txt");
+  const app = makeApp(ws, mock.url);
+  const running = slowHook(ws, "post-commit");
+  const { out, adapter } = capture();
+  const abort = new AbortController();
+  const done = app.handleCommand("/commit Cambia a.txt", { ...adapter, signal: abort.signal });
+  await running();
+  abort.abort();
+  await done;
+  assert.equal(git(ws.proj, "log", "-1", "--format=%s").trim(), "Cambia a.txt");
+  assert.match(out.info.join("\n"), /El commit ya estaba hecho/);
+  assert.doesNotMatch(out.info.join("\n"), /Cancelado/);
+  await mock.close();
+});
+
+test("/commit: si falla, el mensaje de la IA se puede recuperar", async () => {
+  const mock = await startMock(() => ({ text: "Cambia a.txt\n\nCon cuerpo" }));
+  const ws = repo();
+  const hooks = path.join(ws.dir, "hooks");
+  fs.mkdirSync(hooks);
+  fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  git(ws.proj, "config", "core.hooksPath", hooks);
+  fs.writeFileSync(path.join(ws.proj, "a.txt"), "dos\n");
+  git(ws.proj, "add", "a.txt");
+  const app = makeApp(ws, mock.url);
+  const { out, adapter } = capture(["commit"]);
+  const remembered = [];
+  await app.handleCommand("/commit", { ...adapter, remember: (text) => remembered.push(text) });
+  assert.match(out.error.join("\n"), /git commit no ha funcionado/);
+  assert.deepEqual(remembered, ["/commit Cambia a.txt\n\nCon cuerpo"]);
+  assert.match(out.info.join("\n"), /pulsa ↑/);
+  await mock.close();
+});
+
+test("/commit cuenta el commit con la línea de git, no con lo que escriben los hooks", () => {
+  assert.equal(commitLine("[STARTED] Preparando…\n[COMPLETED] lint\n[main 1a2b3c4] Arregla [algo] raro\n 1 file changed"), "[main 1a2b3c4] Arregla [algo] raro");
+  assert.equal(commitLine("[main (commit-raíz) 1a2b3c4] Empieza"), "[main (commit-raíz) 1a2b3c4] Empieza");
+  assert.equal(commitLine(""), "");
 });
 
 test("/commit en un repositorio cuya configuración ejecuta programas pregunta antes, también con mensaje", async () => {

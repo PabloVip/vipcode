@@ -15,25 +15,37 @@ test("avisos: cada terminal con su secuencia", () => {
     [{ TERM_PROGRAM: "WezTerm" }, "osc9"],
     [{ TERM_PROGRAM: "ghostty", TERM: "xterm-ghostty" }, "osc9"],
     [{ TERM: "xterm-ghostty" }, "osc9"],
-    [{ WT_SESSION: "abc" }, "osc9"],
+    // Windows Terminal no enseña las de OSC 9; las de OSC 777, solo si las activas: también el pitido
+    [{ WT_SESSION: "abc" }, "osc777+bell"],
+    // WSL dentro de Windows Terminal
+    [{ WT_SESSION: "abc", TERM: "xterm-256color", WSL_DISTRO_NAME: "Ubuntu" }, "osc777+bell"],
     // iTerm2 por SSH: TERM_PROGRAM no llega, LC_TERMINAL sí
     [{ LC_TERMINAL: "iTerm2", TERM: "xterm-256color" }, "osc9"],
     [{ KITTY_WINDOW_ID: "1", TERM: "xterm-kitty" }, "osc99"],
     [{ TERM: "xterm-kitty" }, "osc99"],
-    [{ VTE_VERSION: "7600", TERM: "xterm-256color" }, "osc777"],
+    // La VTE de GNOME, sin el parche de algunas distribuciones, las ignora
+    [{ VTE_VERSION: "7600", TERM: "xterm-256color" }, "osc777+bell"],
     [{ KONSOLE_VERSION: "230800" }, "osc777"],
+    [{ KONSOLE_VERSION: "220800" }, "bell"],
     [{ TERM: "foot" }, "osc777"],
+    [{ TERM_PROGRAM: "WarpTerminal", TERM: "xterm-256color" }, "osc777"],
+    // VS Code, desde la 1.110 y si no las has quitado
+    [{ TERM_PROGRAM: "vscode", TERM: "xterm-256color" }, "osc99+bell"],
     // Sin reconocerla, el pitido
     [{ TERM: "xterm-256color" }, "bell"],
     [{ TERM_PROGRAM: "Apple_Terminal" }, "bell"],
     [{}, "bell"],
     // Las variables heredadas de otra terminal no cuentan si esta dice cuál es (VS Code abierto desde iTerm2 o kitty)
-    [{ TERM_PROGRAM: "vscode", LC_TERMINAL: "iTerm2", KITTY_WINDOW_ID: "3", VTE_VERSION: "7600" }, "bell"],
+    [{ TERM_PROGRAM: "vscode", LC_TERMINAL: "iTerm2", KITTY_WINDOW_ID: "3", VTE_VERSION: "7600" }, "osc99+bell"],
+    [{ TERM_PROGRAM: "vscode", WT_SESSION: "abc" }, "osc99+bell"],
+    [{ TERMINAL_EMULATOR: "JetBrains-JediTerm", LC_TERMINAL: "iTerm2", WT_SESSION: "abc" }, "bell"],
     // Dentro de tmux o screen, solo el pitido (la secuencia no llegaría a la terminal de fuera)
     [{ TMUX: "/tmp/tmux-501/default,1,0", TERM_PROGRAM: "tmux", LC_TERMINAL: "iTerm2" }, "bell"],
     [{ TMUX: "/tmp/x", KITTY_WINDOW_ID: "1" }, "bell"],
     [{ STY: "1234.pts-0.host", TERM: "screen-256color", VTE_VERSION: "7600" }, "bell"],
     [{ TERM: "tmux-256color" }, "bell"],
+    [{ TMUX: "/tmp/x", WT_SESSION: "abc" }, "bell"],
+    [{ ZELLIJ: "0", TERM_PROGRAM: "ghostty" }, "bell"],
   ];
   for (const [env, style] of cases) {
     assert.equal(notifyStyle("auto", env), style, JSON.stringify(env));
@@ -47,6 +59,11 @@ test("avisos: las secuencias", () => {
   assert.equal(notifySequence("osc777", "tarea terminada"), "\x1b]777;notify;vipcode;tarea terminada\x07");
   assert.equal(notifySequence("osc99", "espera tu permiso"), "\x1b]99;;vipcode: espera tu permiso\x1b\\");
   assert.equal(notifySequence("bell", "tarea terminada"), "\x07");
+  // Donde no se sabe si la enseñará, la notificación y además el pitido
+  assert.equal(notifySequence("osc777+bell", "tarea terminada"), "\x1b]777;notify;vipcode;tarea terminada\x07\x07");
+  assert.equal(notifySequence("osc99+bell", "tarea terminada"), "\x1b]99;;vipcode: tarea terminada\x1b\\\x07");
+  // «OSC 9;4;…» es la barra de progreso (y «9;1» a «9;12», otras órdenes de ConEmu): el texto nunca lo parece
+  assert.doesNotMatch(notifySequence("osc9", "4;1;50"), /^\x1b\]9;\s*\d/);
 });
 
 test("avisos: un texto con secuencias no puede cerrar la notificación y escribir otra cosa", () => {

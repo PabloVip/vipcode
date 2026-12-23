@@ -88,3 +88,16 @@ test("permiso: nunca más de una respuesta aunque lleguen varias teclas detrás,
   assert.equal(explained.length, 1);
   assert.deepEqual(explained[0].reply, { allow: false, feedback: "usa npm test" });
 });
+
+test("diff de un fichero con saltos de línea de Windows: sin un ␍ en cada línea, salvo si lo que cambia es eso", async () => {
+  const { colorPreview } = await import("../dist/ui.js");
+  const plain = (text) => colorPreview(text, (line) => line).replace(/\x1b\[[0-9;]*m/g, "");
+  const diff = "@@ línea 1 @@\n  igual\r\n- viejo\r\n+ nuevo\r\n+ \r\n… 3 líneas más";
+  assert.equal(plain(diff), "@@ línea 1 @@\n  igual\n- viejo\n+ nuevo\n+ \n… 3 líneas más");
+  // Cambian los saltos de línea: se ve
+  assert.equal(plain("@@ línea 1 @@\n- hola\r\n+ hola"), "@@ línea 1 @@\n- hola␍\n+ hola");
+  // Un \r en medio de una línea puede tapar lo de antes: se ve siempre
+  assert.equal(plain("@@ línea 1 @@\n+ malo\rbueno\r"), "@@ línea 1 @@\n+ malo␍bueno");
+  // En un comando no se toca nada
+  assert.equal(plain("$ ls\r\n+ x\r"), "$ ls␍\n+ x␍");
+});

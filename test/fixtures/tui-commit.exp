@@ -1,0 +1,163 @@
+# /commit en la pantalla completa: editar el mensaje que propone la IA (también de varias líneas), cancelar a medias y un hook de
+# git que no deja (lo lanza test/tui-commit.test.mjs, en un repositorio de prueba con un commit y a.txt preparado)
+set timeout 30
+log_user 1
+set cli [lindex $argv 0]
+match_max -d 200000
+
+proc falla {motivo} {
+  puts "\nFALLO: $motivo"
+  exit 1
+}
+
+# Espera sin dejar de leer la pantalla
+proc pausa {segundos} {
+  set fin [expr {[clock milliseconds] + int($segundos * 1000)}]
+  while {[clock milliseconds] < $fin} {
+    expect {
+      -timeout 0
+      "@@nunca-sale@@" {}
+      timeout {}
+    }
+    after 20
+  }
+}
+
+proc espera {texto motivo} {
+  expect {
+    $texto {}
+    timeout { falla $motivo }
+    eof { falla "vipcode se ha cerrado: $motivo" }
+  }
+}
+
+# El último mensaje de commit, y cuántos hay
+proc mensaje {} { return [string trim [exec git log -1 --format=%B]] }
+proc cuantos {} { return [exec git rev-list --count HEAD] }
+proc comprueba {commits texto motivo} {
+  if {[cuantos] != $commits || [mensaje] ne $texto} {
+    falla "$motivo: hay [cuantos] commits y el último es «[mensaje]»"
+  }
+}
+
+# Pantalla limpia: con la completa, lo de antes se repinta y se confundiría con lo nuevo
+proc limpia {} {
+  espera "Escribe tu mensaje" "no vuelve a quedar libre"
+  send "/new\r"
+  espera "Sesión nueva" "/new no limpia la pantalla"
+  espera "Escribe tu mensaje" "no vuelve a quedar libre tras /new"
+  pausa 0.2
+}
+
+# Pide el mensaje a la IA y elige «Editarlo» (la segunda opción): el mensaje queda en la caja
+proc editarlo {} {
+  send "/commit\r"
+  espera "Hago el commit con este mensaje" "no pregunta qué hacer con el mensaje"
+  # El diálogo se ve un instante antes de escuchar el teclado
+  pausa 0.3
+  send "\033\[B"
+  pausa 0.2
+  send "\r"
+  espera "del principio" "no explica cómo editar el mensaje"
+  espera "/commit Propuesta de la IA" "el mensaje no aparece en la caja"
+  pausa 0.3
+}
+
+spawn -noecho node $cli
+stty rows 40 columns 110 < $spawn_out(slave,name)
+espera "Escribe tu mensaje" "no arranca"
+
+# 1. Editar un mensaje de varias líneas: se sigue escribiendo al final, Alt+Enter añade otra línea y en la primera (↑ y Fin) se
+# añade algo. Enter hace el commit
+editarlo
+send ", con detalle"
+send "\033\r"
+send "Refs #12"
+pausa 0.2
+send "\033\[A\033\[A\033\[A"
+send "\033\[F"
+send " (editada)"
+pausa 0.2
+send "\r"
+espera "Commit hecho" "Enter no hace el commit"
+comprueba 2 "Propuesta de la IA (editada)\n\nPorque «sí» y \$HOME, con detalle\nRefs #12" "el commit no lleva el mensaje editado"
+limpia
+
+# 2. Cancelar a medias: en la pregunta con Esc y, editando, borrando la caja con Ctrl+C. No se hace ningún commit y lo preparado
+# sigue preparado
+exec sh -c "echo tres > a.txt && git add a.txt"
+send "/commit\r"
+espera "Hago el commit con este mensaje" "no pregunta la segunda vez"
+pausa 0.3
+send "\033"
+espera "Cancelado" "Esc en la pregunta no cancela"
+limpia
+editarlo
+send "\003"
+espera "Escribe tu mensaje" "Ctrl+C no borra la caja"
+if {[cuantos] != 2} { falla "cancelar ha hecho un commit" }
+if {[exec git diff --cached --name-only] ne "a.txt"} { falla "cancelar ha quitado lo preparado" }
+send "/new\r"
+espera "Sesión nueva" "/new no limpia la pantalla"
+espera "Escribe tu mensaje" "no vuelve a quedar libre tras /new"
+pausa 0.2
+
+# 3. Un hook de git que no deja: se ve su error, no hay commit y el mensaje no se pierde (↑ lo recupera). Cuando el hook deja, sí
+exec sh -c "echo no > ../bloqueado"
+send "/commit\r"
+espera "Hago el commit con este mensaje" "no pregunta la tercera vez"
+pausa 0.3
+send "\r"
+espera "git commit no ha funcionado" "no dice que el commit ha fallado"
+espera "el hook dice que no" "no enseña el error del hook"
+espera "pulsa" "no dice cómo recuperar el mensaje"
+espera "Escribe tu mensaje" "no vuelve a quedar libre tras el fallo"
+if {[cuantos] != 2} { falla "hay un commit aunque el hook ha dicho que no" }
+file delete ../bloqueado
+send "\033\[A"
+espera "/commit Propuesta de la IA" "↑ no recupera el mensaje"
+pausa 0.2
+send "\r"
+espera "Commit hecho" "no hace el commit cuando el hook deja"
+comprueba 3 "Propuesta de la IA\n\nPorque «sí» y \$HOME" "el commit no lleva el mensaje recuperado"
+limpia
+
+# 4. Esc mientras la IA piensa el mensaje (esta vez no contesta): se cancela sin commit
+exec sh -c "echo cuatro > a.txt && git add a.txt && echo si > ../lenta"
+send "/commit\r"
+espera "Pidiendo a la IA" "no pide el mensaje"
+pausa 0.5
+send "\033"
+espera "Cancelado" "Esc no cancela mientras la IA piensa"
+limpia
+
+# 5. Un hook que tarda: Esc para el commit, con todo lo que haya lanzado el hook
+exec sh -c "echo si > ../hook-lento"
+send "/commit Con el hook lento\r"
+espera "/commit en marcha" "no se ve que el commit está en marcha"
+pausa 1
+send "\033"
+espera "Cancelado" "Esc no para el commit"
+if {[cuantos] != 3} { falla "hay un commit después de cancelarlo" }
+file delete ../hook-lento ../lenta
+limpia
+
+# 6. Un mensaje escrito mientras tanto espera a que termine: ni se mezcla con la pregunta del commit ni se pierde
+exec sh -c "echo si > ../tarda"
+send "/commit\r"
+espera "/commit en marcha" "no se ve que /commit está en marcha"
+send "hola\r"
+espera "Hago el commit con este mensaje" "no pregunta con un mensaje en cola"
+pausa 0.3
+send "\r"
+espera "Commit hecho" "no hace el commit con un mensaje en cola"
+espera "OTRA-COSA" "el mensaje en cola no se manda al terminar"
+comprueba 4 "Propuesta de la IA\n\nPorque «sí» y \$HOME" "el commit no es el que se aprobó"
+espera "Escribe tu mensaje" "no vuelve a quedar libre"
+send "/exit\r"
+expect {
+  eof {}
+  timeout { falla "/exit no cierra la interfaz" }
+}
+puts "\nTUI-COMMIT-OK"
+exit 0
