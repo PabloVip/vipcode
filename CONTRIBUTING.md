@@ -33,7 +33,9 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 | `src/router.ts` | Elige el modelo y cambia de uno a otro: límites, pausas, saturados, lentos, proveedores caídos y el cálculo de tokens |
 | `src/context.ts` | La versión resumida de las conversaciones que no caben en los modelos libres |
 | `src/catalog.ts`, `src/discovery.ts` | Los proveedores gratuitos y sus modelos, y cómo se descubren los nuevos |
-| `src/tools.ts` | Las herramientas del agente: leer, editar, buscar, ejecutar, consultar la web… |
+| `src/tools.ts`, `src/tools-base.ts` | La lista de herramientas del agente y cómo se ejecuta cada llamada, y lo común a todas: qué es una herramienta y que ninguna ruta salga del proyecto |
+| `src/tools-read.ts`, `src/tools-edit.ts`, `src/tools-search.ts`, `src/tools-bash.ts`, `src/tools-web.ts` | Las herramientas, por grupos: leer, editar (y deshacerlo sin git), buscar, ejecutar comandos (también en segundo plano) y consultar la web |
+| `src/text-encoding.ts`, `src/diff.ts`, `src/mentions.ts` | En qué codificación está cada fichero, las diferencias que se enseñan de cada edición y las `@rutas` de los mensajes |
 | `src/projectmap.ts`, `src/symbols.ts`, `src/gitignore.ts` | El mapa del proyecto: qué ficheros importan más, qué funciones y clases tiene cada uno (por lenguaje) y qué se ignora |
 | `src/pdf.ts`, `src/pdf-child.mts`, `src/child-limits.ts` | Leer PDF: el proceso aparte que saca el texto, y los límites de memoria y de procesador que se cumplen aunque se atasque |
 | `src/permissions.ts`, `src/trust.ts` | Qué se pregunta antes de hacer, y la confianza en la configuración de cada carpeta |

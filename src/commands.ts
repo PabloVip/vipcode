@@ -6,7 +6,7 @@ import { readMarkdownDir } from "./frontmatter.js";
 import { GLOBAL_COMMANDS_DIR } from "./paths.js";
 import { spawnGroup, watchChild } from "./process.js";
 import { commandShell, decodeClixml, splitArgs } from "./shell.js";
-import { truncate } from "./tools.js";
+import { truncate } from "./tools-base.js";
 import { isProjectFile, projectTrust } from "./trust.js";
 
 // Comando personalizado: un mensaje plantilla que se lanza con /nombre

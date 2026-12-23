@@ -13,7 +13,7 @@ import { type Router, estimateTokens } from "./router.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { saveSession } from "./session.js";
 import { isSecretPath } from "./secrets.js";
-import { resolvePath } from "./tools.js";
+import { resolvePath } from "./tools-base.js";
 import { joinList } from "./trustinfo.js";
 
 // Quien revisa: no está con los demás agentes, así un proyecto no puede cambiarle el prompt, las herramientas ni los permisos.

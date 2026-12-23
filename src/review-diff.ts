@@ -9,7 +9,7 @@ import { redactKeys } from "./debug.js";
 import { isInside } from "./paths.js";
 import { showLine } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
-import { resolvePath } from "./tools.js";
+import { resolvePath } from "./tools-base.js";
 
 // Leer un repositorio también puede ejecutar programas suyos: fsmonitor, los hooks (post-index-change salta con un simple
 // «git diff») y, si falta un objeto, la descarga de un remoto (su uploadpack o su core.sshCommand). Aquí, nada de eso. Las

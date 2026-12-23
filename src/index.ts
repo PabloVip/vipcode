@@ -25,7 +25,7 @@ import { type ProjectTrust, projectTrust, trustProject, untrustProject } from ".
 import { describeTrust, joinList } from "./trustinfo.js";
 import { prepareTutorial } from "./tutorial.js";
 import { restartVipcode, updateVipcode } from "./update.js";
-import { completeMention } from "./tools.js";
+import { completeMention } from "./mentions.js";
 import { plainAdapter, plainEvents, plainPermissionPrompt, printLog, progressLine, ui } from "./ui.js";
 
 

@@ -8,7 +8,8 @@ import { wildcardMatch } from "./match.js";
 import { spawnGroup, watchChild } from "./process.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { commandShell, decodeClixml, withoutSecrets } from "./shell.js";
-import { gitSafetyEnv, truncate } from "./tools.js";
+import { truncate } from "./tools-base.js";
+import { gitSafetyEnv } from "./tools-bash.js";
 import { projectTrust } from "./trust.js";
 
 // Hooks: comandos de tu configuración que vipcode ejecuta solo en ciertos momentos. Se lanzan como los de bash (misma

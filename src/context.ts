@@ -3,7 +3,7 @@
 import crypto from "node:crypto";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { estimateTokens } from "./router.js";
-import { truncate } from "./tools.js";
+import { truncate } from "./tools-base.js";
 
 // Cuando la conversación entera no cabe en ningún modelo libre, al modelo se le manda una vista: un resumen de lo de
 // antes y los últimos mensajes tal cual. El historial (session.messages) no se toca: si vuelve un modelo en el que cabe

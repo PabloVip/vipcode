@@ -12,7 +12,8 @@ import { type LoginUi, callbackServer, openBrowser } from "./login.js";
 import { McpOAuthProvider, type McpOAuthOptions, forgetSession, hasSession } from "./mcp-auth.js";
 import { VERSION } from "./meta.js";
 import { findProgram } from "./shell.js";
-import { CORE_TOOLS, type Tool, truncate } from "./tools.js";
+import { CORE_TOOLS } from "./tools.js";
+import { type Tool, truncate } from "./tools-base.js";
 
 // {env:NOMBRE} se cambia por esa variable de tu entorno (vacío si no existe): así se le pasa a un servidor solo lo que
 // necesita, sin escribir la clave en la configuración
