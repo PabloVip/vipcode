@@ -16,6 +16,7 @@ import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, r
 import type { Permission, PermissionReply, PermissionRequest } from "./permissions.js";
 import { stripControl } from "./sanitize.js";
 import { isInside, protectedDirs } from "./paths.js";
+import { isolate } from "./sandbox.js";
 import { listFiles } from "./filelist.js";
 import { findLongRunning, looksLikeServer } from "./long-running.js";
 import { spawnGroup, watchChild } from "./process.js";
@@ -32,6 +33,8 @@ export interface Todo {
 export interface ToolContext {
   root: string;
   bashTimeoutMs: number;
+  // Si los comandos van aislados («sandbox» de la configuración)
+  sandbox?: unknown;
   signal?: AbortSignal;
   // Pide permiso (según la configuración puede contestar solo)
   ask: (request: PermissionRequest) => Promise<PermissionReply>;
@@ -1601,15 +1604,16 @@ const bashTool: Tool = {
     if (background && runningJobs().length >= MAX_RUNNING) {
       return `Error: ya hay ${MAX_RUNNING} comandos en segundo plano. Para alguno con la herramienta background antes de lanzar otro.`;
     }
-    let title = background ? "Ejecutar en segundo plano" : "Ejecutar comando";
+    const isolation = isolate(ctx.sandbox, ctx.root, args.sandbox === false || /^(false|0)$/i.test(String(args.sandbox)));
+    let title = `${background ? "Ejecutar en segundo plano" : "Ejecutar comando"}${isolation.title}`;
     if (args.description) {
       title = `${title}: ${String(args.description).slice(0, 80)}`;
     }
     const workdir = cwd === ctx.root ? undefined : rel(ctx.root, cwd);
-    const where = `${background ? "(en segundo plano) " : ""}${workdir ? `(en ${workdir}) ` : ""}`;
-    const reply = await ctx.ask({ kind: "bash", title, preview: `${where}$ ${command}`, subject: command, workdir });
+    const where = `${isolation.label}${background ? "(en segundo plano) " : ""}${workdir ? `(en ${workdir}) ` : ""}`;
+    const reply = await ctx.ask({ kind: "bash", title, preview: `${where}$ ${command}`, subject: command, workdir, force: isolation.force });
     if (!reply.allow) {
-      return rejected(reply, "ejecutar el comando");
+      return rejected(reply, "ejecutar el comando") + isolation.rejected;
     }
     let timeout = ctx.bashTimeoutMs;
     if (args.timeout_ms && args.timeout_ms > 0) {
@@ -1623,11 +1627,11 @@ const bashTool: Tool = {
         command,
         workdir,
         cwd,
-        file: shell.file,
-        args: shell.args(command),
-        env: environment(shell),
+        ...isolation.launch(shell, command, cwd, environment(shell)),
         timeoutMs: args.timeout_ms > 0 ? timeout : undefined,
       });
+      isolation.started(job.child);
+      job.note = isolation.note;
       // Mientras lo espera, si termina lo ve aquí el agente: no hace falta avisar a nadie
       job.attended++;
       try {
@@ -1644,18 +1648,16 @@ const bashTool: Tool = {
       const body = truncate(readJob(job).trim()) || "(sin salida)";
       if (job.finished !== null) {
         job.reported = true;
-        return `Código de salida: ${job.code} (ha terminado enseguida: ya no está en marcha)\n${body}`;
+        return `Código de salida: ${job.code} (ha terminado enseguida: ya no está en marcha)\n${body}${isolation.note(job.code, body)}`;
       }
       return `En marcha en segundo plano con el id ${job.id}; se para al cerrar vipcode. Con la herramienta background ves lo que escribe (action: "output") y lo paras (action: "stop").\nSalida hasta ahora:\n${body}`;
     }
 
     const shell = commandShell();
     // En su propio grupo de procesos, para poder parar también a los hijos (npm test, servidores…)
-    const child = spawnGroup(shell.file, shell.args(command), {
-      cwd,
-      env: environment(shell),
-      windowsHide: true,
-    });
+    const launch = isolation.launch(shell, command, cwd, environment(shell));
+    const child = spawnGroup(launch.file, launch.args, { cwd, env: launch.env, windowsHide: true });
+    isolation.started(child);
     const idleMs = Number(process.env.VIPCODE_SERVER_IDLE_MS) || SERVER_IDLE_MS;
     const result = await watchChild(child, { timeoutMs: timeout, signal: ctx.signal, onOutput: ctx.onProgress, idleMs, isIdle: looksLikeServer });
     if (result.error) {
@@ -1676,7 +1678,7 @@ const bashTool: Tool = {
     if (body === "") {
       body = "(sin salida)";
     }
-    return `${header}\n${truncate(body)}`;
+    return `${header}\n${truncate(body)}${isolation.note(result.reason === null ? result.code : 0, body)}`;
   },
 };
 
@@ -1738,7 +1740,7 @@ const backgroundTool: Tool = {
     if (job.finished !== null) {
       job.reported = true;
     }
-    return `${describeJob(job)}\n${text ? truncate(text) : "(no ha escrito nada nuevo)"}`;
+    return `${describeJob(job)}\n${text ? truncate(text) : "(no ha escrito nada nuevo)"}${job.finished !== null ? (job.note?.(job.code, text) ?? "") : ""}`;
   },
 };
 

@@ -5,6 +5,7 @@ import path from "node:path";
 import { capValue, stricterCap } from "./cost.js";
 import { retiredInterface } from "./interfaces.js";
 import { CONFIG_PATH, HOME_DIR, ensureHomeDir, isDataDir, writeFileAtomic } from "./paths.js";
+import { type SandboxConfig, stricterSandbox } from "./sandbox-config.js";
 import { projectTrust } from "./trust.js";
 
 export { CONFIG_PATH, HOME_DIR, SESSIONS_DIR, STATE_PATH } from "./paths.js";
@@ -226,6 +227,8 @@ export interface Config {
   // Si cambia código y termina sin ejecutar nada, se le pide que lo compruebe o que diga que no lo ha hecho
   verifyCode: boolean;
   permission: PermissionConfig;
+  // Ejecutar aislados los comandos del agente: escriben solo en el proyecto y en temporales y no leen tus secretos (sandbox.ts)
+  sandbox: SandboxConfig;
   mcp: Record<string, McpServerConfig>;
   lsp: Record<string, LspServerConfig | false> | false;
   agents: Record<string, AgentInput>;
@@ -301,6 +304,7 @@ export const DEFAULT_CONFIG: Config = {
   subagentTimeoutMs: 900000,
   verifyCode: true,
   permission: DEFAULT_PERMISSION,
+  sandbox: false,
   mcp: {},
   lsp: {},
   agents: {},
@@ -574,7 +578,10 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   const ownModels: Record<string, unknown> = { ...(config.models || {}) };
   if (trusted) {
     for (const file of projectConfigFiles(root)) {
-      config = mergeConfig(config, readJson(file));
+      const project = readJson(file);
+      // El aislamiento de los comandos lo puede activar o endurecer, nunca relajar el tuyo
+      const sandbox = stricterSandbox(config.sandbox, project.sandbox);
+      config = { ...mergeConfig(config, project), sandbox };
     }
   }
   if (trusted && Array.isArray(config.providers)) {

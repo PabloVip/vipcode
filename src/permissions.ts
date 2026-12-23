@@ -271,7 +271,7 @@ function namesGitPath(file: string, globs = false): boolean {
 }
 
 // Ruta real siguiendo los enlaces simbólicos, aunque el final todavía no exista
-function realPath(file: string): string {
+export function realPath(file: string): string {
   const missing: string[] = [];
   let current = file;
   for (let i = 0; i < 100; i++) {
@@ -312,7 +312,7 @@ function looksLikeGitDir(dir: string, adding?: string): boolean {
 }
 
 // Carpetas de hooks de un repositorio (core.hooksPath en su configuración o en la tuya; relativa, es desde el repositorio)
-function hooksPaths(repo: string, gitEntry: string): string[] {
+export function hooksPaths(repo: string, gitEntry: string): string[] {
   let gitDir = gitEntry;
   const configs: string[] = [];
   try {

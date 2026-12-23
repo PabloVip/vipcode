@@ -30,6 +30,7 @@ import type { McpManager } from "./mcp.js";
 import { type PermissionReply, type PermissionRequest, permissionsFor, splitCommand } from "./permissions.js";
 import { systemPrompt } from "./prompt.js";
 import { type ChatResult, NoSlotError, type Router, type Slot, type Usage, type WorkKind, estimateTokens, matchesModel } from "./router.js";
+import { sandboxedTools } from "./sandbox.js";
 import { type LogEntry, type Session, type SessionStats, type Turn, newStats, saveSession } from "./session.js";
 import { type SkillDefinition, skillTool } from "./skills.js";
 import type { Snapshots } from "./snapshot.js";
@@ -412,7 +413,7 @@ export class Agent {
 
   // Herramientas de un agente: las propias, task (si hay subagentes) y las de MCP, con sus filtros
   toolsFor(agent: AgentDefinition, depth: number): Tool[] {
-    let tools = [...CORE_TOOLS];
+    let tools = [...sandboxedTools(CORE_TOOLS, this.deps.config.sandbox)];
     const subs = subagents(this.deps.agents).filter((sub) => sub.name !== agent.name);
     if (depth === 0 && subs.length > 0) {
       tools.push(taskTool(subs));
@@ -464,6 +465,7 @@ export class Agent {
     const ctx: ToolContext = {
       root: this.deps.root,
       bashTimeoutMs: this.deps.config.bashTimeoutMs,
+      sandbox: this.deps.config.sandbox,
       signal,
       ask: (request) => this.deps.ask(request, agent),
       readTimes: this.readTimes,
