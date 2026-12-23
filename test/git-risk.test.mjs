@@ -659,6 +659,38 @@ test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mira
   assert.equal(execFileSync("git", ["diff", "--name-only"], { cwd: same, env: { ...process.env, ...gitSafetyEnv("git status") }, encoding: "utf8" }), "");
 });
 
+test("seguridad: lo que se aprueba solo no pasa por un enlace que lleva fuera del proyecto", async () => {
+  const outside = fs.mkdtempSync(path.join(shared.dir, "fuera-"));
+  fs.mkdirSync(path.join(outside, "priv"));
+  fs.writeFileSync(path.join(outside, "priv", "notas.txt"), "cosas de fuera\n");
+  const prepare = (dir) => {
+    fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "src", "b.txt"), "dos\n");
+    fs.symlinkSync(outside, path.join(dir, "enlace"), "junction");
+    fs.symlinkSync(outside, path.join(dir, "src", "otro"), "junction");
+    fs.symlinkSync(path.join(dir, "src"), path.join(dir, "dentro"), "junction");
+    return dir;
+  };
+  // Sin repositorio, git diff compara ficheros sueltos y sí sigue los enlaces
+  const loose = prepare(fs.mkdtempSync(path.join(shared.dir, "suelto-")));
+  assert.match(spawnSync("git", ["diff", "enlace/priv/notas.txt", "src/b.txt"], { cwd: loose, encoding: "utf8" }).stdout, /cosas de fuera/);
+  let app = makeApp(loose);
+  for (const command of ["git diff enlace/priv/notas.txt src/b.txt", "git diff enl*/priv/notas.txt src/b.txt"]) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  app.setYolo(true);
+  assert.equal((await ask(app, "git diff src/b.txt src/b.txt")).allow, true);
+
+  app = makeApp(prepare(repo()));
+  for (const command of ["ls enlace", "ls enlace/priv", "ls 'enlace'/", "ls en*", "ls */priv", "ls src/*/", "ls -L", "ls **/x", "git status && ls enlace", "git log -- enlace"]) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  assert.match(app.asked[0], /fuera del proyecto/);
+  for (const command of ["ls", "ls -la src", "ls dentro", "ls *.txt", "ls no-existe", "git diff a.txt", "git log --oneline -- 'src/**/*.txt'", "git diff main -- src/b.txt", "git show HEAD:a.txt"]) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+});
+
 test("seguridad: las opciones de git que escriben o ejecutan se reconocen aunque se escriban con comillas o barras", () => {
   for (const command of ['git diff --out""put=src/a.ts', "git log --out'put'=package.json", "git diff --out\\put=a.ts", 'git diff --ext""-diff', 'git diff --no-in""dex a b', "git show --remerge-diff", 'git log --diff-""merges=remerge -p', "git diff --submodule=diff", "git log -p --submodule"]) {
     assert.equal(evaluate(DEFAULT_PERMISSION, "bash", command), "ask", command);

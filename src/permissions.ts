@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type PermissionAction, type PermissionConfig, deepMerge } from "./config.js";
+import { findGitFolder } from "./git-folder.js";
 import { wildcardMatch } from "./match.js";
-import { HOME_DIR, INSTALL_DIR, isInside } from "./paths.js";
+import { HOME_DIR, INSTALL_DIR, isInside, realInside } from "./paths.js";
 import { readRegular } from "./readfile.js";
 import { mentionsSecret } from "./secrets.js";
 import { splitArgs } from "./shell.js";
@@ -202,6 +203,53 @@ function leavesProject(word: string): boolean {
 function reachesOutside(part: string): boolean {
   const words = shellWords(part);
   return words === null || words.slice(1).some(leavesProject);
+}
+
+// Lo mismo mirando el disco, para lo que se aprueba solo: ¿pasa por un enlace que lleva fuera? «ls enlace/x» enseña lo que hay al
+// otro lado. En un repositorio git no los sigue; fuera de uno, «git diff» compara ficheros sueltos, y se pregunta siempre
+export function linksOutside(command: string, root: string): boolean {
+  const outside = (file: string | null) => file === null || (fs.existsSync(file) && !realInside(file, root));
+  return splitCommand(command).some((part) => {
+    const [program, ...words] = shellWords(part) || [];
+    if (program !== "git" && program !== "ls") {
+      return false;
+    }
+    if (program === "git" && words[0] === "diff" && !findGitFolder(root)) {
+      return true;
+    }
+    // Con -L, ls sigue los enlaces que se encuentra
+    if (program === "ls" && words.some((word) => /^(-\w*L|--deref)/.test(word))) {
+      return true;
+    }
+    return words
+      .flatMap((word) => [word, word.replace(/\\/g, ""), word.slice(word.indexOf("=") + 1)])
+      .some((word) => (program === "ls" ? expand(root, word) : [path.join(root, word)]).some(outside));
+  });
+}
+
+// Las rutas que pueden salir de una palabra con comodines (null: no se sabe)
+function expand(root: string, word: string): (string | null)[] {
+  let found = [root];
+  for (const part of word.split(process.platform === "win32" ? /[\\/]/ : "/")) {
+    if (/[*?]/.test(part)) {
+      found = found.flatMap((dir) => names(dir).filter((name) => wildcardMatch(part.replace(/\?/g, "*"), name)).map((name) => path.join(dir, name)));
+    } else {
+      found = found.map((dir) => path.join(dir, part));
+    }
+    // «**» entra en las subcarpetas, según la shell
+    if (part.includes("**") || found.length > 2000) {
+      return [null];
+    }
+  }
+  return found;
+}
+
+function names(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
 }
 
 // git que ejecuta programas o lee ficheros de fuera aunque parezca de solo lectura: «git difftool -x orden» ejecuta
@@ -580,7 +628,13 @@ export function createAsker(
       return prompt({ ...request, title: `${request.title} (nombra un fichero que puede guardar claves)` });
     }
     // Las reglas allow se piensan para la raíz del proyecto; en otra carpeta solo vale lo aprobado para esa carpeta
-    if ((action === "allow" && !request.workdir) || grants.allows(request.kind, request.subject, request.workdir)) {
+    if (grants.allows(request.kind, request.subject, request.workdir)) {
+      return { allow: true };
+    }
+    if (action === "allow" && !request.workdir) {
+      if (request.kind === "bash" && root && linksOutside(request.subject, root)) {
+        return prompt({ ...request, title: `${request.title} (puede enseñar ficheros de fuera del proyecto)` });
+      }
       return { allow: true };
     }
     return prompt(request);
