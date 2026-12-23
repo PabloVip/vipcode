@@ -231,25 +231,48 @@ export function linksOutside(command: string, root: string): boolean {
     if (program === "ls" && words.some((word) => /^(-\w*L|--deref)/.test(word.replace(/\\/g, "")))) {
       return true;
     }
+    // Un comodín puede sacar un fichero que se llame como una opción: con uno «--output=x», «git diff *» escribe en x
+    if (words.some((word) => optionFiles(root, word))) {
+      return true;
+    }
     return words
       .flatMap((word) => [word, word.replace(/\\/g, ""), word.slice(word.indexOf("=") + 1), word.replace(/^-\w*?O/, "")])
       .some((word) => (program === "ls" ? expand(root, word) : [path.join(root, word)]).some(outside));
   });
 }
 
-// Las rutas que pueden salir de una palabra con comodines (null: no se sabe)
+// ¿Puede salir de esta palabra el nombre de algo del proyecto que empiece por un guion?
+function optionFiles(root: string, word: string): boolean {
+  const first = word.split(process.platform === "win32" ? /[\\/]/ : "/")[0];
+  return /^[-*?[]/.test(first) && /[*?[]/.test(first) && names(root).some((name) => name.startsWith("-") && wildcardMatch(first.replace(/\[[^\]]*\]?|\?/g, "*"), name));
+}
+
+// Las rutas que pueden salir de una palabra con comodines (null: no se sabe, o son demasiadas)
 function expand(root: string, word: string): (string | null)[] {
   let found = [root];
+  let looked = 0;
   for (const part of word.split(process.platform === "win32" ? /[\\/]/ : "/")) {
-    if (/[*?]/.test(part)) {
-      found = found.flatMap((dir) => names(dir).filter((name) => wildcardMatch(part.replace(/\?/g, "*"), name)).map((name) => path.join(dir, name)));
-    } else {
-      found = found.map((dir) => path.join(dir, part));
-    }
     // «**» entra en las subcarpetas, según la shell
-    if (part.includes("**") || found.length > 2000) {
+    if (part.includes("**")) {
       return [null];
     }
+    if (!/[*?]/.test(part)) {
+      found = found.map((dir) => path.join(dir, part));
+      continue;
+    }
+    const next: string[] = [];
+    for (const dir of found) {
+      const inside = names(dir);
+      looked += inside.length + 1;
+      if (looked > 20000) {
+        return [null];
+      }
+      next.push(...inside.filter((name) => wildcardMatch(part.replace(/\?/g, "*"), name)).map((name) => path.join(dir, name)));
+    }
+    if (next.length > 2000) {
+      return [null];
+    }
+    found = next;
   }
   return found;
 }

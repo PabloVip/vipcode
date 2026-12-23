@@ -33,8 +33,9 @@ export function gitSafetyEnv(command: string): Record<string, string> {
   // demás (cambiar de rama, git pull…) sí, o te dejaría los ficheros sin su contenido
   if (evaluate(DEFAULT_PERMISSION, "bash", command) === "allow") {
     env.GIT_LFS_SKIP_SMUDGE = "1";
-    // Un objeto de unos KB puede ocupar gigas al descomprimirlo: git se niega a reservar tanto de una vez
-    env.GIT_ALLOC_LIMIT = process.env.GIT_ALLOC_LIMIT || "256m";
+    // Un objeto de unos KB puede ocupar gigas al descomprimirlo: git se niega a reservar tanto de una vez. Un fichero
+    // normal no llega: por encima de 512 MB no los carga enteros
+    env.GIT_ALLOC_LIMIT = process.env.GIT_ALLOC_LIMIT || "1g";
   }
   return env;
 }

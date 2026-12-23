@@ -208,6 +208,30 @@ test("un proyecto normal, con repositorios dentro, no tiene nada raro", async ()
   assert.equal(await oddForSearch(root), null);
 });
 
+test("seguridad: miles de reglas y de carpetas no paran la interfaz mientras se comprueban", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-reglas-"));
+  let dir = root;
+  for (let level = 0; level < 30; level++) {
+    fs.writeFileSync(path.join(dir, ".gitignore"), Array.from({ length: 1000 }, (_, i) => `n${level}-${i}\n`).join("") + "!z*a\n");
+    dir = path.join(dir, "Z");
+    fs.mkdirSync(dir);
+  }
+  for (let i = 0; i < 3000; i++) {
+    fs.mkdirSync(path.join(dir, `D${i}`));
+  }
+  let last = Date.now();
+  let longest = 0;
+  const timer = setInterval(() => {
+    longest = Math.max(longest, Date.now() - last);
+    last = Date.now();
+  }, 5);
+  assert.equal(await oddForGit(root, []), null);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  clearInterval(timer);
+  fs.rmSync(root, { recursive: true, force: true });
+  assert.ok(longest < 1000, `se ha parado ${longest} ms`);
+});
+
 test("comodines: comparan igual que siempre y no se atascan con un patrón hecho para eso", async () => {
   const { wildcardMatch } = await import("../dist/match.js");
   const yes = [["*", ""], ["*", "a\nb"], ["**", "x"], ["npm run *", "npm run test"], ["gemini/*", "gemini/"], ["*.md", "a.md"], ["a*b*c", "a1b2b3c"], ["*ab*ab", "abab"], ["a.b", "a.b"], ["(x)*[y]", "(x)z[y]"]];
