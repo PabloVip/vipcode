@@ -1,177 +1,30 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
-import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
-import type {
-  ChatCompletionMessageParam,
-  ChatCompletionMessageToolCall,
-  ChatCompletionTool,
-} from "openai/resources/chat/completions";
-import { CLAUDE_CONTENT, type ClaudeOptions, askClaude, claudeClient, claudeProblem } from "./anthropic.js";
+import type { ChatCompletionMessageParam, ChatCompletionMessageToolCall } from "openai/resources/chat/completions";
+import { type ClaudeOptions, askClaude, claudeClient } from "./anthropic.js";
 import { readAuth, resolveCredentials } from "./auth.js";
 import { addSpend, capValue, formatUSD, isPaid, priceFor, readSpend, totalCost } from "./cost.js";
-import type { Config, ModelConfig, ProviderConfig } from "./config.js";
+import type { Config, ProviderConfig } from "./config.js";
 import { debugLog } from "./debug.js";
 import { quotaFor } from "./limits.js";
 import { wildcardMatch } from "./match.js";
 import { STATE_PATH, writeFileAtomic } from "./paths.js";
-import { faultPause, limitName, limitPause, MAX_PAUSE_MS, parseDuration, retryFromHeaders, retryFromMessage, waitText, whenText } from "./pauses.js";
+import { faultPause, limitPause, MAX_PAUSE_MS, waitText, whenText } from "./pauses.js";
 import type { Ranking } from "./ranking.js";
 import { PROBLEMS_MAX_AGE_MS, problemModels, retiredModels } from "./remote-catalog.js";
+import { estimateTokens, hasImages, prepareMessages, shortId, stripImages, withHandoff } from "./router-messages.js";
+import { DAY_MS, classify, cutByLength, isAbort, readLimitHeaders } from "./router-replies.js";
+import type { ChatHandlers, ChatRequest, ChatResult, LimitSnapshot, Slot, SlotRow, SpendStatus, Truncated, Usage, UsageDay, WorkKind } from "./router-types.js";
 import { couldBeTextCall, parseTextCalls } from "./textcalls.js";
 
-// Una combinación proveedor + modelo
-export interface Slot {
-  key: string; // "proveedor/modelo"
-  provider: ProviderConfig;
-  model: ModelConfig;
-  client: OpenAI;
-  // Proveedores con la API propia de Anthropic (api: "anthropic"): se les habla con su SDK en vez del de OpenAI
-  claude?: Anthropic;
-  // Nota de 0 a 100 según LLM Stats (null si no hay datos) y el modelo de LLM Stats con el que se ha emparejado
-  score: number | null;
-  ratedAs: string | null;
-  // Proveedor de internet usado sin clave
-  anonymous: boolean;
-}
-
-// Para qué es cada petición: el trabajo principal, el de un subagente (la herramienta task) o un resumen de la
-// conversación. Los nombres son los de "models" en la configuración
-export type WorkKind = "main" | "subagent" | "summary";
-
-export interface ChatRequest {
-  messages: ChatCompletionMessageParam[];
-  tools?: ChatCompletionTool[];
-  temperature?: number;
-  // Modelo o patrón preferido para esta petición (por ejemplo el del agente)
-  prefer?: string;
-  // El modelo que contestó el paso anterior de esta misma tarea y una nota de relevo: si contesta otro, la nota se añade
-  // al prompt de sistema para que siga lo que ya estaba decidido (nombres, enfoque, ficheros tocados)
-  previousSlot?: string;
-  handoff?: string;
-  // Si el modelo del paso anterior se queda sin cupo un rato corto (como mucho esto), se le espera en vez de cambiar de
-  // modelo a mitad de tarea (una vez por petición)
-  stickyWaitMs?: number;
-  // Para qué es (si no se dice, el trabajo principal): los resúmenes y los subagentes dejan los mejores modelos para el
-  // trabajo principal
-  work?: WorkKind;
-  // Modelo o patrón fijado para este trabajo en "models" de tu configuración: va el primero, también antes que el de
-  // /model, y se usa aunque no esté entre tus favoritos. Si está agotado o en pausa, se sigue con la rotación
-  fixed?: string;
-}
-
-export interface ChatHandlers {
-  onText?: (text: string) => void;
-  onReasoning?: (text: string) => void;
-  onNotice?: (text: string) => void;
-  // Justo antes de preguntar a cada modelo
-  onAttempt?: (slot: string) => void;
-}
-
-export interface Usage {
-  prompt: number;
-  completion: number;
-  // Solo la API de Anthropic: la entrada sin caché, la escrita en la caché (5 minutos y 1 hora) y la leída de ella, y el
-  // modelo que contestó de verdad (con el relevo del servidor puede ser otro Claude). Sirve para calcular el coste
-  input?: number;
-  cacheWrite?: number;
-  cacheWrite1h?: number;
-  cacheRead?: number;
-  model?: string;
-}
-
-// Lo gastado en un modelo de pago en esta sesión. cost es null si no se sabe su precio
-export interface SpendRow {
-  key: string;
-  requests: number;
-  cost: number | null;
-}
-
-// Cómo va el gasto en los modelos de pago: el de esta sesión (desde que abriste vipcode, con subagentes y resúmenes), el de
-// hoy (todas las ventanas) y los topes de tu configuración (0 = sin tope)
-export interface SpendStatus {
-  session: number;
-  today: number;
-  maxCost: number;
-  maxCostPerDay: number;
-  // Se ha llegado a un tope: qué tope es («en esta sesión», «hoy») o null
-  reached: string | null;
-  // Se está cerca (80 % o más) de alguno
-  near: boolean;
-  // Se ha usado algún modelo de pago en esta sesión
-  used: boolean;
-  rows: SpendRow[];
-}
-
-export interface ChatResult {
-  // anthropic_content: lo que contestó Claude tal cual, para devolvérselo en el paso siguiente (los demás no lo ven)
-  message: { role: "assistant"; content: string | null; tool_calls?: ChatCompletionMessageToolCall[]; anthropic_content?: unknown[] };
-  slot: Slot;
-  // Tokens que dice el proveedor (null si no lo dice)
-  usage: Usage | null;
-  // La respuesta se ha cortado por el límite de tokens de salida del modelo. Las llamadas a herramientas de una respuesta
-  // cortada no vienen en «message» (sus argumentos pueden estar a medias aunque parezcan válidos): «calls» dice cuáles eran
-  truncated?: Truncated;
-}
-
-export interface Truncated {
-  calls: string[];
-}
-
-// finish_reason de la API compatible con OpenAI cuando el modelo se queda sin tokens de salida («max_tokens» lo usa algún
-// proveedor en vez de «length»)
-export function cutByLength(reason: unknown): boolean {
-  return reason === "length" || reason === "max_tokens";
-}
-
-type ErrorKind = "rate" | "daily" | "context" | "unsupported" | "auth" | "server" | "params" | "other";
-
-interface Classified {
-  kind: ErrorKind;
-  retryAfterMs: number;
-  detail: string;
-  // El proveedor no responde (no empieza a contestar, no hay conexión, su pasarela se rinde): no es algo de este modelo
-  // en concreto, y si les pasa a dos modelos suyos se pausa entero
-  stall?: boolean;
-}
-
-export interface SlotRow {
-  // Está en tu lista de favoritos
-  favorite: boolean;
-  key: string;
-  label: string;
-  status: string;
-  available: boolean;
-  context: number;
-  vision: boolean;
-  score: number | null;
-}
-
-// Lo que dice un proveedor sobre un límite en las cabeceras x-ratelimit-* de su respuesta
-export interface LimitWindow {
-  limit: number | null;
-  remaining: number;
-  // Cuándo se recupera (null si no lo dice)
-  resetAt: number | null;
-  period: "day" | "hour" | "minute" | null;
-}
-
-export interface LimitSnapshot {
-  at: number;
-  requests?: LimitWindow;
-  tokens?: LimitWindow;
-}
-
-// Peticiones y tokens de un día (UTC) por proveedor y por modelo
-export interface UsageDay {
-  day: string;
-  providers: Record<string, { requests: number; tokens: number; models: Record<string, number> }>;
-}
+// Lo que las pruebas piden aquí aunque viva en otro fichero (en src se importa de donde está)
+export { estimateTokens, stripImages, withHandoff } from "./router-messages.js";
+export { readLimitHeaders } from "./router-replies.js";
 
 export class NoSlotError extends Error {}
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 // Si dos modelos distintos de un proveedor no responden en este tiempo, se pausa el proveedor entero, y tanto como esto
 const STALL_WINDOW_MS = 10 * 60 * 1000;
 const PROVIDER_PAUSE_MS = 5 * 60 * 1000;
@@ -207,67 +60,9 @@ function pauseText(says: number, pause: number): string {
   return pause < says ? `dice que vuelve en ${waitText(says)}; lo vuelvo a probar en ${waitText(pause)}` : `pausa ${waitText(pause)}`;
 }
 
-// Estimación rápida de tokens (unos 3,6 caracteres por token; cada imagen cuenta como ~1.200)
-export function estimateTokens(value: unknown): number {
-  let chars = 0;
-  let images = 0;
-  const walk = (item: unknown) => {
-    if (typeof item === "string") {
-      if (item.startsWith("data:image/")) {
-        images++;
-      } else {
-        chars += item.length;
-      }
-    } else if (Array.isArray(item)) {
-      for (const child of item) {
-        walk(child);
-      }
-    } else if (item && typeof item === "object") {
-      for (const [key, child] of Object.entries(item)) {
-        chars += key.length + 3;
-        walk(child);
-      }
-    } else if (item !== undefined && item !== null) {
-      chars += String(item).length;
-    }
-  };
-  walk(value);
-  return Math.ceil(chars / 3.6) + images * 1200;
-}
-
 // Si un modelo es el de un nombre o patrón como los de /model ("proveedor/modelo", "groq/*")
 export function matchesModel(pattern: string, key: string): boolean {
   return key === pattern || wildcardMatch(pattern, key);
-}
-
-export function hasImages(messages: ChatCompletionMessageParam[]): boolean {
-  return messages.some((message) => Array.isArray(message.content) && message.content.some((part: any) => part?.type === "image_url"));
-}
-
-// Cambia las imágenes por un aviso de texto para los modelos que no ven
-export function stripImages(messages: ChatCompletionMessageParam[]): ChatCompletionMessageParam[] {
-  return messages.map((message) => {
-    if (!Array.isArray(message.content)) {
-      return message;
-    }
-    const parts = message.content.map((part: any) => {
-      if (part?.type === "image_url") {
-        return { type: "text", text: "[imagen omitida: este modelo no acepta imágenes]" };
-      }
-      return part;
-    });
-    return { ...message, content: parts } as ChatCompletionMessageParam;
-  });
-}
-
-// Id corto y alfanumérico: Mistral exige 9 caracteres y el resto acepta cualquier cosa
-function shortId(): string {
-  const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  let id = "";
-  for (let i = 0; i < 9; i++) {
-    id += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return id;
 }
 
 function nextUtcMidnight(): number {
@@ -284,142 +79,6 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
         reject(new Error("aborted"));
       });
     }
-  });
-}
-
-function isAbort(err: unknown, signal?: AbortSignal): boolean {
-  if (signal && signal.aborted) {
-    return true;
-  }
-  const name = (err as Error)?.name || "";
-  return name === "AbortError" || name === "APIUserAbortError";
-}
-
-// Decide qué hacer con un error del proveedor
-function classify(err: unknown): Classified {
-  let message = String((err as Error)?.message || err);
-  // Lo que se enseña: el mensaje tal cual (el de abajo lleva además el cuerpo del error, para reconocerlo)
-  const original = message;
-  let status = 0;
-  let retryAfterMs = 0;
-
-  const claude = claudeProblem(err);
-  if (claude) {
-    return claude;
-  }
-  // Tarda demasiado en empezar a contestar: un rato en pausa, para no volver a esperarle enseguida
-  if (message.startsWith("no ha empezado a contestar")) {
-    return { kind: "server", retryAfterMs: 5 * 60000, detail: message, stall: true };
-  }
-  if (err instanceof OpenAI.APIConnectionError || err instanceof Anthropic.APIConnectionError) {
-    return { kind: "server", retryAfterMs: 30000, detail: "sin conexión", stall: true };
-  }
-  if (err instanceof OpenAI.APIError || err instanceof Anthropic.APIError) {
-    status = err.status || 0;
-    retryAfterMs = retryFromHeaders(err.headers);
-    if (err.error) {
-      message += ` ${JSON.stringify(err.error)}`;
-    }
-  }
-  if (!retryAfterMs) {
-    retryAfterMs = retryFromMessage(message);
-  }
-
-  const lower = message.toLowerCase();
-  const compact = lower.replace(/\s+/g, "");
-
-  if (status >= 400 && status < 500 && /stream_options|include_usage/.test(lower)) {
-    return { kind: "params", retryAfterMs: 0, detail: "no acepta stream_options" };
-  }
-  if (
-    status === 401 ||
-    /api key not valid|invalid api key|incorrect api key|invalid_api_key|api_key_invalid|invalid authentication|authentication failed|missing or invalid api key/.test(lower)
-  ) {
-    return { kind: "auth", retryAfterMs: 0, detail: "clave inválida o sin permiso" };
-  }
-  if (status === 403) {
-    if (/model|region|not available|access to/.test(lower)) {
-      return { kind: "unsupported", retryAfterMs: DAY_MS, detail: "sin acceso a este modelo" };
-    }
-    return { kind: "auth", retryAfterMs: 0, detail: "clave inválida o sin permiso" };
-  }
-  if (status === 402 || /insufficient (credits|balance|quota)|credit balance|payment required/.test(lower)) {
-    return { kind: "daily", retryAfterMs, detail: "sin créditos" };
-  }
-  if (status === 429 || /rate.?limit|too many requests|quota exceeded|resource_exhausted|resource exhausted/.test(lower)) {
-    if (/limit:\s*0\b|"limit":\s*0\b|limit 0\b/.test(lower)) {
-      return { kind: "unsupported", retryAfterMs: 7 * DAY_MS, detail: "no incluido en el plan gratis" };
-    }
-    if (/per.?day|daily|rpd|tpd|requestsperday|tokensperday|free-models-per-day/.test(compact)) {
-      return { kind: "daily", retryAfterMs, detail: limitName(retryAfterMs, "day") };
-    }
-    if (/per.?month|monthly/.test(compact)) {
-      return { kind: "daily", retryAfterMs: retryAfterMs || DAY_MS, detail: limitName(retryAfterMs, "month") };
-    }
-    return { kind: "rate", retryAfterMs, detail: limitName(retryAfterMs, /per.?hour|hourly/.test(compact) ? "hour" : undefined) };
-  }
-  if (
-    status === 413 ||
-    /context.?length|context window|maximum context|too long|too large|reduce the length|max_tokens|prompt is too long|request too large|input is too long|exceeds the (maximum|limit)/.test(lower)
-  ) {
-    return { kind: "context", retryAfterMs: 0, detail: "conversación demasiado larga para este modelo" };
-  }
-  if (
-    status === 404 ||
-    /model.{0,40}(not found|does not exist|not exist|no longer|decommissioned|deprecated|unknown|invalid|not available|not supported)|no endpoints found|unknown model|invalid model|model_not_found|does not support (tools|tool|function)|tools? (use |calling )?(is |are )?not supported|function calling is not|tool_choice.{0,30}not supported/.test(lower)
-  ) {
-    return { kind: "unsupported", retryAfterMs: DAY_MS, detail: "modelo no disponible o sin soporte de herramientas" };
-  }
-  if (status >= 500 || /overloaded|unavailable|timeout|timed out|econnreset|socket hang up|bad gateway|dejó de responder/.test(lower)) {
-    // 503 es que está saturado (le llegan demasiadas peticiones), no que se haya roto: se dice así, que no alarme. Un pico
-    // de demanda dura minutos (Gemini 3.8 Flash tardaba 90 s en contestar «12:15» o devolvía 503): a los 30 s volvería
-    // a fallar, así que se deja más rato y mientras se usan otros
-    if (status === 503 || /overloaded|high demand/.test(lower)) {
-      return { kind: "server", retryAfterMs: retryAfterMs || 120000, detail: `saturado${status ? ` (${status})` : ""}` };
-    }
-    // 502 y 504 los da la pasarela del proveedor cuando lo de detrás no contesta
-    return { kind: "server", retryAfterMs: 30000, detail: status ? `error del servidor (${status})` : "el servidor no responde", stall: !status || status === 502 || status === 504 };
-  }
-  if (/respuesta vacía/.test(lower)) {
-    return { kind: "other", retryAfterMs: 0, detail: "respuesta vacía" };
-  }
-  // Sin repetir el código si el mensaje ya empieza por él («400 400 …»)
-  const shown = status && !original.startsWith(String(status)) ? `${status} ${original}` : original;
-  return { kind: "other", retryAfterMs: 0, detail: shown.trim().slice(0, 160) };
-}
-
-// Cada proveedor quiere el historial un poco distinto
-// Los mensajes con la nota de relevo añadida al prompt de sistema (o como primer mensaje de sistema si no hay)
-export function withHandoff(messages: ChatCompletionMessageParam[], handoff: string): ChatCompletionMessageParam[] {
-  const note = `\n\n# Relevo\nOtro modelo llevaba esta tarea hasta ahora y tú la continúas desde aquí. Respeta lo que ya está decidido (nombres de paquetes, rutas, enfoque) salvo que veas un error claro, y no rehagas lo que ya está hecho.\n${handoff}`;
-  if (messages.length > 0 && messages[0].role === "system" && typeof messages[0].content === "string") {
-    return [{ ...messages[0], content: messages[0].content + note }, ...messages.slice(1)];
-  }
-  return [{ role: "system", content: note.trim() }, ...messages];
-}
-
-function prepareMessages(slot: Slot, messages: ChatCompletionMessageParam[]): ChatCompletionMessageParam[] {
-  const gemini = slot.provider.baseURL.includes("generativelanguage.googleapis.com");
-  return messages.map((original: any) => {
-    // Lo guardado para Claude no se le manda a nadie más
-    let message = original;
-    if (message.role === "assistant" && CLAUDE_CONTENT in message) {
-      const { [CLAUDE_CONTENT]: _claude, ...rest } = message;
-      message = rest;
-    }
-    if (message.role !== "assistant" || !Array.isArray(message.tool_calls)) {
-      return message;
-    }
-    const toolCalls = message.tool_calls.map((call: any) => {
-      const { extra_content, ...rest } = call;
-      if (!gemini) {
-        return rest;
-      }
-      // Gemini 3 exige la "firma de pensamiento" en cada llamada; si vino de otro modelo, usamos la de comodín
-      const signature = extra_content?.google?.thought_signature || "skip_thought_signature_validator";
-      return { ...rest, extra_content: { google: { thought_signature: signature } } };
-    });
-    return { ...message, tool_calls: toolCalls };
   });
 }
 
@@ -470,74 +129,6 @@ function utcDay(time = Date.now()): string {
 }
 
 const HOUR_MS = 60 * 60 * 1000;
-
-// Cuándo se recupera un límite: segundos que faltan ("33011.38"), duración ("2m59.56s") o fecha en segundos o milisegundos
-function parseReset(value: string | null, now: number): number | null {
-  if (!value) {
-    return null;
-  }
-  const text = value.trim();
-  if (/^\d+(\.\d+)?$/.test(text)) {
-    const n = Number(text);
-    if (n > 1e12) {
-      return n;
-    }
-    if (n > 1e9) {
-      return n * 1000;
-    }
-    return now + n * 1000;
-  }
-  const ms = parseDuration(text);
-  if (ms > 0) {
-    return now + ms;
-  }
-  const date = Date.parse(text);
-  return Number.isNaN(date) ? null : date;
-}
-
-// Las cabeceras x-ratelimit-* de una respuesta (o de un error): peticiones y tokens que quedan
-export function readLimitHeaders(headers: unknown, provider: ProviderConfig, now = Date.now()): LimitSnapshot | null {
-  if (!headers || typeof headers !== "object") {
-    return null;
-  }
-  const get = (name: string): string | null => {
-    const h = headers as { get?: (name: string) => string | null } & Record<string, unknown>;
-    if (typeof h.get === "function") {
-      return h.get(name);
-    }
-    const value = h[name] ?? h[name.toLowerCase()];
-    return typeof value === "string" ? value : null;
-  };
-  const read = (sets: [string, LimitWindow["period"]][]): LimitWindow | undefined => {
-    for (const [base, period] of sets) {
-      const remaining = get(`x-ratelimit-remaining${base}`);
-      if (remaining === null || remaining.trim() === "" || Number.isNaN(Number(remaining))) {
-        continue;
-      }
-      const limit = get(`x-ratelimit-limit${base}`);
-      return {
-        limit: limit !== null && !Number.isNaN(Number(limit)) ? Number(limit) : null,
-        remaining: Number(remaining),
-        resetAt: parseReset(get(`x-ratelimit-reset${base}`), now),
-        period,
-      };
-    }
-    return undefined;
-  };
-  const requests = read([
-    ["-requests-day", "day"],
-    ["-requests", provider.rateHeaders?.requests ?? null],
-    ["", null],
-  ]);
-  const tokens = read([
-    ["-tokens-minute", "minute"],
-    ["-tokens", provider.rateHeaders?.tokens ?? null],
-  ]);
-  if (!requests && !tokens) {
-    return null;
-  }
-  return { at: now, requests, tokens };
-}
 
 export class Router {
   // Todos los modelos que se pueden usar, y los que se usan de verdad: esos mismos o, con favoritos, solo los de tu lista

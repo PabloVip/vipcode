@@ -6,7 +6,9 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import pc from "picocolors";
 import { agentName } from "./agents.js";
-import { App, BUILTIN_COMMANDS, type RunOptions, type UiAdapter } from "./app.js";
+import { App } from "./app.js";
+import type { RunOptions, UiAdapter } from "./app-types.js";
+import { BUILTIN_COMMANDS } from "./builtin-commands.js";
 import { jobSummary, runningJobs } from "./background.js";
 import { setInterruptHandler } from "./process.js";
 import { removeAuth } from "./auth.js";
@@ -25,7 +27,7 @@ import { type ProjectTrust, projectTrust, trustProject, untrustProject } from ".
 import { describeTrust, joinList } from "./trustinfo.js";
 import { prepareTutorial } from "./tutorial.js";
 import { restartVipcode, updateVipcode } from "./update.js";
-import { completeMention } from "./tools.js";
+import { completeMention } from "./mentions.js";
 import { plainAdapter, plainEvents, plainPermissionPrompt, printLog, progressLine, ui } from "./ui.js";
 
 

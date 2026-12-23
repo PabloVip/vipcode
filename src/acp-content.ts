@@ -7,7 +7,7 @@ import { toolLabel } from "./labels.js";
 import { isInside } from "./paths.js";
 import { showControl, showLine, stripControl } from "./sanitize.js";
 import { RPC, RpcError } from "./jsonrpc.js";
-import { type Todo, resolvePath, truncate } from "./tools.js";
+import { type Todo, resolvePath, truncate } from "./tools-base.js";
 
 // De lo que manda el editor a lo que entiende vipcode, y al revés (Agent Client Protocol, versión 1)
 

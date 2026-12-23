@@ -8,7 +8,7 @@ import type { Config } from "./config.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { GLOBAL_SKILLS_DIR, isInside, realInside } from "./paths.js";
 import { findProgram } from "./shell.js";
-import { type Tool, truncate } from "./tools.js";
+import { type Tool, truncate } from "./tools-base.js";
 
 // Una skill es una carpeta con un SKILL.md (formato abierto Agent Skills, el mismo de Claude Code y opencode):
 // cabecera con name y description, instrucciones en Markdown y, si hace falta, scripts y documentos al lado

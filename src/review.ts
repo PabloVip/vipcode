@@ -6,14 +6,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import type { Agent, UserInput } from "./agent.js";
 import { type AgentDefinition, MAIN_AGENT } from "./agents.js";
-import type { UiAdapter } from "./app.js";
+import type { UiAdapter } from "./app-types.js";
 import type { Config } from "./config.js";
 import { type ChangedFile, type DiffLine, changesOutside, hideKeys, reviewBase, reviewChanges, safeGit } from "./review-diff.js";
-import { type Router, estimateTokens } from "./router.js";
+import type { Router } from "./router.js";
+import { estimateTokens } from "./router-messages.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { saveSession } from "./session.js";
 import { isSecretPath } from "./secrets.js";
-import { resolvePath } from "./tools.js";
+import { resolvePath } from "./tools-base.js";
 import { joinList } from "./trustinfo.js";
 
 // Quien revisa: no está con los demás agentes, así un proyecto no puede cambiarle el prompt, las herramientas ni los permisos.

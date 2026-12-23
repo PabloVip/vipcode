@@ -6,7 +6,8 @@ import type { ChatCompletionMessageParam } from "openai/resources/chat/completio
 import type { ContextSummary } from "./context.js";
 import { toolLabel } from "./labels.js";
 import { EXPORTS_DIR, HISTORY_PATH, SESSIONS_DIR, ensureHomeDir, writeFileAtomic } from "./paths.js";
-import { type Todo, describeCall } from "./tools.js";
+import { describeCall } from "./tools.js";
+import type { Todo } from "./tools-base.js";
 
 // Un mensaje tuyo y todo lo que hizo el agente después (para /undo y /redo)
 export interface Turn {
