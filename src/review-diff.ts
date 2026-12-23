@@ -17,11 +17,19 @@ import { resolvePath } from "./tools.js";
 const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.autoRefreshIndex=false", "-c", "core.quotepath=false"];
 const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
 // Sin diff externo, textconv ni mirar dentro de los submódulos (git lanzaría allí otro git, con la configuración de ellos)
-const DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=dirty", "--submodule=short", "--relative", "--src-prefix=a/", "--dst-prefix=b/"];
+const DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "-l1000", "--ignore-submodules=dirty", "--submodule=short", "--relative", "--src-prefix=a/", "--dst-prefix=b/"];
 
-// Ficheros nuevos que se leen, y hasta qué tamaño
-const MAX_NEW_FILES = 300;
+// Topes para que unos cambios enormes no llenen la memoria: lo que se lee de git de una vez, el tamaño de un fichero nuevo y
+// las líneas de un fichero y de todos juntos (al modelo le llegan muchas menos)
+const MAX_GIT_BYTES = 16 * 1024 * 1024;
 const MAX_NEW_BYTES = 300000;
+const MAX_FILE_LINES = 20000;
+const MAX_LINES = 60000;
+const TOO_BIG = "es demasiado grande";
+const TOO_MANY = "hay demasiados cambios";
+// Ficheros que se le piden a git de una vez (en Windows una orden no puede pasar de 32.000 caracteres)
+const BATCH_FILES = 50;
+const BATCH_CHARS = 8000;
 // Los escribe un programa: revisarlos línea a línea no sirve de nada y ocupan muchísimo
 const GENERATED =
   /(^|\/)(node_modules|\.venv|__pycache__)\/|(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|cargo\.lock|composer\.lock|gemfile\.lock|poetry\.lock|pipfile\.lock|uv\.lock|go\.sum|packages\.lock\.json)$|\.min\.(js|css)$|\.(js|css)\.map$|\.snap$/i;
@@ -98,7 +106,7 @@ export async function safeGit(root: string): Promise<{ git: Git; filters: boolea
     }
   }
   return {
-    git: (args, input) => runGit(root, [...SAFE, ...args], { input, env: { ...NO_FETCH, ...env }, timeoutMs: 60000 }),
+    git: (args, input) => runGit(root, [...SAFE, ...args], { input, env: { ...NO_FETCH, ...env }, timeoutMs: 60000, maxBytes: MAX_GIT_BYTES }),
     filters: filters.length > 0,
   };
 }
@@ -181,29 +189,50 @@ export async function reviewChanges(root: string, git: Git, base: string, option
   for (const file of files.values()) {
     file.skipped = skipReason(root, file, filtered.get(file.path));
   }
-  const patch = await git([...DIFF, "--no-indent-heuristic", "--inter-hunk-context=0", `--unified=${options.context}`, base, "--", "."]);
-  if (patch.code !== 0) {
-    throw new Error(`git no ha podido sacar los cambios: ${showLine(patch.stderr.trim()).slice(0, 300)}`);
-  }
-  for (const section of parsePatch(patch.stdout)) {
-    // Lo que no se sepa de qué fichero es, no se manda: podría ser de uno con claves
-    const file = files.get(section.path);
-    if (!file || file.skipped) {
-      continue;
+  let total = 0;
+  const load = async (list: ChangedFile[]): Promise<void> => {
+    const paths = list.flatMap((file) => (file.from === undefined ? [file.path] : [file.from, file.path])).map((file) => `:(literal)${file}`);
+    const patch = await git([...DIFF, "--no-indent-heuristic", "--inter-hunk-context=0", `--unified=${options.context}`, base, "--", ...paths]);
+    if (patch.code !== 0 && list.length > 1) {
+      // Alguno no se puede leer o es enorme: por mitades, hasta dar con él
+      const half = Math.ceil(list.length / 2);
+      await load(list.slice(0, half));
+      return load(list.slice(half));
     }
-    if (section.binary) {
-      file.skipped = "binario";
-    } else if (section.submodule) {
-      file.skipped = "es un submódulo";
+    if (patch.code !== 0) {
+      list[0].skipped = patch.stderr.trim() ? "git no puede leerlo" : TOO_BIG;
+      return;
+    }
+    for (const section of parsePatch(patch.stdout)) {
+      // Lo que no se sepa de qué fichero es, no se manda: podría ser de uno con claves
+      const file = files.get(section.path);
+      if (!file || file.skipped) {
+        continue;
+      }
+      if (section.binary || section.submodule || section.tooBig) {
+        file.skipped = section.binary ? "binario" : section.submodule ? "es un submódulo" : TOO_BIG;
+        file.lines = [];
+      } else {
+        file.lines = file.lines.concat(section.lines);
+      }
+    }
+    total += list.reduce((sum, file) => sum + file.lines.length, 0);
+  };
+  const isNew = new Set(added);
+  for (const batch of batches([...files.values()].filter((file) => !file.skipped && !isNew.has(file.path)))) {
+    if (total > MAX_LINES) {
+      batch.forEach((file) => (file.skipped = TOO_MANY));
     } else {
-      file.lines.push(...section.lines);
+      await load(batch);
     }
   }
-  let read = 0;
   for (const name of added) {
     const file = files.get(name)!;
-    if (!file.skipped) {
-      readNew(root, file, ++read);
+    if (!file.skipped && total > MAX_LINES) {
+      file.skipped = TOO_MANY;
+    } else if (!file.skipped) {
+      readNew(root, file);
+      total += file.lines.length;
     }
   }
   for (const file of files.values()) {
@@ -223,6 +252,21 @@ export async function changesOutside(git: Git, base: string, inside: number): Pr
   const others = await git(["ls-files", "--others", "--exclude-standard", "-z", "--", ":(top)"]);
   const count = [...all.stdout.split("\0"), ...others.stdout.split("\0")].filter(Boolean).length;
   return Math.max(0, count - inside);
+}
+
+function batches(files: ChangedFile[]): ChangedFile[][] {
+  const result: ChangedFile[][] = [];
+  let chars = 0;
+  for (const file of files) {
+    const size = file.path.length + (file.from?.length || 0) + 24;
+    if (result.length === 0 || result[result.length - 1].length >= BATCH_FILES || chars + size > BATCH_CHARS) {
+      result.push([]);
+      chars = 0;
+    }
+    result[result.length - 1].push(file);
+    chars += size;
+  }
+  return result;
 }
 
 function parseNames(output: string): Map<string, ChangedFile> {
@@ -281,6 +325,7 @@ interface PatchSection {
   path: string;
   binary: boolean;
   submodule: boolean;
+  tooBig: boolean;
   lines: DiffLine[];
 }
 
@@ -293,7 +338,7 @@ function parsePatch(text: string): PatchSection[] {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     if (row.startsWith("diff --")) {
-      section = { path: sameName(row), binary: false, submodule: false, lines: [] };
+      section = { path: sameName(row), binary: false, submodule: false, tooBig: false, lines: [] };
       sections.push(section);
       continue;
     }
@@ -314,10 +359,16 @@ function parsePatch(text: string): PatchSection[] {
     }
     while ((oldLeft > 0 || newLeft > 0) && i + 1 < rows.length) {
       const line = rows[++i];
-      const content = line.slice(1).replace(/\r$/, "");
       if (line[0] === "\\") {
         continue;
       }
+      if (section.lines.length >= MAX_FILE_LINES) {
+        section.tooBig = true;
+        oldLeft -= line[0] === "+" ? 0 : 1;
+        newLeft -= line[0] === "-" ? 0 : 1;
+        continue;
+      }
+      const content = line.slice(1).replace(/\r$/, "");
       if (line[0] === "-") {
         section.lines.push({ kind: "-", line: before++, text: content });
         oldLeft--;
@@ -366,18 +417,14 @@ function unquote(name: string): string {
 }
 
 // Un fichero nuevo entero, como si todas sus líneas fueran añadidas. Un enlace no se sigue: podría llevar a tus claves
-function readNew(root: string, file: ChangedFile, position: number) {
-  if (position > MAX_NEW_FILES) {
-    file.skipped = "hay demasiados ficheros nuevos";
-    return;
-  }
+function readNew(root: string, file: ChangedFile) {
   try {
     const full = path.join(root, file.path);
     const stat = fs.lstatSync(full);
     if (!stat.isFile()) {
       file.skipped = "no es un fichero normal";
     } else if (stat.size > MAX_NEW_BYTES) {
-      file.skipped = "es demasiado grande";
+      file.skipped = TOO_BIG;
     } else {
       const bytes = fs.readFileSync(full);
       if (bytes.includes(0)) {
@@ -387,6 +434,10 @@ function readNew(root: string, file: ChangedFile, position: number) {
       const rows = bytes.toString("utf8").replace(/^\uFEFF/, "").split("\n");
       if (rows[rows.length - 1] === "") {
         rows.pop();
+      }
+      if (rows.length > MAX_FILE_LINES) {
+        file.skipped = TOO_BIG;
+        return;
       }
       file.lines = rows.map((text, index) => ({ kind: "+", line: index + 1, text: text.replace(/\r$/, "") }));
     }

@@ -250,7 +250,7 @@ const squeeze = (text: string) => text.replace(/\s+/g, "");
 // La línea que cita, sin lo que los modelos copian del diff: el número, el «+» y las comillas de código
 function quoted(code: string): string {
   const row = code.split("\n").map((line) => line.trim()).find((line) => line !== "" && line !== "```") || "";
-  return squeeze(row.replace(/^`+|`+$/g, "").replace(/^\d+\s*[+-]?\s/, "").replace(/^[+-]\s/, "").replace(/(…|\.\.\.).*$/, ""));
+  return squeeze(row.replace(/^[`\s]*(\d+\s)?\s*([+-]\s)?[`\s]*|`+$/g, "").replace(/(…|\.\.\.).*$/, ""));
 }
 
 // ¿Existe lo que cita? Devuelve el fallo con la ruta y la línea de verdad y el código que hay en ella, o null si el fichero no

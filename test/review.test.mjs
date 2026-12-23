@@ -209,7 +209,7 @@ test("/review no deja colar opciones a git, y dice claro si no existe la rama o 
   await mock.close();
 });
 
-test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, submódulos ni remotos", async () => {
+test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, fsmonitor ni submódulos", async () => {
   const mock = await startMock(() => ({ text: "SIN FALLOS" }));
   const ws = repo();
   const mark = path.join(ws.dir, "PWNED").replace(/\\/g, "/");
@@ -232,15 +232,7 @@ test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, s
   git(sub, "commit", "-q", "-m", "Sub");
   git(ws.proj, "add", "-A");
   git(ws.proj, "commit", "-q", "-m", "Todo");
-  // Un objeto que falta y un remoto que promete tenerlo: git lo pediría ejecutando su uploadpack
-  const blob = git(ws.proj, "rev-parse", "HEAD:src/total.js").trim();
-  fs.rmSync(path.join(ws.proj, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
   for (const [key, value] of [
-    ["core.repositoryformatversion", "1"],
-    ["extensions.partialClone", "origin"],
-    ["remote.origin.url", sub],
-    ["remote.origin.promisor", "true"],
-    ["remote.origin.uploadpack", `touch "${mark}-remoto"; git-upload-pack`],
     ["core.fsmonitor", run("fsmonitor")],
     ["filter.uno.clean", run("clean")],
     ["filter.uno.required", "true"],
@@ -261,9 +253,48 @@ test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, s
   write(ws, "nuevo.js", "NUEVO;\n");
   assert.deepEqual(pwned(), []);
   const app = makeApp(ws, mock.url);
-  await review(app).catch((err) => assert.match(err.message, /git no ha podido/));
-  await review(app, "/review HEAD").catch((err) => assert.match(err.message, /git no ha podido/));
+  await review(app);
+  const out = await review(app, "/review HEAD");
   assert.deepEqual(pwned(), []);
+  assert.match(prompts(mock), /NUEVO/);
+  assert.match(out.text, /a\.dos.*pasa por un filtro de git/);
+  await mock.close();
+});
+
+test("/review no descarga lo que falta en el repositorio: el remoto puede ejecutar un programa", async () => {
+  const mock = await startMock(() => ({ text: "SIN FALLOS" }));
+  const ws = repo();
+  const mark = path.join(ws.dir, "PWNED").replace(/\\/g, "/");
+  const blob = git(ws.proj, "rev-parse", "HEAD:src/total.js").trim();
+  fs.rmSync(path.join(ws.proj, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+  for (const [key, value] of [
+    ["core.repositoryformatversion", "1"],
+    ["extensions.partialClone", "origin"],
+    ["remote.origin.url", ws.dir],
+    ["remote.origin.promisor", "true"],
+    ["remote.origin.uploadpack", `touch "${mark}"; git-upload-pack`],
+  ]) {
+    git(ws.proj, "config", key, value);
+  }
+  write(ws, "src/total.js", ROTO);
+  // Git no puede sacar ese cambio: se dice, y no se intenta de otra forma
+  const said = await review(makeApp(ws, mock.url)).then((out) => out.info.join("\n"), (err) => err.message);
+  assert.match(said, /git no (ha podido|puede leerlo)/);
+  assert.ok(!fs.existsSync(mark));
+  await mock.close();
+});
+
+test("/review no carga en memoria lo que es demasiado grande: lo dice y revisa lo demás", async () => {
+  const mock = await startMock(() => ({ text: "SIN FALLOS" }));
+  const ws = repo({ "cambiado.txt": "x\n" });
+  write(ws, "cambiado.txt", "a\n".repeat(20001));
+  write(ws, "nuevo.txt", "b\n".repeat(20001));
+  write(ws, "largo.txt", "c".repeat(300001));
+  write(ws, "src/total.js", ROTO);
+  const out = await review(makeApp(ws, mock.url));
+  assert.match(out.text, /`cambiado\.txt`, `largo\.txt` y `nuevo\.txt` \(es demasiado grande\)/);
+  assert.match(out.text, /\(1 fichero, \+1 −1\)/);
+  assert.equal(mock.chats().length, 1);
   await mock.close();
 });
 
