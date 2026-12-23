@@ -23,6 +23,8 @@ const exited = (child: ChildProcess) => child.exitCode !== null || child.signalC
 // Cada uno, con la conversación que lo lanzó si el proceso lleva varias (vipcode acp)
 const alive = new Map<ChildProcess, object | undefined>();
 const stopping = new Map<ChildProcess, Promise<void>>();
+// Lo que hay que borrar al cerrarse vipcode
+const cleanups = new Set<() => void>();
 let hooked = false;
 let onInterrupt: (() => void) | null = null;
 
@@ -133,6 +135,15 @@ function killAllNow() {
     killTreeNow(child);
   }
   alive.clear();
+  cleanups.forEach((clean) => clean());
+  cleanups.clear();
+}
+
+// Al cerrarse vipcode, después de parar los comandos; también si lo para una señal, que entonces no hay «exit» de Node. «clean» no
+// puede fallar
+export function atExit(clean: () => void) {
+  cleanups.add(clean);
+  hookExit();
 }
 
 // Si cierras la ventana de la terminal (o alguien para vipcode), se paran también los comandos que estén en marcha. Después

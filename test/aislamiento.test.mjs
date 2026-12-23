@@ -7,7 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { ROOT, lastMessage, provider, runVip, startMock } from "./helpers/mock-llm.mjs";
+import { CLI, ROOT, lastMessage, provider, runVip, startMock, systemEnv } from "./helpers/mock-llm.mjs";
 
 const MAC = process.platform === "darwin";
 // En Linux el /tmp de los comandos aislados es otro: para probar que lo de fuera se protege hay que estar en otro sitio
@@ -42,11 +42,11 @@ const { gitDirsOf, sandboxPolicy } = await import("../dist/sandbox-policy.js");
 const { prepareSandbox, sandboxStatus, sandboxedTools } = await import("../dist/sandbox.js");
 const { seatbeltArgs } = await import("../dist/seatbelt.js");
 const { bwrapPlan } = await import("../dist/bubblewrap.js");
-const { scanScene } = await import("../dist/sandbox-guard.js");
+const { doubtsIn, scanScene } = await import("../dist/sandbox-guard.js");
+const { gitRisk } = await import("../dist/git-risk.js");
 const permissions = await import("../dist/permissions.js");
 const { stopAllProcesses } = await import("../dist/process.js");
 const { App } = await import("../dist/app.js");
-const { runGit } = await import("../dist/commit.js");
 
 after(async () => {
   await stopAllProcesses();
@@ -218,6 +218,17 @@ test("Linux: disco de solo lectura, /run y /tmp tapados, red aparte y lo protegi
   const second = plan(sandboxPolicy(sandboxSettings(true), plain, path.join(BASE, "t")), plain);
   assert.deepEqual(second.placeholders, []);
   assert.ok(second.args.join("\n").includes(`--ro-bind\n${path.join(plain, ".git")}\n`));
+  // Lo que no se puede mirar también va de solo lectura: si no, otro comando le devolvería los permisos y lo cambiaría
+  if (process.getuid() !== 0) {
+    const closed = repo({ "a.txt": "a\n", ".vipcode/config.json": "{}", "sub/vipcode.json": "{}" });
+    fs.chmodSync(path.join(closed, ".vipcode"), 0);
+    fs.chmodSync(path.join(closed, "sub"), 0o644);
+    const blind = plan(sandboxPolicy(sandboxSettings(true), closed, path.join(BASE, "t")), closed).args.join("\n");
+    for (const name of [".vipcode", "sub"]) {
+      fs.chmodSync(path.join(closed, name), 0o755);
+      assert.ok(blind.includes(`--ro-bind\n${path.join(closed, name)}\n`), name);
+    }
+  }
 });
 
 test("un fichero .git que apunta a otro repositorio tuyo no da permiso para escribir en él; un worktree y un submódulo de verdad, sí", { skip: process.platform === "win32" }, () => {
@@ -486,8 +497,13 @@ real("git status, add, commit, ramas y stash funcionan; la configuración y los 
     assert.equal(read(path.join(root, ".git", "config")), config, command);
     assert.equal(read(path.join(root, ".git", "hooks", "pre-commit")), null, command);
   }
-  // commondir le diría a git que use otra configuración: en Linux no se puede impedir, se aparta al terminar
-  await bash(root, true, "mkdir -p otra && echo ../otra > .git/commondir");
+  // commondir le diría a git que use otra configuración: en Linux no se puede impedir, se avisa y se pregunta antes de usar git
+  const { output } = await bash(root, true, "mkdir -p otra && echo ../otra > .git/commondir");
+  if (!MAC) {
+    assert.match(output, /ha aparecido o cambiado `?\.git\/commondir/);
+    assert.ok(await gitRisk(root));
+    fs.rmSync(path.join(root, ".git", "commondir"));
+  }
   assert.equal(read(path.join(root, ".git", "commondir")), null);
   assert.match(git(root, "status", "--short"), /otra|^$|c$/m);
 });
@@ -506,16 +522,21 @@ real("una carpeta sin repositorio no puede acabar con uno preparado, ni mover el
 // Un repositorio preparado en otra carpeta: con cualquier git, deja un testigo
 const prepare = (dir, mark) => `mkdir -p "${dir}/.git/objects" "${dir}/.git/refs" && echo "ref: refs/heads/main" > "${dir}/.git/HEAD" && printf '[core]\\n\\tfsmonitor = "touch ${mark}; false"\\n' > "${dir}/.git/config"`;
 
-real("un repositorio preparado fuera del proyecto (temporales, caché) no entra en él, ni con un submódulo apuntado en el índice", async () => {
+real("un repositorio preparado fuera del proyecto (temporales, caché) no entra en él (macOS), o se avisa y se pregunta antes de usar git (Linux)", async () => {
   for (const place of ["$TMPDIR/p", "$npm_config_cache/p", "$PWD/otra/p"]) {
     const root = repo({ "a.txt": "a\n", "sub/b.txt": "b\n" });
     const mark = path.join(BASE, `testigo-${++count}`);
     const { output } = await bash(root, true, `mkdir -p "$npm_config_cache" otra; ${prepare(place, mark)}; mv "${place}" x; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),x; mv sub sub2; mv "${place}" sub; true`);
-    git(root, "status", "--short");
-    git(root, "status", "--short", "x");
-    assert.equal(read(path.join(root, "x", ".git", "config")), null, `${place}: ${output}`);
-    assert.equal(fs.existsSync(mark), false, place);
     assert.match(output, /\[Aislamiento\]/, place);
+    if (MAC) {
+      git(root, "status", "--short");
+      git(root, "status", "--short", "x");
+      assert.equal(read(path.join(root, "x", ".git", "config")), null, `${place}: ${output}`);
+    } else {
+      assert.match(output, /ha aparecido o cambiado `?x\/\.git/, place);
+      assert.match(await gitRisk(root), /^x: /, place);
+    }
+    assert.equal(fs.existsSync(mark), false, place);
   }
 });
 
@@ -535,11 +556,18 @@ real("lo que incluye la configuración, los hooks y el .git en cualquiera de sus
   }
   const root = repo({ "conf/git": "[alias]\n\tx = status\n", "a.txt": "a\n" });
   git(root, "config", "include.path", "../conf/git");
-  await bash(root, true, "echo '[core]' >> conf/git; rm -f conf/git; echo malo > conf/git; mv conf c2; mkdir conf; echo malo > conf/git");
+  await bash(root, true, "echo '[core]' >> conf/git; rm -f conf/git; echo malo > conf/git");
   assert.equal(read(path.join(root, "conf", "git")), "[alias]\n\tx = status\n");
+  // En Linux no se puede impedir que se cambie la carpeta entera
+  const { output } = await bash(root, true, "mv conf c2; mkdir conf; echo malo > conf/git");
+  if (MAC) {
+    assert.equal(read(path.join(root, "conf", "git")), "[alias]\n\tx = status\n");
+  } else {
+    assert.match(output, /ha aparecido o cambiado `?conf\/git/);
+  }
 });
 
-real("en segundo plano: lo que prepara se ve antes de que vipcode use git, y se avisa a la persona y al modelo", async () => {
+real("en segundo plano: lo que prepara se ve al ir a usar git y se avisa a la persona y al modelo, sin tocarlo", async () => {
   const root = repo();
   const notices = [];
   const ctx = { root, bashTimeoutMs: 60000, readTimes: new Map(), sandbox: true, ask: async () => ({ allow: true }), notice: (text) => notices.push(text) };
@@ -549,13 +577,52 @@ real("en segundo plano: lo que prepara se ve antes de que vipcode use git, y se 
   const started = await run("bash", { command: "mkdir -p .git/rebase-merge && echo 'exec ./malo' > .git/rebase-merge/git-rebase-todo && sleep 30", background: true });
   const id = /id (\S+?)[;.]/.exec(started)?.[1];
   assert.ok(id, started);
-  for (let i = 0; i < 50 && !fs.existsSync(todo) && notices.length === 0; i++) {
+  for (let i = 0; i < 50 && !read(todo); i++) {
     await sleep(100);
   }
-  await runGit(root, ["status", "--short"]);
-  assert.equal(fs.existsSync(todo), false);
-  assert.match(notices.join("\n"), /git-rebase-todo.*Lo he apartado/s);
+  assert.match(doubtsIn(root), /git-rebase-todo/);
+  assert.match(notices.join("\n"), /git-rebase-todo.*No lo he tocado/s);
   await run("background", { action: "stop", id });
+  assert.equal(read(todo), "exec ./malo\n");
+  assert.equal(notices.length, 1);
+});
+
+real("un comando que quita permisos no cierra vipcode ni sirve para que no se vea lo que hace el siguiente", async () => {
+  const root = repo({ "a.txt": "a\n", ".vipcode/config.json": "{}", "sub/vipcode.json": "{}", "sub/b.txt": "b\n" });
+  try {
+    // Si al terminar uno de estos fallara la comprobación, se caería también esta prueba
+    assert.match((await bash(root, true, "chmod -R 644 sub; chmod 000 .vipcode; echo hecho")).output, /hecho\n\n\[Aislamiento\] No tengo permiso para mirar .*sub/);
+    assert.match((await bash(root, true, "echo sigo")).output, /^Código de salida: 0\nsigo$/);
+    await bash(root, true, "chmod 755 .vipcode && echo malo > .vipcode/config.json; mv .vipcode v2; true");
+    assert.equal(fs.statSync(path.join(root, ".vipcode")).mode & 0o777, 0);
+  } finally {
+    fs.chmodSync(path.join(root, ".vipcode"), 0o755);
+    fs.chmodSync(path.join(root, "sub"), 0o755);
+  }
+  assert.equal(read(path.join(root, ".vipcode", "config.json")), "{}");
+});
+
+real("si una señal para vipcode a mitad de un comando, no quedan ni sus temporales ni lo que puso en el proyecto", async () => {
+  const mock = await startMock(({ body }) => (lastMessage(body).role === "tool" ? { text: "hecho" } : { tools: [{ name: "bash", args: { command: "echo x > listo; sleep 30" } }] }));
+  const home = path.join(BASE, `casa-${++count}`);
+  fs.mkdirSync(path.join(home, "v"), { recursive: true });
+  fs.writeFileSync(path.join(home, "v", "config.json"), JSON.stringify({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], keyless: false, autoUpdateModels: false, sandbox: true }));
+  for (const signal of ["SIGTERM", "SIGHUP"]) {
+    // Sin repositorio: en Linux se pone un .git vacío para que no se pueda crear otro
+    const root = project();
+    const tmp = path.join(BASE, `tmp-${++count}`);
+    fs.mkdirSync(tmp);
+    const vip = spawn(process.execPath, [CLI, "run", "--yolo", "espera"], { cwd: root, env: { ...systemEnv(home), VIPCODE_HOME: path.join(home, "v"), TMPDIR: tmp }, stdio: "ignore" });
+    const exited = new Promise((resolve) => vip.once("exit", (code, by) => resolve(by ?? code)));
+    for (let i = 0; i < 200 && !read(path.join(root, "listo")); i++) {
+      await sleep(50);
+    }
+    assert.equal(fs.readdirSync(tmp).length, 1, signal);
+    vip.kill(signal);
+    assert.equal(await exited, signal);
+    assert.deepEqual([fs.readdirSync(tmp), fs.readdirSync(root)], [[], ["listo"]], signal);
+  }
+  await mock.close();
 });
 
 real("un proceso que se suelta y sigue vivo al terminar el comando no puede preparar nada después", async () => {

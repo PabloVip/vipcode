@@ -15,7 +15,7 @@ import { initLanguage, languageNotice } from "./language.js";
 import { saysYes } from "./permission-keys.js";
 import { setInterruptHandler } from "./process.js";
 import { removeAuth } from "./auth.js";
-import { configNotices, loadConfig } from "./config.js";
+import { ConfigError, configNotices, loadConfig } from "./config.js";
 import { isImagePath, toDataUrl } from "./images.js";
 import { doctorReport } from "./doctor.js";
 import { limitsReport } from "./limits.js";
@@ -865,7 +865,7 @@ main()
     process.exit(code);
   })
   .catch(async (err) => {
-    console.error(pc.red(String(err?.stack || err)));
+    console.error(pc.red(String((err instanceof ConfigError ? err.message : err?.stack) || err)));
     jsonRun?.error(String(err?.message || err));
     await jsonRun?.finish(1);
     process.exit(1);

@@ -5,10 +5,34 @@ import type { SelectItem, UiAdapter } from "./app-types.js";
 import { cleanCommitMessage, commitContext, commitLine, commitMessages, gitCommit, gitRoot, pendingFiles, runGit, stagedFiles } from "./commit.js";
 import { gitRisk } from "./git-risk.js";
 import { t } from "./i18n.js";
+import { doubtsIn, settleDoubts } from "./sandbox-guard.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
 import { projectTrust } from "./trust.js";
 import { joinList } from "./trustinfo.js";
+
+// Un repositorio cuya configuración de git (o la de un submódulo) ejecuta programas (filtros, includes…: un .git descargado, por
+// ejemplo) los ejecutaría al preparar y al confirmar: se avisa y se pregunta. Lo mismo si con un comando aislado en marcha ha
+// aparecido algo que git ejecutaría, como unos hooks. Hay que repetirlo justo antes de cada uno, porque mientras contestas o la IA
+// piensa el mensaje puede haber un comando en segundo plano; por lo que ya has dicho que sí no se vuelve a preguntar
+function gitGate(app: App, root: string, ui: UiAdapter): () => Promise<boolean> {
+  const accepted = new Set<string>();
+  return async () => {
+    const recent = doubtsIn(root);
+    const own = !recent && projectTrust(app.root).gitTrusted ? null : await gitRisk(root);
+    const risks = [recent, own].filter((risk) => risk !== null && !accepted.has(risk)) as string[];
+    if (risks.length === 0) {
+      return true;
+    }
+    ui.notice(t`Ojo: el git de este repositorio puede ejecutar programas (${risks.join("; ")}), y git add y git commit los usarían. Si no lo has puesto tú, revisa .git/config y los hooks antes de seguir; si te fías de la carpeta, «vipcode trust» en la terminal y no vuelvo a preguntarlo.`);
+    const go = ui.select ? await ui.select(t("¿Sigo con el commit?"), [{ label: "No", value: false }, { label: t("Sí, la configuración es mía"), value: true }]) : false;
+    if (go) {
+      risks.forEach((risk) => accepted.add(risk));
+      settleDoubts(root);
+    }
+    return go === true;
+  };
+}
 
 // /commit [mensaje]: confirma lo preparado (si no hay nada, ofrece preparar todo). Sin mensaje, la IA propone uno y
 // tú decides; con mensaje, se usa ese. Nunca hace push, y /undo no deshace el commit
@@ -19,16 +43,11 @@ export async function commit(app: App, given: string, ui: UiAdapter) {
     return;
   }
   const root = found.root;
-  // Un repositorio cuya configuración de git (o la de un submódulo) ejecuta programas (filtros, includes…: un .git descargado,
-  // por ejemplo) los ejecutaría al preparar y al confirmar: se avisa y se pregunta siempre, también con /commit <mensaje>
-  const risk = await gitRisk(root);
-  if (risk && !projectTrust(app.root).gitTrusted) {
-    ui.notice(t`Ojo: el git de este repositorio puede ejecutar programas (${risk}), y git add y git commit los usarían. Si no lo has puesto tú, revisa .git/config antes de seguir; si te fías de la carpeta, «vipcode trust» en la terminal y no vuelvo a preguntarlo.`);
-    const go = ui.select ? await ui.select(t("¿Sigo con el commit?"), [{ label: "No", value: false }, { label: t("Sí, la configuración es mía"), value: true }]) : false;
-    if (!go) {
-      ui.info(t("No he hecho nada."));
-      return;
-    }
+  // También con /commit <mensaje>
+  const allowed = gitGate(app, root, ui);
+  if (!(await allowed())) {
+    ui.info(t("No he hecho nada."));
+    return;
   }
   let staged = await stagedFiles(root);
   if (staged.length === 0) {
@@ -58,6 +77,10 @@ export async function commit(app: App, given: string, ui: UiAdapter) {
       ],
     );
     if (!prepare) {
+      ui.info(t("No he hecho nada."));
+      return;
+    }
+    if (!(await allowed())) {
       ui.info(t("No he hecho nada."));
       return;
     }
@@ -118,6 +141,10 @@ export async function commit(app: App, given: string, ui: UiAdapter) {
     }
   }
 
+  if (!(await allowed())) {
+    ui.info(t("Cancelado: no he hecho el commit (lo preparado sigue preparado)."));
+    return;
+  }
   const timeoutMs = Math.max(app.config.bashTimeoutMs, 120000);
   const result = await gitCommit(root, message, timeoutMs, ui.signal);
   const output = result.output;

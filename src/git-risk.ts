@@ -12,6 +12,7 @@ import { MAX_GIT_FILE, findGitFolder, oddGitDir, realPath, samePath } from "./gi
 import { isInside, realInside } from "./paths.js";
 import { shellWords, splitCommand } from "./permissions.js";
 import { readRegular, regularSize } from "./readfile.js";
+import { doubtsIn } from "./sandbox-guard.js";
 import { showLine } from "./sanitize.js";
 import { projectTrust } from "./trust.js";
 
@@ -146,7 +147,7 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   if (strange) {
     return t`${showLine(strange).slice(0, 80)}: nombre de submódulo raro`;
   }
-  const present = modules.filter((module) => fs.lstatSync(path.join(top, module, ".git"), { throwIfNoEntry: false }));
+  const present = modules.filter((module) => mayExist(path.join(top, module, ".git")));
   for (let i = 0; i < present.length; i += AT_ONCE) {
     const batch = present.slice(i, i + AT_ONCE);
     const risks = await Promise.all(batch.map((module) => gitRisk(path.join(top, module), seen)));
@@ -183,9 +184,18 @@ function parseEntry(entry: string): { key: string; text: string; value: string }
   return { key, value, text: `${key.slice(0, key.indexOf("."))}.${key.slice(key.lastIndexOf(".") + 1)}=${value}` };
 }
 
+// Sin permiso para mirarlo, puede que sí
+function mayExist(file: string): boolean {
+  try {
+    return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
 function hasGitEntry(dir: string): boolean {
   for (let current = path.resolve(dir); ; current = path.dirname(current)) {
-    if ([".git", "HEAD"].some((name) => fs.lstatSync(path.join(current, name), { throwIfNoEntry: false }))) {
+    if ([".git", "HEAD"].some((name) => mayExist(path.join(current, name)))) {
       return true;
     }
     if (path.dirname(current) === current) {
@@ -195,8 +205,12 @@ function hasGitEntry(dir: string): boolean {
 }
 
 // ¿Has dicho que te fías del git de esta carpeta? Vale lo que hayas dicho del proyecto («root») si está dentro de él; si no, lo que
-// hayas dicho de ella: confiar en un proyecto no es confiar en otro al que se llegue con cd
+// hayas dicho de ella: confiar en un proyecto no es confiar en otro al que se llegue con cd. Tampoco en lo que haya aparecido
+// después con un comando aislado en marcha
 export function trustsGit(root: string, folder: string): boolean {
+  if (doubtsIn(folder)) {
+    return false;
+  }
   const real = realPath(folder);
   if (isInside(real, realPath(root)) && projectTrust(root).gitTrusted) {
     return true;
@@ -240,4 +254,10 @@ export async function commandGitRisk(command: string, cwd: string, root?: string
     }
   }
   return null;
+}
+
+// Para lo que se ejecuta sin preguntar (los hooks y los !`comando` de tus comandos). gitRisk no mira los hooks de git, porque lo
+// normal es tenerlos, pero uno que acaba de aparecer con un comando aislado en marcha no lo has puesto tú
+export async function unattendedGitRisk(command: string, root: string): Promise<string | null> {
+  return (await commandGitRisk(command, root, root)) ?? (/\bgit\b/i.test(command) ? doubtsIn(root) : null);
 }

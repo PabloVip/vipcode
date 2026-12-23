@@ -5,6 +5,7 @@ import path from "node:path";
 import { diffCounts, unifiedDiff } from "./diff.js";
 import { isText, msg, t } from "./i18n.js";
 import { pdfWriteError } from "./pdf.js";
+import { approved } from "./sandbox-guard.js";
 import { perScope } from "./scope.js";
 import { isSecretPath } from "./secrets.js";
 import { allCrlf, decodeText, encodeText } from "./text-encoding.js";
@@ -196,7 +197,7 @@ export const writeFile: Tool = {
     }
     recordChange(file, before, Buffer.from(bytes!));
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, bytes!);
+    approved(() => fs.writeFileSync(file, bytes!));
     markRead(ctx, file);
     const output = await withDiagnostics(ctx, file, t`Escrito ${rel(ctx.root, file)} (${content.split("\n").length} líneas).`);
     return { output, display: preview, stats };
@@ -537,7 +538,7 @@ async function applyEdits(ctx: ToolContext, pathArg: unknown, edits: TextEdit[],
     return { output: rejected(reply, t("la edición")) };
   }
   recordChange(file, before, Buffer.from(bytes));
-  fs.writeFileSync(file, bytes);
+  approved(() => fs.writeFileSync(file, bytes));
   markRead(ctx, file);
   const done = multi ? t`${edits.length} cambios, ${count} sustitución/es` : t`${count} sustitución/es`;
   const output = await withDiagnostics(ctx, file, t`Editado ${rel(ctx.root, file)} (${done})${[...notes].join("")}.`);

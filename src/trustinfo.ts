@@ -7,6 +7,7 @@ import { DEFAULT_CONFIG } from "./config.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { msg, t } from "./i18n.js";
 import { CONFIG_PATH } from "./paths.js";
+import { parseJson } from "./readfile.js";
 import { showLine } from "./sanitize.js";
 import type { ProjectTrust } from "./trust.js";
 
@@ -71,7 +72,7 @@ export function joinList(items: string[], max = 5): string {
 // Lo que pone tu ~/.vipcode/config.json
 function readMine(): Json {
   try {
-    const data = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+    const data = parseJson(fs.readFileSync(CONFIG_PATH, "utf8"));
     return isObject(data) ? data : {};
   } catch {
     return {};
@@ -406,7 +407,7 @@ export function describeTrust(trust: ProjectTrust): TrustReport {
     } else {
       let data: unknown = null;
       try {
-        data = JSON.parse(source.text);
+        data = parseJson(source.text);
       } catch {
         // se cuenta abajo
       }

@@ -30,7 +30,7 @@ import { commandShell, decodeClixml, findProgram } from "./shell.js";
 import { type TutorialCard, type TutorialEvent, tutorialCard, tutorialDone } from "./tutorial.js";
 import { resolvePath, truncate } from "./tools-base.js";
 import { sandboxStatus } from "./sandbox.js";
-import { checkIsolated } from "./sandbox-guard.js";
+import { approvedChild, checkIsolated } from "./sandbox-guard.js";
 import { showLine } from "./sanitize.js";
 import { type ProjectTrust, projectTrust, unreadableReason } from "./trust.js";
 import { joinList } from "./trustinfo.js";
@@ -362,6 +362,7 @@ export class App {
       env: { ...process.env, ...shell.env, GIT_PAGER: "cat", PAGER: "cat" },
       windowsHide: true,
     });
+    approvedChild(child);
     const result = await watchChild(child, { timeoutMs: this.config.bashTimeoutMs, signal, onOutput });
     const code = result.code;
     let clean = `${decodeClixml(result.output)}${result.error ? t`No se pudo ejecutar: ${result.error}` : ""}`.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").trimEnd();

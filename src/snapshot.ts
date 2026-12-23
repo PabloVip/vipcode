@@ -9,7 +9,6 @@ import { debugLog } from "./debug.js";
 import { t } from "./i18n.js";
 import { TOO_LONG, oddForGit } from "./odd-files.js";
 import { SNAPSHOTS_DIR } from "./paths.js";
-import { checkIsolated } from "./sandbox-guard.js";
 import { findProgram } from "./shell.js";
 
 // Carpetas que no se guardan en las instantáneas (además de lo que diga el .gitignore del proyecto)
@@ -44,6 +43,19 @@ interface GitResult {
   timedOut: boolean;
 }
 
+interface Change {
+  status: string;
+  file: string;
+  repo: boolean;
+}
+
+// ¿Es uno de los repositorios de estos cambios, o algo que estaba en su carpeta? No se deshace: lo que tenga dentro (su historial, lo
+// que hayas hecho en él) no está en las instantáneas y se perdería
+function inRepo(changes: Change[]): (change: Change) => boolean {
+  const repos = changes.filter((change) => change.repo).map((change) => change.file);
+  return ({ file }) => repos.some((repo) => file === repo || file.startsWith(`${repo}/`));
+}
+
 // Instantáneas del proyecto en un repositorio git aparte (~/.vipcode/snapshots), sin tocar tu .git
 export class Snapshots {
   private gitDir: string;
@@ -64,7 +76,6 @@ export class Snapshots {
   }
 
   private git(args: string[], timeoutMs = 30000, input?: string): Promise<GitResult> {
-    checkIsolated();
     return new Promise((resolve) => {
       const child = execFile(
         findProgram("git") || "git",
@@ -190,16 +201,18 @@ export class Snapshots {
     return result.code === 0;
   }
 
-  // Ficheros que cambian entre dos instantáneas: A añadido, M modificado, D borrado
-  async changes(from: string, to: string): Promise<{ status: string; file: string }[]> {
-    const result = await this.git(["diff-tree", "-r", "--name-status", "--no-renames", "-z", from, to]);
+  // Ficheros que cambian entre dos instantáneas: A añadido, M modificado, D borrado. «repo»: es un repositorio que hay dentro del
+  // proyecto, del que solo se guarda en qué commit está
+  async changes(from: string, to: string): Promise<Change[]> {
+    const result = await this.git(["diff-tree", "-r", "--raw", "--no-renames", "-z", from, to]);
     if (result.code !== 0) {
       return [];
     }
     const parts = result.stdout.split("\0").filter((part) => part.length > 0);
-    const changes: { status: string; file: string }[] = [];
+    const changes: Change[] = [];
     for (let i = 0; i + 1 < parts.length; i += 2) {
-      changes.push({ status: parts[i], file: parts[i + 1] });
+      // «:100644 160000 <hash> <hash> M» y el nombre
+      changes.push({ status: parts[i].slice(parts[i].lastIndexOf(" ") + 1), file: parts[i + 1], repo: /^:(160000 |\d+ 160000 )/.test(parts[i]) });
     }
     return changes;
   }
@@ -210,7 +223,9 @@ export class Snapshots {
     if (!current) {
       throw new Error(t`No se pueden restaurar las instantáneas: ${this.disabledReason || t("error de git")}`);
     }
-    const changes = await this.changes(tree, current);
+    const all = await this.changes(tree, current);
+    const nested = inRepo(all);
+    const changes = all.filter((change) => !nested(change));
     if (changes.length === 0) {
       return [];
     }
@@ -222,15 +237,19 @@ export class Snapshots {
 
   // /undo y /redo: deshace solo lo que cambió entre dos instantáneas (de «expected» a «target»), y solo en los ficheros que
   // siguen como los dejó «expected». Lo que ha cambiado después (lo has editado tú, o lo cambió algo que siguió en marcha)
-  // no se toca: se devuelve en «kept» para decirlo. Volver todo el proyecto a «target» borraría tu trabajo
+  // no se toca: se devuelve en «kept» para decirlo, con los repositorios (acabados en /). Volver todo el proyecto a «target» borraría
+  // tu trabajo
   async revert(target: string, expected: string): Promise<{ files: string[]; kept: string[] }> {
     const current = await this.track();
     if (!current) {
       throw new Error(t`No se pueden restaurar las instantáneas: ${this.disabledReason || t("error de git")}`);
     }
     const changes = await this.changes(target, expected);
-    const since = new Set((await this.changes(expected, current)).map((change) => change.file));
-    const apply = changes.filter((change) => !since.has(change.file));
+    const later = await this.changes(expected, current);
+    const since = new Set(later.map((change) => change.file));
+    const nested = inRepo([...changes, ...later]);
+    const untouched = (change: Change) => !since.has(change.file) && !nested(change);
+    const apply = changes.filter(untouched);
     await this.apply(target, apply);
     // Lo que vuelve a estar ignorado (tu .env, si el modelo había tocado el .gitignore) no se queda en las instantáneas siguientes
     const ignoredNow = [...this.lastIgnored];
@@ -239,7 +258,7 @@ export class Snapshots {
     }
     return {
       files: apply.map((change) => change.file).filter((file) => !this.lastIgnored.has(file)),
-      kept: changes.filter((change) => since.has(change.file)).map((change) => change.file),
+      kept: changes.filter((change) => !untouched(change)).map((change) => (change.repo ? `${change.file}/` : change.file)),
     };
   }
 
@@ -247,7 +266,7 @@ export class Snapshots {
   private lastIgnored = new Set<string>();
 
   // Pone estos ficheros como están en «tree»: los que no existen allí (A) se borran y los demás se sacan de ella
-  private async apply(tree: string, changes: { status: string; file: string }[]) {
+  private async apply(tree: string, changes: Change[]) {
     this.lastIgnored = new Set();
     if (changes.length === 0) {
       return;

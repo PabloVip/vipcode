@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ROOT, contentText, lastMessage, lastUserText, provider, startMock, tempWorkspace } from "./helpers/mock-llm.mjs";
+import { ROOT, contentText, lastMessage, lastUserText, provider, runVip, startMock, tempWorkspace } from "./helpers/mock-llm.mjs";
 
 // Una carpeta de datos para todo el fichero (los módulos la leen al cargarse)
 const shared = tempWorkspace();
@@ -1146,6 +1146,19 @@ test("skills y claves: un fichero enorme no se lee entero, un enlace con .. no s
       assert.throws(() => config.loadConfig(ws.proj), (err) => /config\.json: no es JSON válido/.test(err.message) && !err.message.includes("sk-mi"));
       fs.writeFileSync(configFile, '{\n  "maxSteps": 3,\n}');
       assert.throws(() => config.loadConfig(ws.proj), /no es JSON válido \(línea 3, columna 1\)/);
+      // Se dice qué pasa, sin la traza de vipcode
+      const failed = await runVip(["run", "hola"], { cwd: ws.proj, home: shared.home });
+      assert.equal(failed.code, 1);
+      assert.match(failed.stderr, /config\.json: no es JSON válido \(línea 3, columna 1\)/);
+      assert.doesNotMatch(failed.stderr, /\n\s+at /);
+      // El Bloc de notas de Windows y PowerShell ponen a veces una marca delante (BOM): vale igual, también en la del proyecto y en las claves
+      fs.writeFileSync(configFile, '\uFEFF{ "maxSteps": 7 }');
+      fs.writeFileSync(path.join(ws.proj, "vipcode.json"), '\uFEFF{ "maxWaitMs": 1234 }');
+      const loaded = config.loadConfig(ws.proj, { trusted: true });
+      assert.deepEqual([loaded.maxSteps, loaded.maxWaitMs], [7, 1234]);
+      fs.rmSync(path.join(ws.proj, "vipcode.json"));
+      fs.writeFileSync(file, '\uFEFF{ "groq": { "key": "inventada" } }');
+      assert.deepEqual(auth.readAuth(), { groq: { key: "inventada" } });
     } finally {
       if (savedConfig === null) {
         fs.rmSync(configFile, { force: true });

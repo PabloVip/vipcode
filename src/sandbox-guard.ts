@@ -1,6 +1,6 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import crypto from "node:crypto";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { gitLinks } from "./git-index.js";
 import { t } from "./i18n.js";
 import { isInside } from "./paths.js";
 import { realPath } from "./permissions.js";
+import { readRegular } from "./readfile.js";
 import { showLine } from "./sanitize.js";
 import { LOCKED_GIT_NAMES, type SandboxPolicy, parentsOf } from "./sandbox-policy.js";
 import { joinList } from "./trustinfo.js";
@@ -15,121 +16,83 @@ import { joinList } from "./trustinfo.js";
 // Lo que git o vipcode ejecutarían después, ya sin aislar: la configuración y los hooks de los repositorios del proyecto (los
 // de dentro, los submódulos, los que se llaman de otra forma), lo que esa configuración incluye y la de vipcode.
 //
-// El aislamiento no deja tocarlo, pero no puede con todo: en Linux solo se protege lo que ya existe, y en los dos se puede
-// cambiar una carpeta entera por otra ya preparada. Por eso se apunta lo que hay antes de cada comando, se compara al terminar
-// (y antes de que vipcode lance git, si queda alguno en segundo plano) y lo que haya aparecido o cambiado se aparta
+// Se apunta lo que hay antes de cada comando aislado, para que el aislamiento lo proteja, y se compara al terminar. Si ha
+// aparecido o cambiado algo, se avisa y nada más: no se puede saber si ha sido el comando o tú en otra terminal, así que aquí no
+// se mueve, se repone ni se borra nada. Lo que impide que se ejecute es otra cosa: el aislamiento, que no deja tocar lo que ya
+// hay (ni crearlo, en macOS), y preguntar antes de usar git (git-risk.ts)
 
 // Hasta dónde se busca dentro del proyecto. Los submódulos y lo que ya se conocía se miran siempre, estén donde estén
 const SCAN_DEPTH = 5;
 const SCAN_DIRS = 3000;
 const SCAN_SKIP = new Set(["node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__", ".next"]);
-const MAX_TREE = 300;
-const MAX_FILE = 1024 * 1024;
 const MAX_INCLUDES = 20;
-export const ASIDE = ".vipcode-apartado";
-
-interface Saved {
-  data?: Buffer;
-  link?: string;
-  mode: number;
-}
 
 // Una cosa de esas, tal como está
 interface Thing {
   file: string;
-  // Lo que se protege: el propio fichero, o la carpeta de hooks en la que está
-  guard: string;
-  // Qué es y qué tiene: si cambia, ha cambiado
+  // Si cambia, ha cambiado. Vacío: una carpeta de hooks sin ninguno
   print: string;
-  id: string;
-  // En un .git: la carpeta interna a la que lleva («» si a ninguna)
-  git?: string;
+  // La carpeta en la que está. El aislamiento protege lo que hay mientras siga en la misma…
+  parent: string;
+  // …menos esto: un enlace, un .git o la lista de un rebase, que se pueden cambiar
+  loose?: boolean;
   // La carpeta interna de git de la que es: sin ella no la usa nadie
   owner?: string;
-  // En la lista de un rebase a medias: las órdenes que ejecutará
-  exec?: string[];
-  // Para volver a dejarla como estaba
-  saved?: Saved;
-  // Un nombre que no es UTF-8, tal cual
-  raw?: Buffer;
+  // La carpeta del proyecto en la que se ha encontrado
+  place?: string;
 }
 
 export interface Scene {
   things: Map<string, Thing>;
-  // Lo que ya existía, con la carpeta en la que está: el aislamiento lo protege mientras esa carpeta sea la misma. «loose», si
-  // no lo protege (un enlace, que puede llevar a otro sitio, o la lista de un rebase, que git tiene que poder cambiar)
-  guards: Map<string, { parent: string; loose: boolean }>;
   gitDirs: Set<string>;
-  // Las carpetas donde se ha encontrado algo
-  places: Set<string>;
-  // Para bubblewrap: las carpetas internas de git, las suyas que no se pueden mover y los ficheros .git
-  repos: string[];
+  // Las carpetas a las que no se ha llegado, porque el proyecto es muy grande
+  unseen: Set<string>;
+  // Las que no se han podido mirar
+  blind: Set<string>;
+  // Para bubblewrap: las carpetas de git que no se pueden mover y los ficheros .git
   pins: string[];
   pointers: string[];
   // Lo que hay que proteger además de lo que dice la política (exista o no)
   locked: string[];
 }
 
-const lstat = (file: string | Buffer) => fs.lstatSync(file, { throwIfNoEntry: false });
 const idOf = (stat: fs.Stats) => `${stat.dev}:${stat.ino}`;
-const exists = (file: string) => fs.existsSync(file);
+// Con los enlaces de las carpetas por las que se pasa ya seguidos: es lo que se protege
+const place = (file: string) => path.join(realPath(path.dirname(file)), path.basename(file));
+const readLine = (file: string) => (readRegular(file) ?? "").trim();
 
 function dirId(dir: string): string {
-  const stat = fs.statSync(dir, { throwIfNoEntry: false });
-  return stat?.isDirectory() ? idOf(stat) : "";
-}
-
-// Los bytes de un fichero normal, o null: una tubería o un dispositivo con ese nombre dejarían vipcode esperando
-export function readBytes(file: string, max: number): Buffer | null {
-  let fd: number | null = null;
   try {
-    if (!fs.statSync(file).isFile()) {
-      return null;
-    }
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
-    const stat = fs.fstatSync(fd);
-    return stat.isFile() && stat.size <= max ? fs.readFileSync(fd) : null;
+    const stat = fs.statSync(dir);
+    return stat.isDirectory() ? idOf(stat) : "";
   } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      fs.closeSync(fd);
-    }
+    return "";
   }
 }
 
-const hash = (data: Buffer | string) => crypto.createHash("sha1").update(data).digest("hex");
-// Con los enlaces de las carpetas por las que se pasa ya seguidos: es lo que se protege y lo que se aparta
-const place = (file: string) => path.join(realPath(path.dirname(file)), path.basename(file));
-const readLine = (file: string) => (readBytes(file, 65536)?.toString("utf8") ?? "").trim();
-
-function walk(start: string, visit: (dir: string, names: string[]) => boolean) {
+// Por niveles, para que lo que se quede sin mirar sea lo más hondo: devuelve esas carpetas
+function walk(start: string, list: (dir: string) => fs.Dirent[], visit: (dir: string, names: string[]) => boolean): string[] {
   let level = [start];
   let count = 0;
   for (let depth = 0; depth <= SCAN_DEPTH && level.length > 0; depth++) {
     const next: string[] = [];
-    for (const dir of level) {
+    for (const [i, dir] of level.entries()) {
       if (++count > SCAN_DIRS) {
-        return;
+        return [...level.slice(i), ...next];
       }
-      let entries: fs.Dirent[] = [];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        // sin permiso, o ya no está
-      }
+      const entries = list(dir);
       if (visit(dir, entries.map((entry) => entry.name))) {
         next.push(...entries.filter((entry) => entry.isDirectory() && entry.name !== ".git" && !SCAN_SKIP.has(entry.name)).map((entry) => path.join(dir, entry.name)));
       }
     }
     level = next;
   }
+  return [];
 }
 
 // El nombre como lo entiende el sistema: macOS no distingue mayúsculas ni letras equivalentes («.huſky» es .husky)
 const sameName = (name: string) => (process.platform === "darwin" ? name.normalize("NFKC").toLowerCase() : name);
-const FILES = new Set([".gitmodules", "vipcode.json"]);
-const TREES = new Set([".husky", ".githooks"]);
+const GUARDED = new Set([".git", ".vipcode", ".gitmodules", "vipcode.json", ".husky", ".githooks"]);
 
 function guardedName(name: string): string | null {
   // Casi ninguno empieza así: no hace falta mirar más
@@ -138,15 +101,14 @@ function guardedName(name: string): string | null {
     return null;
   }
   const clean = sameName(name);
-  return clean === ".git" || clean === ".vipcode" || FILES.has(clean) || TREES.has(clean) ? clean : null;
+  return GUARDED.has(clean) ? clean : null;
 }
 
 // Lo que importa de un fichero de configuración de git: qué otros incluye, dónde están los hooks y la carpeta de trabajo
-export function readGitConfig(file: string): { includes: string[]; hooks: string[]; worktree: string } {
+function readGitConfig(file: string): { includes: string[]; hooks: string[]; worktree: string } {
   const found = { includes: [] as string[], hooks: [] as string[], worktree: "" };
   let section = "";
-  const text = (readBytes(file, MAX_FILE)?.toString("utf8") ?? "").replace(/\\\r?\n/g, "");
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of (readRegular(file) ?? "").replace(/\\\r?\n/g, "").split(/\r?\n/)) {
     let rest = line.trim();
     const header = /^\[\s*([\w.-]+)\s*(?:"(?:[^"\\]|\\.)*")?\s*\]/.exec(rest);
     if (header) {
@@ -154,11 +116,13 @@ export function readGitConfig(file: string): { includes: string[]; hooks: string
       rest = rest.slice(header[0].length).trim();
     }
     const pair = /^([\w-]+)\s*=\s*(.*)$/.exec(rest);
-    if (!pair) {
-      continue;
-    }
-    const key = `${section}.${pair[1].toLowerCase()}`;
-    const value = plainValue(pair[2]).replace(/^~(?=\/|$)/, os.homedir());
+    // Sin comillas, escapes ni comentarios
+    const value = [...(pair?.[2] ?? "").matchAll(/"((?:[^"\\]|\\.)*)"?|\\(.)|([^"\\#;]+)|[#;].*/g)]
+      .map(([, quoted, escaped, plain]) => quoted?.replace(/\\(.)/g, "$1") ?? escaped ?? plain ?? "")
+      .join("")
+      .trim()
+      .replace(/^~(?=\/|$)/, os.homedir());
+    const key = `${section}.${pair?.[1].toLowerCase()}`;
     if (value === "") {
       continue;
     }
@@ -173,149 +137,99 @@ export function readGitConfig(file: string): { includes: string[]; hooks: string
   return found;
 }
 
-// Sin comillas, escapes ni comentarios
-function plainValue(text: string): string {
-  let out = "";
-  let quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (char === "\\" && i + 1 < text.length) {
-      out += text[++i];
-    } else if (char === '"') {
-      quoted = !quoted;
-    } else if (!quoted && (char === "#" || char === ";")) {
-      break;
-    } else {
-      out += char;
-    }
-  }
-  return out.trim();
-}
-
-// Las carpetas de un repositorio con su propia configuración: la suya, las de sus submódulos y las de sus worktrees
-function gitHolders(gitDir: string): { holders: string[]; linked: string[] } {
-  const holders = [gitDir];
-  const modules = path.join(gitDir, "modules");
-  if (exists(modules)) {
-    walk(modules, (dir, names) => {
-      const found = names.includes("HEAD") && names.includes("config");
-      if (found) {
-        holders.push(dir);
-      }
-      return !found || exists(path.join(dir, "modules"));
-    });
-  }
-  const worktrees = path.join(gitDir, "worktrees");
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(worktrees);
-  } catch {
-    // no tiene
-  }
-  return { holders, linked: names.map((name) => path.join(worktrees, name)) };
-}
-
 export function emptyScene(): Scene {
-  return { things: new Map(), guards: new Map(), gitDirs: new Set(), places: new Set(), repos: [], pins: [], pointers: [], locked: [] };
+  return { things: new Map(), gitDirs: new Set(), unseen: new Set(), blind: new Set(), pins: [], pointers: [], locked: [] };
 }
 
-// Lo que hay ahora. Con «before» se vuelve a mirar también, primero, todo lo que ya se conocía
+// Lo que hay ahora. Con «before» se vuelve a mirar también todo lo que ya se conocía. No falla nunca: lo que no se puede mirar
+// queda en «blind»
 export function scanScene(policy: SandboxPolicy, before?: Scene): Scene {
   const scene = emptyScene();
-  const seen = new Set<string>();
+  try {
+    fill(scene, policy, before);
+  } catch {
+    // Algo que ha cambiado mientras se miraba, por ejemplo: a medias no se sabe qué proteger, así que todo
+    scene.blind.add(policy.root);
+    scene.locked.push(policy.root);
+  }
+  return scene;
+}
+
+function fill(scene: Scene, policy: SandboxPolicy, before?: Scene) {
+  const looked = new Set<string>();
   const writable = (file: string) => policy.writable.some((dir) => isInside(file, dir));
   // El sitio de los hooks según tu configuración de siempre: si es relativo, cambia con cada repositorio
   const config = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
   const always = [path.join(os.homedir(), ".gitconfig"), path.join(config, "git", "config")].flatMap((file) => readGitConfig(file).hooks);
 
-  const add = (thing: Thing, loose: boolean) => {
-    scene.things.set(thing.file, thing);
-    if (!scene.guards.has(thing.guard)) {
-      scene.guards.set(thing.guard, { parent: dirId(path.dirname(thing.guard)), loose });
+  // Sin permiso para mirar no se sabe lo que hay, y puede haberlo quitado el comando para que no se vea: se apunta la carpeta que
+  // no deja pasar, y los comandos siguientes no pueden tocarla
+  const blind = (file: string, err: unknown) => {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes((err as NodeJS.ErrnoException).code ?? "")) {
+      return;
+    }
+    for (let dir = file; writable(dir); dir = path.dirname(dir)) {
+      if (fs.existsSync(dir)) {
+        scene.blind.add(dir);
+        scene.locked.push(dir);
+        return;
+      }
+    }
+  };
+  const lstat = (file: string) => {
+    try {
+      return fs.lstatSync(file, { throwIfNoEntry: false });
+    } catch (err) {
+      blind(path.dirname(file), err);
+      return undefined;
+    }
+  };
+  const list = (dir: string) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      blind(dir, err);
+      return [];
     }
   };
 
-  // Lo que hay al otro lado de un enlace también se protege, si está donde se puede escribir
-  const follow = (link: string) => {
-    const target = realPath(link);
-    if (target !== link && writable(target) && !policy.open.includes(target)) {
-      scene.locked.push(target);
-      return target;
-    }
-    return "";
-  };
+  const put = (file: string, thing: Omit<Thing, "file" | "parent">, key = file) => scene.things.set(key, { ...thing, file, parent: dirId(path.dirname(file)) });
 
-  const addFile = (file: string, guard = file, owner?: string) => {
+  // Un fichero o una carpeta de hooks. De un enlace, también lo que hay al otro lado, si está donde se puede escribir
+  const add = (file: string, from: { owner?: string; place?: string }) => {
     const stat = lstat(file);
     if (!stat || scene.things.has(file)) {
       return;
     }
-    const mode = stat.mode & 0o777;
-    const base = { file, guard, id: idOf(stat), owner };
-    // Los enlaces, con lo que haya al otro lado: git los sigue
-    const data = readBytes(file, MAX_FILE);
-    const content = data ? hash(data) : `${stat.size} ${stat.ctimeMs}`;
     if (stat.isSymbolicLink()) {
-      const link = fs.readlinkSync(file);
-      add({ ...base, print: `enlace ${link} ${data ? content : ""}`, saved: { link, mode } }, true);
-      const target = follow(file);
-      if (target) {
-        addFile(target, undefined, owner);
+      put(file, { ...from, loose: true, print: `link ${fs.readlinkSync(file)}` });
+      const target = realPath(file);
+      if (target !== file && writable(target) && !policy.open.includes(target)) {
+        scene.locked.push(target);
+        add(target, from);
       }
+    } else if (stat.isDirectory()) {
+      put(file, { ...from, print: list(file).every((entry) => entry.name.endsWith(".sample")) ? "" : `dir ${idOf(stat)}` });
     } else {
-      add({ ...base, print: `${stat.isDirectory() ? "d" : mode & 0o111 ? "x" : "f"} ${content}`, saved: data ? { data, mode } : undefined }, false);
+      // Con la hora del último cambio, que no se puede falsear, no hace falta leerlo
+      put(file, { ...from, print: `${idOf(stat)} ${stat.mode} ${stat.size} ${stat.ctimeMs}` });
     }
   };
 
-  // Una carpeta de hooks, con lo que tenga dentro
-  const addTree = (dir: string, owner?: string) => {
-    const stat = lstat(dir);
-    if (!stat || scene.guards.has(dir)) {
-      return;
-    }
-    const files: string[] = [];
-    let more = false;
-    const list = (folder: string, depth: number) => {
-      let entries: fs.Dirent[] = [];
-      try {
-        entries = fs.readdirSync(folder, { withFileTypes: true });
-      } catch {
-        // no es una carpeta, o no se puede leer
-      }
-      for (const entry of entries) {
-        if (files.length >= MAX_TREE) {
-          more = true;
-          return;
+  // Las carpetas de un repositorio con su propia configuración: la suya, las de sus submódulos y las de sus worktrees
+  const gitHolders = (gitDir: string) => {
+    const holders = [gitDir];
+    const modules = path.join(gitDir, "modules");
+    if (lstat(modules)) {
+      walk(modules, list, (dir, names) => {
+        const found = names.includes("HEAD") && names.includes("config");
+        if (found) {
+          holders.push(dir);
         }
-        const file = path.join(folder, entry.name);
-        if (entry.isDirectory() && depth < 3) {
-          list(file, depth + 1);
-        } else if (!entry.name.endsWith(".sample")) {
-          files.push(file);
-        }
-      }
-    };
-    list(dir, 0);
-    if (stat.isSymbolicLink()) {
-      const link = fs.readlinkSync(dir);
-      const inside = files.map((file) => `${file} ${lstat(file)?.mode} ${hash(readBytes(file, MAX_FILE) ?? "")}`).join("\n");
-      add({ file: dir, guard: dir, id: idOf(stat), owner, print: `enlace ${link} ${hash(inside)}`, saved: { link, mode: 0 } }, true);
-      const target = follow(dir);
-      if (target) {
-        addTree(target, owner);
-      }
-      return;
+        return !found || names.includes("modules");
+      });
     }
-    scene.guards.set(dir, { parent: dirId(path.dirname(dir)), loose: false });
-    if (!stat.isDirectory()) {
-      addFile(dir, dir, owner);
-    } else if (more) {
-      // Demasiados para mirarlos uno a uno: se da por cambiada si lo hace la carpeta
-      add({ file: dir, guard: dir, id: idOf(stat), owner, print: `muchos ${idOf(stat)} ${stat.ctimeMs}` }, false);
-    }
-    for (const file of files) {
-      addFile(file, dir, owner);
-    }
+    return { holders, linked: list(path.join(gitDir, "worktrees")).map((entry) => path.join(gitDir, "worktrees", entry.name)) };
   };
 
   // Una carpeta interna de git, con lo que hace que git ejecute algo
@@ -337,28 +251,22 @@ export function scanScene(policy: SandboxPolicy, before?: Scene): Scene {
     }
     const { holders, linked } = gitHolders(gitDir);
     let shared: string[] = [];
-    scene.repos.push(gitDir);
     scene.pins.push(...parentsOf([...holders, ...linked].map((dir) => path.join(dir, "x"))).filter((dir) => isInside(dir, gitDir)));
     for (const dir of [...holders, ...linked]) {
       const owner = dirId(dir);
       const main = !linked.includes(dir);
       scene.gitDirs.add(owner);
-      for (const name of main ? ["config", "config.worktree", "commondir"] : ["commondir", "gitdir", "config.worktree"]) {
-        addFile(path.join(dir, name), undefined, owner);
+      for (const name of main ? ["config", "config.worktree", "commondir", "hooks"] : ["commondir", "gitdir", "config.worktree"]) {
+        add(path.join(dir, name), { owner });
       }
       // El perfil de macOS ya protege las que se llaman .git
       if (!/\/\.git(\/|$)/i.test(dir)) {
         scene.locked.push(...[...LOCKED_GIT_NAMES, ...(main ? [] : ["gitdir"])].map((name) => path.join(dir, name)));
       }
-      // Un «git rebase» a medias ejecuta los «exec» de su lista cuando sigues con él
+      // Un «git rebase» a medias ejecuta los «exec» de su lista cuando sigues con él. Cada uno por su lado, porque la va gastando
       const todo = path.join(dir, "rebase-merge", "git-rebase-todo");
-      const steps = readBytes(todo, MAX_FILE);
-      const exec = steps?.toString("latin1").match(/^\s*(x|exec)\s.*$/gm) ?? [];
-      if (exec.length > 0) {
-        add({ file: todo, guard: todo, id: idOf(fs.statSync(todo)), owner, exec, print: `rebase ${hash(steps!)}` }, true);
-      }
-      if (main) {
-        addTree(path.join(dir, "hooks"), owner);
+      for (const step of readRegular(todo)?.match(/^\s*(x|exec)\s.*$/gm) ?? []) {
+        put(todo, { owner, loose: true, print: step }, `${todo}\n${step}`);
       }
 
       let work = main ? top : path.dirname(readLine(path.join(dir, "gitdir")));
@@ -368,26 +276,18 @@ export function scanScene(policy: SandboxPolicy, before?: Scene): Scene {
         const found = readGitConfig(queue[i]);
         work = found.worktree && dir !== gitDir ? path.resolve(dir, found.worktree) : work;
         hooks.push(...found.hooks);
-        for (const file of found.includes.map(place).filter((one) => !queue.includes(one))) {
-          queue.push(file);
-          if (writable(file)) {
-            scene.locked.push(file);
-            addFile(file, undefined, owner);
-          }
-        }
+        queue.push(...found.includes.map(place).filter((one) => !queue.includes(one)));
       }
       shared = dir === gitDir ? hooks : shared;
-      for (const folder of hooks.map((one) => place(path.resolve(work, one))).filter((one) => writable(one) && !policy.open.includes(one))) {
-        scene.locked.push(folder);
-        addTree(folder, owner);
+      const used = [...queue.slice(main ? 2 : 1), ...hooks.map((one) => place(path.resolve(work, one)))];
+      for (const file of used.filter((one) => writable(one) && !policy.open.includes(one))) {
+        scene.locked.push(file);
+        add(file, { owner });
       }
       // «git status» entra en los submódulos, y el comando puede apuntar uno nuevo en el índice, en cualquier carpeta
       if (!before || before.gitDirs.has(owner)) {
-        for (const link of gitLinks(path.join(dir, "index"))) {
-          const folder = path.join(work, link.name);
-          if (link.raw) {
-            addRaw(Buffer.concat([Buffer.from(`${work}/`), link.raw, Buffer.from("/.git")]), path.join(folder, ".git"));
-          } else if (lstat(path.join(folder, ".git")) && writable(folder) && realPath(folder) === folder) {
+        for (const folder of gitLinks(path.join(dir, "index")).map((link) => path.join(work, link.name))) {
+          if (writable(folder) && lstat(path.join(folder, ".git")) && realPath(folder) === folder) {
             look(folder);
           }
         }
@@ -395,77 +295,38 @@ export function scanScene(policy: SandboxPolicy, before?: Scene): Scene {
     }
   };
 
-  // Un submódulo con un nombre que no es UTF-8 (en Linux se puede): solo se mira si su .git es el de antes
-  const addRaw = (raw: Buffer, file: string) => {
-    const stat = lstat(raw);
-    if (stat && writable(file)) {
-      add({ file, guard: file, raw, id: idOf(stat), print: `raro ${idOf(stat)}` }, true);
-    }
-  };
-
   const addGit = (entry: string, dir: string) => {
     const stat = lstat(entry);
-    if (!stat) {
-      return;
-    }
-    const base = { file: entry, guard: entry, id: idOf(stat) };
-    if (stat.isDirectory()) {
+    if (stat?.isDirectory()) {
       // Sin HEAD no es un repositorio: git no la usa (y así son las que se ponen en Linux para que no se cree otra)
-      if (exists(path.join(entry, "HEAD"))) {
-        add({ ...base, git: base.id, print: `repositorio ${base.id}` }, false);
+      if (lstat(path.join(entry, "HEAD"))) {
+        put(entry, { place: dir, loose: true, print: idOf(stat) });
         addGitDir(entry, dir);
       }
-      return;
-    }
-    let target = "";
-    if (stat.isSymbolicLink()) {
-      const link = fs.readlinkSync(entry);
-      target = realPath(path.resolve(dir, link));
-      add({ ...base, git: dirId(target), print: `enlace ${link} ${dirId(target)}`, saved: { link, mode: 0 } }, true);
-    } else {
-      const data = readBytes(entry, 65536);
-      const pointer = /^gitdir:\s*(.+)$/m.exec(data?.toString("utf8") ?? "");
-      target = pointer ? realPath(path.resolve(dir, pointer[1].trim())) : "";
-      add({ ...base, git: target && dirId(target), print: `puntero ${data ? hash(data) : ""} ${target && dirId(target)}`, saved: data ? { data, mode: stat.mode & 0o777 } : undefined }, false);
-    }
-    scene.pointers.push(entry);
-    if (target) {
-      addGitDir(target, dir);
+    } else if (stat) {
+      const link = stat.isSymbolicLink() ? fs.readlinkSync(entry) : (/^gitdir:\s*(.+)$/m.exec(readRegular(entry) ?? "")?.[1].trim() ?? "");
+      const target = link && realPath(path.resolve(dir, link));
+      // Uno que no lleva a ningún repositorio no cuenta hasta que lo haya
+      if (target && dirId(target)) {
+        put(entry, { place: dir, loose: true, print: `${link} ${dirId(target)}` });
+        addGitDir(target, dir);
+      }
+      scene.pointers.push(entry);
     }
   };
 
-  const look = (dir: string, names?: string[]) => {
-    if (seen.has(dir)) {
+  const look = (dir: string, names = list(dir).map((entry) => entry.name)) => {
+    if (looked.has(dir)) {
       return;
     }
-    seen.add(dir);
-    if (!names) {
-      try {
-        names = fs.readdirSync(dir);
-      } catch {
-        return;
-      }
-    }
+    looked.add(dir);
     for (const name of names) {
       const kind = guardedName(name);
-      if (!kind) {
-        continue;
-      }
       const file = path.join(dir, name);
-      scene.places.add(dir);
       if (kind === ".git") {
         addGit(file, dir);
-      } else if (kind === ".vipcode") {
-        // Si es un enlace, él mismo: es lo que se aparta
-        if (lstat(file)?.isSymbolicLink()) {
-          addTree(file);
-        } else {
-          addFile(path.join(file, "config.json"));
-        }
-      } else if (TREES.has(kind)) {
-        addTree(file);
-      } else {
-        addFile(file);
+      } else if (kind) {
+        add(kind === ".vipcode" && !lstat(file)?.isSymbolicLink() ? path.join(file, "config.json") : file, { place: dir });
       }
     }
   };
@@ -473,204 +334,165 @@ export function scanScene(policy: SandboxPolicy, before?: Scene): Scene {
   for (const dir of policy.gitDirs) {
     addGitDir(dir, path.basename(dir) === ".git" ? path.dirname(dir) : policy.repo);
   }
-  // El del proyecto puede estar en una carpeta de más arriba, y lo que se movió fuera del alcance del recorrido se sigue mirando
-  for (const dir of [...(policy.repo ? [policy.repo] : []), ...(before?.places ?? [])]) {
+  // El repositorio del proyecto puede estar en una carpeta de más arriba, y lo que ya se conocía se sigue mirando aunque el recorrido
+  // no llegue
+  const known = [...(before?.things.values() ?? [])].flatMap((thing) => thing.place ?? []);
+  for (const dir of new Set([...(policy.repo ? [policy.repo] : []), ...known])) {
     if (realPath(dir) === dir) {
       look(dir);
     }
   }
   for (const start of policy.open) {
-    walk(start, (dir, names) => {
+    const left = walk(start, list, (dir, names) => {
       look(dir, names);
       return true;
     });
+    left.forEach((dir) => scene.unseen.add(dir));
   }
-  return scene;
 }
 
-export interface SetAside {
-  file: string;
-  // Se ha vuelto a dejar lo de antes
-  restored: boolean;
-  // No se ha podido: sigue ahí
-  failed: boolean;
-}
-
-// Aparta lo que ha aparecido o cambiado. Lo que ya estaba y sigue en su misma carpeta no lo ha podido cambiar el comando (el
-// aislamiento no le deja): lo has cambiado tú mientras tanto, y no se toca. Mover la carpeta en la que está tampoco es
-// cambiarlo. «open»: tus carpetas, que no se apartan nunca enteras
-export function settle(before: Scene, now: Scene, open: string[]): SetAside[] {
-  const key = (scene: Scene, thing: Thing) => `${thing.id} ${thing.print} ${scene.guards.get(thing.guard)?.parent} ${path.basename(thing.guard)}`;
-  const known = new Set([...before.things.values()].map((thing) => key(before, thing)));
-  // Donde un repositorio busca los hooks o parte de su configuración: moviendo ahí una carpeta se ponen en marcha
+// Lo que ha aparecido o cambiado y el aislamiento no protegía
+export function changes(before: Scene, now: Scene): string[] {
+  // Mover la carpeta en la que está no es cambiarlo…
+  const same = (thing: Thing) => `${thing.print} ${thing.parent} ${path.basename(thing.file)}`;
+  const known = new Set([...before.things.values()].map(same));
+  // …salvo que así acabe donde un repositorio busca los hooks o parte de su configuración
   const used = new Set(now.locked);
-  const steps = new Set([...before.things.values()].flatMap((thing) => thing.exec ?? []));
-  const result: SetAside[] = [];
-  const gone: string[] = [];
-  for (const thing of [...now.things.values()].sort((a, b) => a.file.length - b.file.length)) {
-    const old = before.things.get(thing.file);
-    if (old?.print === thing.print || (known.has(key(now, thing)) && !used.has(thing.guard)) || gone.some((dir) => isInside(thing.file, dir))) {
-      continue;
-    }
-    // Un .git que no lleva a ningún repositorio: si lo acaba siendo, cambia
-    if (thing.git === "") {
-      continue;
-    }
-    // Un rebase que ya estaba a medias va gastando su lista
-    if (thing.exec?.every((step) => steps.has(step))) {
-      continue;
-    }
-    // Es de un repositorio nuevo: lo que se aparta es su .git
-    if (thing.owner !== undefined && !before.gitDirs.has(thing.owner)) {
-      continue;
-    }
-    // Un .git que ahora lleva a otro repositorio se aparta siempre: aunque él no se haya tocado, puede haber aparecido el otro
-    const guard = before.guards.get(thing.guard);
-    if (thing.git === undefined && guard && !guard.loose && guard.parent !== "" && guard.parent === dirId(path.dirname(thing.guard))) {
-      continue;
-    }
-    // Una carpeta de hooks nueva, entera
-    const folder = !guard && thing.guard !== thing.file && !open.some((dir) => isInside(dir, thing.guard)) ? lstat(thing.guard) : undefined;
-    const target = folder ? { file: thing.guard, guard: thing.guard, id: idOf(folder), print: "" } : thing;
-    const done = setAside(target, old);
-    if (done) {
-      result.push(done);
-      gone.push(target.file);
-    }
-  }
-  return result;
+  // Lo que hay en una carpeta a la que antes no se había llegado podía estar ya
+  const unseen = (dir: string): boolean => before.unseen.has(dir) || (path.dirname(dir) !== dir && unseen(path.dirname(dir)));
+  const found = [...now.things].filter(([key, thing]) => {
+    const old = before.things.get(key);
+    return !(
+      thing.print === "" ||
+      old?.print === thing.print ||
+      // Ya estaba y sigue en su carpeta: el comando no ha podido, lo has cambiado tú
+      (old && !old.loose && old.parent === thing.parent) ||
+      (known.has(same(thing)) && !used.has(thing.file)) ||
+      // De un repositorio nuevo: basta con nombrar su .git
+      (thing.owner !== undefined && !before.gitDirs.has(thing.owner)) ||
+      (before.unseen.size > 0 && thing.place !== undefined && unseen(thing.place))
+    );
+  });
+  return [...new Set(found.map(([, thing]) => thing.file))];
 }
 
-function setAside(thing: Thing, old: Thing | undefined): SetAside | null {
-  const { file } = thing;
-  const dir = path.dirname(file);
-  // Por un enlace se llegaría a otra carpeta tuya, y ahí no se toca nada (git tampoco pasa por él)
-  if (!thing.raw && realPath(dir) !== dir) {
-    return null;
-  }
-  const from = thing.raw ?? file;
-  const name = (n: number) => `${ASIDE}${n > 1 ? `-${n}` : ""}`;
-  const to = (n: number) => (thing.raw ? Buffer.concat([thing.raw, Buffer.from(name(n))]) : `${file}${name(n)}`);
-  let n = 1;
-  while (n < 100 && lstat(to(n))) {
-    n++;
-  }
-  const move = () => {
-    fs.renameSync(from, to(n));
-    // Lo han cambiado por otra cosa justo ahora: se deja como estaba, y se verá la próxima vez
-    const moved = lstat(to(n));
-    if (moved && idOf(moved) !== thing.id) {
-      fs.renameSync(to(n), from);
-      return false;
-    }
-    return true;
-  };
-  try {
-    let moved = false;
-    try {
-      moved = move();
-    } catch {
-      // Una carpeta a la que el comando le ha quitado el permiso de escritura
-      fs.chmodSync(dir, 0o700 | (fs.statSync(dir).mode & 0o777));
-      moved = move();
-    }
-    if (!moved) {
-      return { file, restored: false, failed: true };
-    }
-  } catch {
-    return { file, restored: false, failed: true };
-  }
-  let restored = false;
-  try {
-    if (old?.saved?.link !== undefined && old.saved.link !== thing.saved?.link) {
-      fs.symlinkSync(old.saved.link, file);
-      restored = true;
-    } else if (old?.saved?.data) {
-      fs.writeFileSync(file, old.saved.data, { flag: "wx", mode: old.saved.mode });
-      restored = true;
-    }
-  } catch {
-    // Se queda sin él: peor sería dejar el del comando
-  }
-  return { file, restored, failed: false };
-}
-
-// Para el usuario y para el modelo
-export function asideText(found: SetAside[], root: string): string {
-  const names = (list: SetAside[]) => joinList(list.slice(0, 5).map((one) => showLine(path.relative(root, one.file) || one.file))) + (list.length > 5 ? "…" : "");
-  const done = found.filter((one) => !one.failed);
-  const failed = found.filter((one) => one.failed);
-  return [
-    done.length > 0
-      ? t`[Aislamiento] Un comando aislado ha creado o cambiado ${names(done)}, con lo que git o vipcode ejecutarían programas sin aislar. Lo he apartado: está al lado, con «${ASIDE}» al final del nombre.${done.some((one) => one.restored) ? t(" He vuelto a poner lo que había.") : ""} Si hace falta de verdad, repite ese comando con sandbox: false.`
-      : "",
-    failed.length > 0 ? t`[Aislamiento] OJO: un comando aislado ha creado o cambiado ${names(failed)}, con lo que git o vipcode ejecutarían programas sin aislar, y no he podido apartarlo. Míralo antes de usar git en esa carpeta.` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
+const names = (files: string[], root: string) => joinList(files.slice(0, 5).map((file) => showLine(path.relative(root, file) || file))) + (files.length > 5 ? "…" : "");
 
 interface Watch {
   policy: SandboxPolicy;
   scene: Scene;
-  running: number;
-  found: SetAside[];
-  notice?: (text: string) => void;
+  // Los comandos aislados en marcha, con lo que hay que contarle al modelo de cada uno
+  running: Set<{ notice?: (text: string) => void; notes: string[] }>;
+  // Lo que has aprobado y va sin aislar, mientras dura
+  approved: number;
 }
 const watches = new Map<string, Watch>();
+// Todo lo que ha aparecido o cambiado así en esta sesión, con su proyecto: git no se usa sin preguntar mientras siga ahí
+const doubts = new Map<string, string>();
 
 function check(watch: Watch) {
-  let now = scanScene(watch.policy, watch.scene);
-  const found = settle(watch.scene, now, watch.policy.open);
-  if (found.length > 0) {
-    now = scanScene(watch.policy, watch.scene);
-    watch.found.push(...found);
-    watch.notice?.(asideText(found, watch.policy.root));
-  }
+  const { policy, scene } = watch;
+  const now = scanScene(policy, scene);
   watch.scene = now;
+  const found = changes(scene, now);
+  const blind = [...now.blind].filter((dir) => !scene.blind.has(dir));
+  for (const file of [...found, ...blind]) {
+    doubts.set(file, policy.root);
+  }
+  // Con algo aprobado en marcha no se sabe de quién es, y de eso no se avisa: solo se pregunta antes de usar git
+  if (found.length + blind.length === 0 || watch.approved > 0) {
+    return;
+  }
+  const text = [
+    found.length > 0 ? t`[Aislamiento] Mientras se ejecutaba un comando aislado ha aparecido o cambiado ${names(found, policy.root)}: con eso, git o vipcode podrían ejecutar programas fuera del aislamiento. No lo he tocado. Si no sabes de dónde sale, míralo antes de usar git ahí.` : "",
+    blind.length > 0 ? t`[Aislamiento] No tengo permiso para mirar ${names(blind, policy.root)}, así que no sé si un comando aislado ha dejado ahí algo que git o vipcode ejecutarían. Míralo antes de usar git ahí.` : "",
+  ].filter(Boolean).join("\n");
+  watch.running.forEach((one) => one.notes.push(text));
+  new Set([...watch.running].map((one) => one.notice)).forEach((notice) => notice?.(text));
 }
 
-// Antes de lanzar un comando aislado: apunta lo que hay. «end», al terminar, devuelve lo que se ha apartado
-export function startWatch(policy: SandboxPolicy, notice?: (text: string) => void): { scene: Scene; end: () => SetAside[] } {
+// Antes de lanzar un comando aislado: apunta lo que hay. «end», al terminar, devuelve lo que hay que contarle al modelo
+export function startWatch(policy: SandboxPolicy, notice?: (text: string) => void): { scene: Scene; end: () => string[] } {
   const key = JSON.stringify([policy.root, policy.open]);
-  let watch = watches.get(key);
-  if (watch) {
-    check(watch);
-  } else {
-    watch = { policy, scene: scanScene(policy), running: 0, found: [] };
-    watches.set(key, watch);
+  const known = watches.get(key);
+  if (known) {
+    check(known);
   }
-  const current = watch;
-  current.running++;
-  current.notice = notice ?? current.notice;
-  let ended = false;
+  const watch = known ?? { policy, scene: scanScene(policy), running: new Set(), approved: 0 };
+  watches.set(key, watch);
+  const one = { notice, notes: [] as string[] };
+  watch.running.add(one);
   return {
-    scene: current.scene,
+    scene: watch.scene,
     end: () => {
-      if (ended) {
-        return [];
-      }
-      ended = true;
-      try {
-        check(current);
-      } finally {
-        if (--current.running === 0) {
+      if (watch.running.has(one)) {
+        check(watch);
+        watch.running.delete(one);
+        if (watch.running.size === 0) {
           watches.delete(key);
         }
       }
-      return current.found.splice(0);
+      return one.notes;
     },
   };
 }
 
-// Antes de cualquier git que lance vipcode, y de cualquier comando sin aislar: con uno aislado en segundo plano, puede haber
-// algo preparado. Si no hay ninguno en marcha no hace nada
+// Con algún comando aislado en marcha (en segundo plano), mira ya si hay algo nuevo
 export function checkIsolated() {
-  for (const watch of watches.values()) {
-    try {
-      check(watch);
-    } catch {
-      // una carpeta que ya no está, por ejemplo: no puede impedir lo que se iba a hacer
+  watches.forEach(check);
+}
+
+// Algo que has aprobado y va sin aislar: un comando o una edición. Lo que cambie mientras tanto no es para avisar
+export function approved<T>(run: () => T): T {
+  checkIsolated();
+  const result = run();
+  accept();
+  return result;
+}
+
+export function approvedChild(child: ChildProcess): void {
+  const mine = [...watches.values()];
+  mine.forEach((watch) => watch.approved++);
+  let ended = false;
+  const done = () => {
+    if (!ended) {
+      ended = true;
+      mine.forEach((watch) => watch.approved--);
+      accept(mine);
     }
+  };
+  child.once("exit", done);
+  child.once("error", done);
+}
+
+function accept(list = [...watches.values()]) {
+  for (const watch of list) {
+    watch.scene = scanScene(watch.policy, watch.scene);
   }
+}
+
+function doubtful(folder: string): string[] {
+  const dir = realPath(folder);
+  return [...doubts].filter(([, root]) => isInside(root, dir) || isInside(dir, root)).map(([file]) => file);
+}
+
+// Lo de «doubts» que sigue ahí y es de esta carpeta, para preguntar antes de usar git en ella, o null
+export function doubtsIn(folder: string): string | null {
+  checkIsolated();
+  const found = doubtful(folder).filter(remains);
+  return found.length > 0 ? t`${names(found, realPath(folder))} ha aparecido o cambiado con un comando aislado en marcha` : null;
+}
+
+function remains(file: string): boolean {
+  try {
+    return fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    // Sin permiso para verlo, sigue la duda
+    return true;
+  }
+}
+
+// Has dicho que sigas: no se vuelve a preguntar por lo mismo
+export function settleDoubts(folder: string) {
+  doubtful(folder).forEach((file) => doubts.delete(file));
 }

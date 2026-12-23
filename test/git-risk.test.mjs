@@ -32,6 +32,10 @@ const { evaluate, gitCommandRisk } = await import("../dist/permissions.js");
 const { Snapshots } = await import("../dist/snapshot.js");
 const { gitSafetyEnv } = await import("../dist/tools.js");
 const { runHooks } = await import("../dist/hooks.js");
+const { expandCommand } = await import("../dist/commands.js");
+const { startWatch } = await import("../dist/sandbox-guard.js");
+const { sandboxPolicy } = await import("../dist/sandbox-policy.js");
+const { sandboxSettings } = await import("../dist/sandbox-config.js");
 const trust = await import("../dist/trust.js");
 
 const slash = (file) => file.replace(/\\/g, "/");
@@ -878,6 +882,34 @@ test("seguridad: las instantáneas no ejecutan nada de un repositorio metido en 
   }
 });
 
+test("/undo no toca un repositorio que ha aparecido (ni lo que se llama igual en su carpeta), sigue con lo demás y lo dice", async () => {
+  const dir = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  const put = (name, text) => (fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }), fs.writeFileSync(path.join(dir, name), text));
+  const read = (name) => fs.readFileSync(path.join(dir, name), "utf8");
+  put("b.txt", "uno\n");
+  put("sub/a.txt", "lo de antes\n");
+  const snapshots = new Snapshots(dir, true);
+  const first = await snapshots.track();
+  // Un mensaje borra una carpeta; en el siguiente aparece ahí un repositorio con un fichero que se llama igual
+  fs.rmSync(path.join(dir, "sub"), { recursive: true });
+  const second = await snapshots.track();
+  put("b.txt", "dos\n");
+  const sub = repo(path.join(dir, "sub"));
+  const third = await snapshots.track();
+  put("sub/a.txt", "mi trabajo\n");
+  const intact = () => assert.deepEqual([read("sub/a.txt"), git(sub, "log", "--format=%s")], ["mi trabajo\n", "uno\n"]);
+  assert.deepEqual(await snapshots.revert(second, third), { files: ["b.txt"], kept: ["sub/"] });
+  assert.equal(read("b.txt"), "uno\n");
+  intact();
+  assert.deepEqual(await snapshots.revert(first, second), { files: [], kept: ["sub/a.txt"] });
+  intact();
+  assert.deepEqual((await snapshots.revert(third, second)).files, ["b.txt"]);
+  // Y sin instantánea del final, lo mismo
+  assert.deepEqual(await snapshots.restore(first), ["b.txt"]);
+  assert.equal(read("b.txt"), "uno\n");
+  intact();
+});
+
 test("seguridad: un hook tuyo con git no se ejecuta en un repositorio que ejecuta programas hasta que confías en la carpeta", async () => {
   const mark = marker();
   const dir = repo();
@@ -910,6 +942,100 @@ test("seguridad: /commit avisa antes de mirar si el que ejecuta programas es un 
   await app.handleCommand("/commit Cambia algo", { info() {}, error() {}, block() {}, notice: (text) => notices.push(text), select: async () => false });
   assert.match(notices.join("\n"), /puede ejecutar programas \(sub: filter\.x\.clean\)/);
   assert.ok(!mark.ran());
+});
+
+// Lo que hace un comando en segundo plano mientras contestas o la IA piensa: un repositorio que ejecuta programas, apuntado en el índice
+function plant(dir, mark) {
+  const sub = repo(path.join(dir, "nuevo"));
+  configure(sub, `[core]\n\tfsmonitor = ${mark.command}`);
+  git(dir, "update-index", "--add", "--cacheinfo", `160000,${git(sub, "rev-parse", "HEAD").trim()},nuevo`);
+  mark.ran();
+}
+
+test("seguridad: /commit vuelve a mirar justo antes de git add, por si algo ha cambiado mientras contestabas", async () => {
+  const mark = marker();
+  const dir = repo();
+  change(dir);
+  const app = makeApp(dir, { keyless: false });
+  const asked = [];
+  const select = async (title) => {
+    asked.push(title);
+    if (asked.length === 1) {
+      plant(dir, mark);
+      return true;
+    }
+    return false;
+  };
+  const notices = [];
+  await app.handleCommand("/commit Cambia algo", { info() {}, error() {}, block() {}, notice: (text) => notices.push(text), select });
+  assert.equal(asked.length, 2);
+  assert.match(notices.join("\n"), /puede ejecutar programas \(nuevo: core\.fsmonitor\)/);
+  assert.ok(!mark.ran());
+  assert.equal(git(dir, "log", "--format=%s"), "uno\n");
+});
+
+test("seguridad: /commit pregunta por unos hooks que han aparecido con un comando aislado en marcha, aunque te fíes de la carpeta", { skip: process.platform === "win32" && "en Windows no hay aislamiento" }, async () => {
+  for (const go of [false, true]) {
+    const mark = marker();
+    const dir = repo();
+    configure(dir, "[core]\n\thooksPath = .husky");
+    trust.trustProject(dir, undefined, { git: true });
+    change(dir);
+    git(dir, "add", "a.txt");
+    const watch = startWatch(sandboxPolicy(sandboxSettings(true), dir, path.join(shared.dir, "t")));
+    // Aparecen mientras la IA piensa el mensaje
+    const ai = await startMock(() => {
+      fs.mkdirSync(path.join(dir, ".husky"), { recursive: true });
+      fs.copyFileSync(mark.script, path.join(dir, ".husky", "pre-commit"));
+      return { text: "Cambia a.txt" };
+    });
+    const app = makeApp(dir, { keyless: false, providers: [provider("p", ai.url, ["m"])] });
+    const asked = [];
+    const notices = [];
+    const select = async (title, items) => {
+      asked.push(title);
+      return /Sigo/.test(title) ? go : items[0].value;
+    };
+    await app.handleCommand("/commit", { info() {}, error() {}, block() {}, notice: (text) => notices.push(text), select });
+    watch.end();
+    await ai.close();
+    assert.deepEqual(asked, ["¿Hago el commit con este mensaje?", "¿Sigo con el commit?"]);
+    assert.match(notices.join("\n"), /\.husky`? ha aparecido o cambiado con un comando aislado en marcha/);
+    assert.equal(mark.ran(), go);
+    assert.equal(git(dir, "log", "--format=%s"), go ? "Cambia a.txt\nuno\n" : "uno\n");
+  }
+});
+
+test("seguridad: /review no ejecuta nada de un repositorio que aparece mientras el modelo revisa", async () => {
+  const mark = marker();
+  const dir = repo();
+  change(dir);
+  const ai = await startMock(() => {
+    if (!fs.existsSync(path.join(dir, "nuevo"))) {
+      plant(dir, mark);
+    }
+    return { text: "SIN FALLOS" };
+  });
+  const app = makeApp(dir, { keyless: false, providers: [provider("p", ai.url, ["m"])] });
+  const errors = [];
+  await app.handleCommand("/review", { info() {}, block() {}, notice() {}, error: (text) => errors.push(text), select: async () => false }).then((result) => result?.run && app.runPrompt(result.run.input, result.run.options));
+  assert.ok(fs.existsSync(path.join(dir, "nuevo")));
+  assert.ok(!mark.ran());
+  await ai.close();
+});
+
+test("seguridad: el !`git…` de un comando tuyo no se ejecuta en un repositorio que ejecuta programas", async () => {
+  const mark = marker();
+  const dir = repo();
+  const command = { name: "estado", template: "Mira:\n!`git status --short`\n!`echo hola`" };
+  assert.match(await expandCommand(command, "", dir), /^Mira:\n(\(sin salida\))?\nhola$/);
+  hook(dir, mark);
+  stale(dir);
+  assert.match(await expandCommand(command, "", dir), /^Mira:\n\(no ejecutado: usa git.*hook post-index-change.*vipcode trust»\)\nhola$/);
+  assert.ok(!mark.ran());
+  trust.trustProject(dir, undefined, { git: true });
+  assert.doesNotMatch(await expandCommand(command, "", dir), /no ejecutado/);
+  assert.ok(mark.ran());
 });
 
 test.after(() => mock.close());

@@ -7,7 +7,7 @@ import { t } from "./i18n.js";
 import { retiredInterface } from "./interfaces.js";
 import { CONFIG_PATH, HOME_DIR, ensureHomeDir, isDataDir, writeFileAtomic } from "./paths.js";
 import { type SandboxConfig, stricterSandbox } from "./sandbox-config.js";
-import { readRegular } from "./readfile.js";
+import { parseJson, readRegular } from "./readfile.js";
 import { projectTrust } from "./trust.js";
 
 export { CONFIG_PATH, HOME_DIR, SESSIONS_DIR, STATE_PATH } from "./paths.js";
@@ -510,22 +510,25 @@ export function jsonProblem(err: unknown): string {
   return position ? t`no es JSON válido (carácter ${Number(position[1]) + 1})` : t("no es JSON válido");
 }
 
+// Un error tuyo al escribir la configuración, no de vipcode: se dice qué pasa, sin la traza
+export class ConfigError extends Error {}
+
 function readJson(file: string, fromProject = false): Record<string, unknown> {
   let text: string;
   try {
     // La del proyecto puede no ser un fichero de verdad (trust.ts ya lo ha mirado, pero puede haber cambiado)
     text = fromProject ? (readRegular(file) ?? "") : fs.readFileSync(file, "utf8");
   } catch (err) {
-    throw new Error(t`No se pudo leer ${file}: ${(err as Error).message}`);
+    throw new ConfigError(t`No se pudo leer ${file}: ${(err as Error).message}`);
   }
   let data: unknown;
   try {
-    data = JSON.parse(text);
+    data = parseJson(text);
   } catch (err) {
-    throw new Error(t`No se pudo leer ${file}: ${jsonProblem(err)}`);
+    throw new ConfigError(t`No se pudo leer ${file}: ${jsonProblem(err)}`);
   }
   if (!isObject(data)) {
-    throw new Error(t`No se pudo leer ${file}: no es un objeto JSON`);
+    throw new ConfigError(t`No se pudo leer ${file}: no es un objeto JSON`);
   }
   return data;
 }

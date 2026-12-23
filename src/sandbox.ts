@@ -5,10 +5,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { bwrapPlan, findBwrap } from "./bubblewrap.js";
+import { debugLog } from "./debug.js";
 import { msg, t } from "./i18n.js";
 import { realPath } from "./permissions.js";
+import { atExit } from "./process.js";
 import { type SandboxSettings, sandboxSettings } from "./sandbox-config.js";
-import { type Scene, type SetAside, asideText, checkIsolated, emptyScene, startWatch } from "./sandbox-guard.js";
+import { type Scene, approvedChild, checkIsolated, emptyScene, startWatch } from "./sandbox-guard.js";
 import { type SandboxPolicy, sandboxCacheDir, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
 import { SANDBOX_EXEC, seatbeltArgs } from "./seatbelt.js";
 import type { Shell } from "./shell.js";
@@ -48,7 +50,10 @@ function sessionDirs(): { dir: string; tmp: string; empty: string } {
     session = { dir, tmp: path.join(dir, "t"), empty: path.join(dir, "vacio") };
     fs.mkdirSync(session.tmp, { mode: 0o700 });
     fs.writeFileSync(session.empty, "", { mode: 0o400 });
-    process.once("exit", () => removeAway(dir, (away) => fs.rmSync(away, { recursive: true, force: true })));
+    atExit(() => {
+      removePlaceholders();
+      removeAway(dir, (away) => fs.rmSync(away, { recursive: true, force: true }));
+    });
   }
   return session;
 }
@@ -101,16 +106,20 @@ function enter(wrapped: Wrapped) {
 function leave() {
   active--;
   if (active === 0) {
-    for (const dir of pending) {
-      try {
-        // Solo si sigue vacía: rmdir no borra nada más
-        fs.rmdirSync(dir);
-      } catch {
-        // ya no está, o tiene algo
-      }
-    }
-    pending.clear();
+    removePlaceholders();
   }
+}
+
+function removePlaceholders() {
+  for (const dir of pending) {
+    try {
+      // Solo si sigue vacía: rmdir no borra nada más
+      fs.rmdirSync(dir);
+    } catch {
+      // ya no está, o tiene algo
+    }
+  }
+  pending.clear();
 }
 
 const APPARMOR = msg("En Ubuntu 24.04: sudo apt install apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict");
@@ -213,12 +222,12 @@ const PLAIN: Isolation = {
     checkIsolated();
     return { file: shell.file, args: shell.args(command), env };
   },
-  started: () => {},
+  started: approvedChild,
   note: () => "",
 };
 
 // Cómo se ejecuta un comando del agente. «outside»: lo ha pedido fuera del aislamiento, y eso lo decides siempre tú. «notice»
-// es para contarte a ti lo que se haya apartado
+// es para avisarte de lo que haya aparecido mientras tanto y git podría ejecutar
 export function isolate(config: unknown, root: string, outside: boolean, notice?: (text: string) => void): Isolation {
   const settings = sandboxSettings(config);
   if (!settings.enabled) {
@@ -235,7 +244,7 @@ export function isolate(config: unknown, root: string, outside: boolean, notice?
   const { policy } = ready;
   let wrapped: Wrapped | null = null;
   let watch: ReturnType<typeof startWatch> | null = null;
-  let found: SetAside[] = [];
+  const notes: string[] = [];
   return {
     ...PLAIN,
     label: t("(aislado) "),
@@ -257,9 +266,14 @@ export function isolate(config: unknown, root: string, outside: boolean, notice?
       const done = () => {
         if (!left) {
           left = true;
-          found = watch!.end();
           leave();
           removeAway(current.tmp, (away) => fs.rm(away, { recursive: true, force: true }, () => {}));
+          try {
+            notes.push(...watch!.end());
+          } catch (err) {
+            // Aquí nadie recoge los errores: mirar lo que ha dejado un comando no puede cerrar vipcode
+            debugLog("sandbox end", String(err));
+          }
         }
       };
       child.once("exit", done);
@@ -268,10 +282,6 @@ export function isolate(config: unknown, root: string, outside: boolean, notice?
     note(code, text) {
       // Avisos de programas que siguen igual: el «git» de macOS, que no puede guardar una caché suya, y pnpm sin tu .npmrc
       const output = text.replace(/^.*(xcrun_db|\bWARN\b).*$/gm, "");
-      const notes: string[] = [];
-      if (found.length > 0) {
-        notes.push(asideText(found, policy.root));
-      }
       if (code === 0 ? DENIED_LINE.test(output) : DENIED.test(output) || (settings.network !== true && DENIED_NETWORK.test(output))) {
         notes.push(
           t`[Aislamiento] Parece que ha fallado porque los comandos van aislados: escriben solo en el proyecto y en temporales, no leen secretos (~/.ssh, ~/.npmrc…), no cambian .git/config ni los hooks y van ${networkText(settings)}. No lo repitas igual: hazlo sin salir de ahí o, si hace falta de verdad, repítelo con sandbox: false y se le preguntará al usuario.`,
