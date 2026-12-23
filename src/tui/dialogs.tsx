@@ -3,6 +3,8 @@
 import { Box, Text, useInput, usePaste } from "ink";
 import React, { useMemo, useRef, useState } from "react";
 import type { SelectItem } from "../app-types.js";
+import { msg, t } from "../i18n.js";
+import { type PermissionAnswer, permissionAnswer, permissionKey } from "../permission-keys.js";
 import { type PermissionReply, type PermissionRequest, suggestPattern } from "../permissions.js";
 import { showControl, stripControl } from "../sanitize.js";
 import { colorPreview } from "../ui.js";
@@ -10,20 +12,17 @@ import { type EditorState, EMPTY, backspace, deleteWordBack, insert, moveLeft, m
 import { look } from "./theme.js";
 
 const KIND_LABEL: Record<string, string> = {
-  write: "ediciones de ficheros",
-  bash: "comandos",
-  web: "accesos a internet",
-  mcp: "herramientas MCP",
-  secrets: "ficheros con secretos",
+  write: msg("ediciones de ficheros"),
+  bash: msg("comandos"),
+  web: msg("accesos a internet"),
+  mcp: msg("herramientas MCP"),
+  secrets: msg("ficheros con secretos"),
 };
 
 interface Option {
-  key: string;
+  answer: PermissionAnswer;
   label: string;
 }
-
-// Respuestas escritas enteras en el diálogo de permiso: la letra de su opción
-const ANSWER_WORDS: Record<string, string> = { no: "n", si: "s", sí: "s", y: "s", yes: "s" };
 
 export type PermissionChoice = { reply: PermissionReply; grant?: "kind" | "pattern"; pattern?: string };
 
@@ -61,14 +60,14 @@ export function applyTyped<T>(state: T, input: string, onBackspace: (state: T) =
 export function PermissionDialog(props: { request: PermissionRequest; agent: string; onDone: (choice: PermissionChoice) => void }) {
   const { request } = props;
   const pattern = request.kind === "bash" ? suggestPattern(request.subject) : "";
-  const options: Option[] = [{ key: "s", label: "Sí" }];
-  options.push({ key: "t", label: `Sí, y no preguntar más por ${KIND_LABEL[request.kind] || "esto"} en esta sesión` });
+  const options: Option[] = [{ answer: "once", label: t("Sí") }];
+  options.push({ answer: "kind", label: t`Sí, y no preguntar más por ${t(KIND_LABEL[request.kind] || msg("esto"))} en esta sesión` });
   if (pattern) {
-    const where = request.workdir ? ` en ${stripControl(request.workdir)}` : "";
-    options.push({ key: "p", label: `Sí, y permitir siempre «${pattern}»${where} en esta sesión` });
+    const where = request.workdir ? t` en ${stripControl(request.workdir)}` : "";
+    options.push({ answer: "pattern", label: t`Sí, y permitir siempre «${pattern}»${where} en esta sesión` });
   }
-  options.push({ key: "n", label: "No" });
-  options.push({ key: "e", label: "No, y decirle qué hacer en su lugar" });
+  options.push({ answer: "no", label: "No" });
+  options.push({ answer: "explain", label: t("No, y decirle qué hacer en su lugar") });
 
   // La opción marcada se lee de «latestSelected» y no de lo último pintado: si ↓↓↓ y Enter llegan juntos (el ordenador va
   // cargado, por SSH), Enter tiene que elegir la opción a la que se ha bajado, no la que estaba marcada antes («Sí»)
@@ -78,22 +77,22 @@ export function PermissionDialog(props: { request: PermissionRequest; agent: str
   // Una respuesta y solo una: lo que llegue detrás en el mismo trozo no puede contestar otra vez
   const answered = useRef(false);
 
-  const choose = (key: string) => {
+  const choose = (answer: PermissionAnswer) => {
     if (answered.current) {
       return;
     }
-    if (key !== "e") {
+    if (answer !== "explain") {
       answered.current = true;
     }
-    if (key === "s") {
+    if (answer === "once") {
       props.onDone({ reply: { allow: true } });
-    } else if (key === "t") {
+    } else if (answer === "kind") {
       props.onDone({ reply: { allow: true }, grant: "kind" });
-    } else if (key === "p") {
+    } else if (answer === "pattern") {
       props.onDone({ reply: { allow: true }, grant: "pattern", pattern });
-    } else if (key === "n") {
+    } else if (answer === "no") {
       props.onDone({ reply: { allow: false } });
-    } else if (key === "e") {
+    } else if (answer === "explain") {
       setExplaining(() => true);
     }
   };
@@ -123,22 +122,21 @@ export function PermissionDialog(props: { request: PermissionRequest; agent: str
       }
       return;
     }
-    const typed = text.trim().toLowerCase();
-    // Lo que se escribe entero también vale («no», «sí»), como en el modo de texto
-    const letter = ANSWER_WORDS[typed] ?? typed;
+    // La letra de una opción o la respuesta escrita entera («no», «sí»), como en el modo de texto
+    const answer = permissionAnswer(text);
     if (key.upArrow) {
       setSelected((current) => (current - 1 + options.length) % options.length);
     } else if (key.downArrow || key.tab) {
       setSelected((current) => (current + 1) % options.length);
     } else if (key.escape) {
-      choose("n");
-    } else if (letter && options.some((option) => option.key === letter)) {
-      choose(letter);
-    } else if (letter) {
+      choose("no");
+    } else if (answer && options.some((option) => option.answer === answer)) {
+      choose(answer);
+    } else if (text.trim()) {
       // Un texto que no es ninguna opción no contesta nada, ni aunque lleve Enter detrás: si no, «no» + Enter llegando
       // juntos aprobaría la opción marcada
     } else if (enter) {
-      choose(options[latestSelected.current].key);
+      choose(options[latestSelected.current].answer);
     }
   });
 
@@ -164,11 +162,11 @@ export function PermissionDialog(props: { request: PermissionRequest; agent: str
       </Text>
       <Box marginY={look.gap} flexDirection="column">
         <Text>{colorPreview(shown)}</Text>
-        {hidden > 0 ? <Text dimColor>… {hidden} líneas más</Text> : null}
+        {hidden > 0 ? <Text dimColor>{t`… ${hidden} líneas más`}</Text> : null}
       </Box>
       {explaining ? (
         <Box flexDirection="column">
-          <Text>¿Qué debería hacer en su lugar? (Enter envía, Esc vuelve)</Text>
+          <Text>{t("¿Qué debería hacer en su lugar? (Enter envía, Esc vuelve)")}</Text>
           <Text>
             <Text color="yellow">❯ </Text>
             {typed.before}
@@ -179,12 +177,12 @@ export function PermissionDialog(props: { request: PermissionRequest; agent: str
       ) : (
         <>
           {options.map((option, index) => (
-            <Text key={option.key} color={index === selected ? "cyan" : undefined}>
+            <Text key={option.answer} color={index === selected ? "cyan" : undefined}>
               {index === selected ? "❯ " : "  "}
-              <Text dimColor>[{option.key}]</Text> {option.label}
+              <Text dimColor>[{permissionKey(option.answer)}]</Text> {option.label}
             </Text>
           ))}
-          <Text dimColor>↑↓ elige · Enter acepta · la letra es un atajo · Esc = no</Text>
+          <Text dimColor>{t("↑↓ elige · Enter acepta · la letra es un atajo · Esc = no")}</Text>
         </>
       )}
     </Box>
@@ -284,9 +282,9 @@ export function SelectDialog<T>(props: { title: string; items: SelectItem<T>[]; 
         </Box>
       ) : null}
       <Text dimColor>
-        {filter ? `Filtro: ${filter}` : props.onPick ? "Escribe para filtrar · ↑↓ elegir · Enter o espacio marca y desmarca · Esc termina" : "Escribe para filtrar · ↑↓ elegir · Enter aceptar · Esc salir"}
+        {filter ? t`Filtro: ${filter}` : props.onPick ? t("Escribe para filtrar · ↑↓ elegir · Enter o espacio marca y desmarca · Esc termina") : t("Escribe para filtrar · ↑↓ elegir · Enter aceptar · Esc salir")}
       </Text>
-      {visible.length === 0 ? <Text dimColor>(nada coincide)</Text> : null}
+      {visible.length === 0 ? <Text dimColor>{t("(nada coincide)")}</Text> : null}
       {visible.map((item, index) => {
         const active = start + index === cursor;
         return (
@@ -367,7 +365,7 @@ export function PromptDialog(props: { title: string; mask?: boolean; placeholder
         <Text inverse>{cursor.under}</Text>
         {cursor.after}
       </Text>
-      <Text dimColor>Enter acepta · Esc cancela{props.mask ? " · pega la clave con Cmd+V" : ""}</Text>
+      <Text dimColor>{t("Enter acepta · Esc cancela")}{props.mask ? t(" · pega la clave con Cmd+V") : ""}</Text>
     </Box>
   );
 }

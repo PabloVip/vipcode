@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { t } from "./i18n.js";
 import { findProgram } from "./shell.js";
 
 const MIME: Record<string, string> = {
@@ -29,10 +30,10 @@ export function imageMime(file: string): string {
 export function toDataUrl(file: string): string {
   const stat = fs.statSync(file);
   if (!stat.isFile()) {
-    throw new Error(`${path.basename(file)} no es un fichero normal: no se lee`);
+    throw new Error(t`${path.basename(file)} no es un fichero normal: no se lee`);
   }
   if (stat.size > MAX_IMAGE_BYTES) {
-    throw new Error(`La imagen ${path.basename(file)} ocupa más de 8 MB`);
+    throw new Error(t`La imagen ${path.basename(file)} ocupa más de 8 MB`);
   }
   return `data:${imageMime(file)};base64,${fs.readFileSync(file).toString("base64")}`;
 }

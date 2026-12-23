@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { StringDecoder } from "node:string_decoder";
+import { t } from "./i18n.js";
 import { jsonLine } from "./runjson.js";
 
 // JSON-RPC 2.0 en las dos direcciones, con un mensaje JSON por línea (lo que usa el Agent Client Protocol por stdio). Cada
@@ -66,7 +67,7 @@ export class JsonRpcPeer {
       this.size = 0;
       this.skipping = false;
       if (skipped) {
-        this.fail(null, new RpcError(RPC.invalidRequest, `El mensaje es demasiado grande (más de ${Math.round(this.maxMessage / 1024 / 1024)} MB).`));
+        this.fail(null, new RpcError(RPC.invalidRequest, t`El mensaje es demasiado grande (más de ${Math.round(this.maxMessage / 1024 / 1024)} MB).`));
       } else if (line.trim() !== "") {
         this.line(line);
       }
@@ -92,7 +93,7 @@ export class JsonRpcPeer {
     try {
       message = JSON.parse(line);
     } catch {
-      this.fail(null, new RpcError(RPC.parse, "Eso no es un JSON válido."));
+      this.fail(null, new RpcError(RPC.parse, t("Eso no es un JSON válido.")));
       return;
     }
     const isObject = typeof message === "object" && message !== null && !Array.isArray(message);
@@ -103,7 +104,7 @@ export class JsonRpcPeer {
       return;
     }
     if (!isObject || message.jsonrpc !== "2.0" || typeof message.method !== "string" || (id !== undefined && !validId)) {
-      this.fail(validId ? id : null, new RpcError(RPC.invalidRequest, "No es una petición JSON-RPC 2.0."));
+      this.fail(validId ? id : null, new RpcError(RPC.invalidRequest, t("No es una petición JSON-RPC 2.0.")));
       return;
     }
     if (id === undefined) {
@@ -134,7 +135,7 @@ export class JsonRpcPeer {
 
   private fail(id: RpcId, err: unknown) {
     const known = err instanceof RpcError;
-    const message = err instanceof Error && err.message.trim() !== "" ? err.message : "Ha fallado sin dar ningún motivo.";
+    const message = err instanceof Error && err.message.trim() !== "" ? err.message : t("Ha fallado sin dar ningún motivo.");
     this.send({ jsonrpc: "2.0", id, error: { code: known ? err.code : RPC.internal, message, ...(known && err.data !== undefined ? { data: err.data } : {}) } });
   }
 
@@ -166,7 +167,7 @@ export class JsonRpcPeer {
   // falla: quien pregunta decide qué significa no tener respuesta
   request(method: string, params: unknown, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<unknown> {
     if (this.closed || options.signal?.aborted) {
-      return Promise.reject(new Error("cancelado"));
+      return Promise.reject(new Error(t("cancelado")));
     }
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
@@ -176,8 +177,8 @@ export class JsonRpcPeer {
           settle(() => reject(new Error(reason)));
         }
       };
-      const onAbort = () => give("cancelado");
-      const timer = options.timeoutMs ? setTimeout(() => give("sin respuesta"), options.timeoutMs) : undefined;
+      const onAbort = () => give(t("cancelado"));
+      const timer = options.timeoutMs ? setTimeout(() => give(t("sin respuesta")), options.timeoutMs) : undefined;
       const settle = (finish: () => void) => {
         this.waiting.delete(id);
         clearTimeout(timer);
@@ -194,7 +195,7 @@ export class JsonRpcPeer {
   close() {
     this.closed = true;
     for (const entry of [...this.waiting.values()]) {
-      entry.reject(new Error("se ha cerrado la conexión"));
+      entry.reject(new Error(t("se ha cerrado la conexión")));
     }
   }
 }

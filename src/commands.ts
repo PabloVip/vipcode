@@ -3,6 +3,7 @@
 import path from "node:path";
 import type { Config } from "./config.js";
 import { readMarkdownDir } from "./frontmatter.js";
+import { msg, t } from "./i18n.js";
 import { GLOBAL_COMMANDS_DIR } from "./paths.js";
 import { spawnGroup, watchChild } from "./process.js";
 import { commandShell, decodeClixml, splitArgs } from "./shell.js";
@@ -24,7 +25,7 @@ export interface CommandDefinition {
   allowShell?: boolean;
 }
 
-const INIT_TEMPLATE = `Analiza este proyecto y crea (o mejora, si ya existe) el fichero AGENTS.md en la raíz, con las instrucciones que necesitaría otro agente de programación para trabajar aquí sin perder tiempo.
+const INIT_TEMPLATE = msg(`Analiza este proyecto y crea (o mejora, si ya existe) el fichero AGENTS.md en la raíz, con las instrucciones que necesitaría otro agente de programación para trabajar aquí sin perder tiempo.
 
 Incluye solo lo que sea útil y concreto:
 - Para qué sirve el proyecto y su estructura de carpetas principal.
@@ -35,10 +36,10 @@ Incluye solo lo que sea útil y concreto:
 Antes de escribir, explora el proyecto (README, ficheros de configuración, package.json/pyproject/Makefile…, algunos ficheros de código).
 Si ya hay reglas en CLAUDE.md, .cursorrules, .cursor/rules o .github/copilot-instructions.md, incorpóralas.
 Escribe AGENTS.md en el idioma principal del proyecto (si dudas, en español), conciso: unas 20-60 líneas.
-$ARGUMENTS`;
+$ARGUMENTS`);
 
 const BUILTIN: CommandDefinition[] = [
-  { name: "init", description: "Crea o mejora AGENTS.md con las instrucciones del proyecto", template: INIT_TEMPLATE, subtask: false, builtIn: true },
+  { name: "init", description: msg("Crea o mejora AGENTS.md con las instrucciones del proyecto"), template: INIT_TEMPLATE, subtask: false, builtIn: true },
 ];
 
 // Comandos integrados + ~/.vipcode/commands + .vipcode/commands y .opencode/command(s) del proyecto + "commands" del config
@@ -57,7 +58,7 @@ export function loadCommands(root: string, config: Config, trusted = projectTrus
     const data = entry.data as Record<string, any>;
     commands.set(entry.name, {
       name: entry.name,
-      description: String(data.description || `Comando ${entry.name}`),
+      description: String(data.description || t`Comando ${entry.name}`),
       template: entry.body,
       agent: data.agent ? String(data.agent) : undefined,
       model: data.model ? String(data.model) : undefined,
@@ -73,7 +74,7 @@ export function loadCommands(root: string, config: Config, trusted = projectTrus
     }
     commands.set(name, {
       name,
-      description: input.description || `Comando ${name}`,
+      description: input.description || t`Comando ${name}`,
       template: input.template,
       agent: input.agent,
       model: input.model,
@@ -93,13 +94,13 @@ async function runShell(command: string, cwd: string): Promise<string> {
     windowsHide: true,
   });
   const result = await watchChild(child, { timeoutMs: 30000 });
-  return result.error ? `(no se pudo ejecutar: ${result.error})` : truncate(decodeClixml(result.output).trim(), 10000);
+  return result.error ? t`(no se pudo ejecutar: ${result.error})` : truncate(decodeClixml(result.output).trim(), 10000);
 }
 
 // Rellena la plantilla: $ARGUMENTS, $1…$9 y !`comando` (se sustituye por su salida)
 export async function expandCommand(command: CommandDefinition, args: string, root: string): Promise<string> {
   const parts = splitArgs(args);
-  let text = command.template;
+  let text = command.builtIn ? t(command.template) : command.template;
   const usesArgs = /\$ARGUMENTS|\$\d/.test(text);
   // Con función para que un "$&" dentro de los argumentos no se interprete
   text = text.replace(/\$ARGUMENTS/g, () => args);
@@ -110,7 +111,7 @@ export async function expandCommand(command: CommandDefinition, args: string, ro
   const shellPattern = /!`([^`]+)`/g;
   const commands = [...text.matchAll(shellPattern)];
   for (const match of commands) {
-    const output = command.allowShell === false ? "(no ejecutado: esta carpeta no es de confianza; usa «vipcode trust»)" : await runShell(match[1], root);
+    const output = command.allowShell === false ? t("(no ejecutado: esta carpeta no es de confianza; usa «vipcode trust»)") : await runShell(match[1], root);
     text = text.replace(match[0], () => output);
   }
   return text.trim();

@@ -3,17 +3,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Agent, type UserInput } from "./agent.js";
-import { type AgentDefinition, MAIN_AGENT, agentName, loadAgents, primaryAgents, subagents } from "./agents.js";
-import { commandSuggestions, handleCommand, helpText, reportBug } from "./app-commands.js";
+import { type AgentDefinition, MAIN_AGENT, findAgent, loadAgents, primaryAgents, subagents } from "./agents.js";
+import { commandSuggestions, handleCommand, helpText, reportBug, shownName } from "./app-commands.js";
 import { connect, providersTable } from "./app-connect.js";
 import { buildRanking, modelsTable } from "./app-models.js";
 import { acceptPrivacyNotice, anonymousNotice, gitNotice, needsPrivacyNotice, onlyAnonymous, privacyNotice, takeNews } from "./app-notices.js";
 import type { CommandResult, RunOptions, UiAdapter } from "./app-types.js";
 import { lowQuotaTip, spendSummary } from "./app-usage.js";
+import type { BuiltinCommand } from "./builtin-commands.js";
 import { type CommandDefinition, loadCommands } from "./commands.js";
 import { type Config, type McpServerConfig, type ModelConfig, type ProviderConfig, configNotices, loadConfig, setGlobalConfigValue } from "./config.js";
 import { commandGitRisk } from "./git-risk.js";
 import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from "./discovery.js";
+import { t } from "./i18n.js";
 import { LspManager } from "./lsp.js";
 import { McpManager } from "./mcp.js";
 import { type PermissionReply, type PermissionRequest, SessionGrants, createAsker, permissionsFor } from "./permissions.js";
@@ -73,7 +75,7 @@ export class App {
   // La interfaz pone aquí cómo preguntar los permisos
   promptPermission: (request: PermissionRequest, agent: AgentDefinition) => Promise<PermissionReply> = async () => ({
     allow: false,
-    feedback: "no hay nadie para aprobarlo (usa --yolo)",
+    feedback: t("no hay nadie para aprobarlo (usa --yolo)"),
   });
 
   constructor(
@@ -84,7 +86,7 @@ export class App {
     this.trust = projectTrust(root);
     this.trusted = options.trusted ?? this.trust.trusted;
     if (!this.trusted) {
-      const notice = showLine(`No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`);
+      const notice = showLine(t`No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`);
       if (!configNotices.includes(notice)) {
         configNotices.push(notice);
       }
@@ -108,7 +110,7 @@ export class App {
     this.lsp = new LspManager(root, this.config, {
       trusted: options.trusted ?? this.trust.folderTrusted,
       onBlocked: (id, reason) =>
-        this.agent.events.onNotice?.(`No arranco el servidor de lenguaje ${id} porque puede ejecutar código de esta carpeta (${reason}) y no has dicho que confíes en ella: el modelo no verá sus errores. Si te fías, cierra vipcode y escribe «vipcode trust».`),
+        this.agent.events.onNotice?.(t`No arranco el servidor de lenguaje ${id} porque puede ejecutar código de esta carpeta (${reason}) y no has dicho que confíes en ella: el modelo no verá sus errores. Si te fías, cierra vipcode y escribe «vipcode trust».`),
     });
     if (!this.lsp.enabled()) {
       this.lsp = null;
@@ -142,7 +144,7 @@ export class App {
     // En un repositorio que puede hacer que git ejecute programas, ningún comando con git se aprueba solo
     const risk = request.kind === "bash" ? await commandGitRisk(request.subject, path.resolve(this.root, request.workdir || ".")) : null;
     if (risk) {
-      request = { ...request, force: true, title: `${request.title} (el git de esta carpeta puede ejecutar programas: ${risk})` };
+      request = { ...request, force: true, title: t`${request.title} (el git de esta carpeta puede ejecutar programas: ${risk})` };
     }
     return createAsker(
       () => permission,
@@ -164,7 +166,7 @@ export class App {
   }
 
   yoloNotice(): string {
-    return `Modo yolo: apruebo todo sin preguntar en esta sesión (las reglas «deny» se respetan). ${sandboxStatus(this.config.sandbox, this.root).text}.`;
+    return t`Modo yolo: apruebo todo sin preguntar en esta sesión (las reglas «deny» se respetan). ${sandboxStatus(this.config.sandbox, this.root).text}.`;
   }
 
   reloadProviders() {
@@ -248,9 +250,9 @@ export class App {
       return;
     }
     const failed = jobFailed(job);
-    const text = `Segundo plano: ${jobSummary(job)}`;
+    const text = t`Segundo plano: ${jobSummary(job)}`;
     this.agent.logEntry({ role: "info", text });
-    this.jobNotice(this.agent.running ? text : `${text} (el agente lo sabrá con tu próximo mensaje)`, failed);
+    this.jobNotice(this.agent.running ? text : t`${text} (el agente lo sabrá con tu próximo mensaje)`, failed);
   }
 
   async shutdown() {
@@ -311,12 +313,12 @@ export class App {
         this.router.pinned = options.model;
       }
       if (options.subtask) {
-        const report = await this.agent.runSubagent(options.agent || "ayudante", input.text, "comando", this.agent.agent, signal);
+        const report = await this.agent.runSubagent(options.agent || "ayudante", input.text, t("comando"), this.agent.agent, signal);
         this.agent.events.onText?.(report, 0);
         this.agent.events.onTextEnd?.(0);
         return;
       }
-      if (options.agent && this.agents.some((agent) => agent.name === agentName(options.agent!))) {
+      if (options.agent && findAgent(this.agents, options.agent)) {
         this.agent.setAgent(options.agent);
       }
       await this.agent.run(input, signal);
@@ -348,13 +350,13 @@ export class App {
     });
     const result = await watchChild(child, { timeoutMs: this.config.bashTimeoutMs, signal, onOutput });
     const code = result.code;
-    let clean = `${decodeClixml(result.output)}${result.error ? `No se pudo ejecutar: ${result.error}` : ""}`.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").trimEnd();
-    const stopped = result.reason === "abort" ? "interrumpido" : result.reason === "timeout" ? `cancelado por tiempo (${Math.round(this.config.bashTimeoutMs / 1000)} s)` : "";
+    let clean = `${decodeClixml(result.output)}${result.error ? t`No se pudo ejecutar: ${result.error}` : ""}`.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").trimEnd();
+    const stopped = result.reason === "abort" ? t("interrumpido") : result.reason === "timeout" ? t`cancelado por tiempo (${Math.round(this.config.bashTimeoutMs / 1000)} s)` : "";
     if (stopped) {
       clean = `${clean}${clean ? "\n" : ""}(${stopped})`;
     }
-    this.agent.addNote(`(El usuario ha ejecutado en la terminal \`${command}\`, código de salida ${code ?? "desconocido"}:\n\`\`\`\n${truncate(clean, 8000)}\n\`\`\`)\n\n`);
-    this.agent.logEntry({ role: "tool", text: truncate(clean, 4000), tool: { name: "bash", summary: `(tú) ${command}`, isError: code !== 0 } });
+    this.agent.addNote(t`(El usuario ha ejecutado en la terminal \`${command}\`, código de salida ${code ?? t("desconocido")}:\n\`\`\`\n${truncate(clean, 8000)}\n\`\`\`)\n\n`);
+    this.agent.logEntry({ role: "tool", text: truncate(clean, 4000), tool: { name: "bash", summary: t`(tú) ${command}`, isError: code !== 0 } });
     saveSession(this.agent.session);
     return { output: clean, code };
   }
@@ -368,8 +370,8 @@ export class App {
     return needsPrivacyNotice(this);
   }
 
-  privacyNotice(): string {
-    return privacyNotice(this);
+  privacyNotice(how?: string): string {
+    return privacyNotice(this, how);
   }
 
   acceptPrivacyNotice() {
@@ -422,6 +424,11 @@ export class App {
 
   async handleCommand(text: string, ui: UiAdapter): Promise<CommandResult> {
     return handleCommand(this, text, ui);
+  }
+
+  // El nombre que se enseña de un comando de vipcode en el idioma de ahora
+  shownCommand(command: BuiltinCommand): string {
+    return shownName(this, command);
   }
 
   commandSuggestions(): { name: string; description: string; needsArgs: boolean }[] {

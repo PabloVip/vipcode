@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type PermissionAction, type PermissionConfig, deepMerge } from "./config.js";
+import { t } from "./i18n.js";
 import { wildcardMatch } from "./match.js";
 import { HOME_DIR, INSTALL_DIR, isInside } from "./paths.js";
 import { readRegular } from "./readfile.js";
@@ -563,24 +564,24 @@ export function createAsker(
   return async (request) => {
     const action = evaluate(getConfig(), request.kind, request.subject);
     if (action === "deny") {
-      return { allow: false, feedback: "bloqueado por la configuración de permisos (deny)" };
+      return { allow: false, feedback: t("bloqueado por la configuración de permisos (deny)") };
     }
     if (request.kind === "bash" && touchesVipcode(request.subject)) {
-      return prompt({ ...request, title: `${request.title} (toca la carpeta de vipcode)` });
+      return prompt({ ...request, title: t`${request.title} (toca la carpeta de vipcode)` });
     }
     // Ni las reglas allow, ni «sí siempre», ni /yolo: solo deny lo para antes
     if (touchesGitInternals(request.kind, request.subject, root, request.workdir)) {
-      return prompt({ ...request, title: `${request.title} (toca la configuración de git: puede hacer que git ejecute programas)` });
+      return prompt({ ...request, title: t`${request.title} (toca la configuración de git: puede hacer que git ejecute programas)` });
     }
     if (touchesVipcodeConfig(request.kind, request.subject)) {
-      return prompt({ ...request, title: `${request.title} (es la configuración de vipcode del proyecto: puede hacer que se ejecuten comandos)` });
+      return prompt({ ...request, title: t`${request.title} (es la configuración de vipcode del proyecto: puede hacer que se ejecuten comandos)` });
     }
     if (request.force) {
       return prompt(request);
     }
     // Un comando que nombra un fichero con secretos no se aprueba solo: «git show HEAD:.env» lo enseñaría. «Sí a todo» sí vale
     if (request.kind === "bash" && mentionsSecret(request.subject) && !grants.allowsAll("bash") && evaluate(getConfig(), "secrets", "") !== "allow") {
-      return prompt({ ...request, title: `${request.title} (nombra un fichero que puede guardar claves)` });
+      return prompt({ ...request, title: t`${request.title} (nombra un fichero que puede guardar claves)` });
     }
     // Las reglas allow se piensan para la raíz del proyecto; en otra carpeta solo vale lo aprobado para esa carpeta
     if ((action === "allow" && !request.workdir) || grants.allows(request.kind, request.subject, request.workdir)) {

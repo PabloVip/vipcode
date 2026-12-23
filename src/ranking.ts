@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import { readAuth } from "./auth.js";
 import { debugLog } from "./debug.js";
+import { t } from "./i18n.js";
 import { RANKING_PATH, ensureHomeDir } from "./paths.js";
 
 // Ranking de modelos con los datos de LLM Stats (https://llm-stats.com).
@@ -278,7 +279,7 @@ export async function refreshRanking(apiKey: string, signal?: AbortSignal): Prom
   }
   const rated = models.filter((model) => [model.general, model.code, model.agents, model.tools].some((value) => value !== null));
   if (rated.length < 30) {
-    throw new Error("la API no devolvió puntuaciones que vipcode sepa leer");
+    throw new Error(t("la API no devolvió puntuaciones que vipcode sepa leer"));
   }
   const data: RankingData = { updated: new Date().toISOString().slice(0, 10), source: "https://llm-stats.com (API)", models: rated };
   ensureHomeDir();

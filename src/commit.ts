@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { redactSecrets } from "./debug.js";
+import { t } from "./i18n.js";
 import { killTree, spawnGroup, watchChild } from "./process.js";
 import { stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
@@ -63,11 +64,11 @@ export function runGit(cwd: string, args: string[], options: { input?: string; t
 export async function gitRoot(cwd: string): Promise<{ root: string } | { error: string }> {
   const result = await runGit(cwd, [...READ, "rev-parse", "--show-toplevel"]);
   if (result.missing) {
-    return { error: "No encuentro git en este ordenador: instálalo para usar /commit (/doctor te dice cómo)." };
+    return { error: t("No encuentro git en este ordenador: instálalo para usar /commit (/doctor te dice cómo).") };
   }
   const root = result.stdout.trim();
   if (result.code !== 0 || !root) {
-    return { error: "Esta carpeta no es un repositorio git, así que no hay nada que confirmar. Si quieres empezar uno: «git init»." };
+    return { error: t("Esta carpeta no es un repositorio git, así que no hay nada que confirmar. Si quieres empezar uno: «git init».") };
   }
   return { root };
 }

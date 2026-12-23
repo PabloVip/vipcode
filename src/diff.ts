@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { t } from "./i18n.js";
 // Las diferencias entre dos textos, línea a línea: lo que se enseña de cada edición
 
 interface DiffLine {
@@ -129,7 +130,7 @@ export function unifiedDiff(oldText: string, newText: string, context = 3, maxLi
       continue;
     }
     if (k === 0 || !visible[k - 1]) {
-      out.push(`@@ línea ${ops[k].line} @@`);
+      out.push(t`@@ línea ${ops[k].line} @@`);
     }
     if (ops[k].type === " ") {
       out.push(`  ${ops[k].text}`);
@@ -140,10 +141,10 @@ export function unifiedDiff(oldText: string, newText: string, context = 3, maxLi
   }
 
   if (changed === 0) {
-    return "(sin cambios)";
+    return t("(sin cambios)");
   }
   if (out.length > maxLines) {
-    return `${out.slice(0, maxLines).join("\n")}\n[… ${out.length - maxLines} líneas más del diff]`;
+    return t`${out.slice(0, maxLines).join("\n")}\n[… ${out.length - maxLines} líneas más del diff]`;
   }
   return out.join("\n");
 }

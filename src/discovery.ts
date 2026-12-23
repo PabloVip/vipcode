@@ -5,6 +5,7 @@ import { type Credentials, readAuth, resolveCredentials } from "./auth.js";
 import { CATALOG, RETIRED_PROVIDERS } from "./catalog.js";
 import { type Config, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, mergeProvider } from "./config.js";
 import { debugLog } from "./debug.js";
+import { t } from "./i18n.js";
 import { MODELS_CACHE_PATH, ensureHomeDir } from "./paths.js";
 
 // Modelos descubiertos en cada proveedor, guardados en ~/.vipcode/models.json
@@ -80,7 +81,7 @@ export function buildProviders(config: Config, local: Record<string, ModelConfig
     }
     handAdded.set(user.name, new Set((user.models || []).map((model) => model.id)));
     if (RETIRED_PROVIDERS[user.name] && String(user.baseURL || "").includes("models.github.ai")) {
-      const notice = `Ignoro el proveedor "${user.name}" de tu config: ${RETIRED_PROVIDERS[user.name]}.`;
+      const notice = t`Ignoro el proveedor "${user.name}" de tu config: ${t(RETIRED_PROVIDERS[user.name])}.`;
       if (!configNotices.includes(notice)) {
         configNotices.push(notice);
       }
@@ -275,7 +276,7 @@ export async function refreshModels(providers: ProviderConfig[], options: { only
         const json = await fetchJson(`${base}/models`, credentials, provider, 20000, options.signal);
         const models = parseModels(json, provider);
         if (models.length === 0) {
-          throw new Error("no devolvió ningún modelo útil");
+          throw new Error(t("no devolvió ningún modelo útil"));
         }
         const before = new Set((cache.providers[provider.name]?.models || provider.models).map((model) => model.id));
         cache.providers[provider.name] = { updated: Date.now(), models };

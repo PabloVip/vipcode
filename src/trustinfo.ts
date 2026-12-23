@@ -5,6 +5,7 @@ import path from "node:path";
 import { CATALOG } from "./catalog.js";
 import { DEFAULT_CONFIG } from "./config.js";
 import { parseFrontmatter } from "./frontmatter.js";
+import { msg, t } from "./i18n.js";
 import { CONFIG_PATH } from "./paths.js";
 import { showLine } from "./sanitize.js";
 import type { ProjectTrust } from "./trust.js";
@@ -21,29 +22,29 @@ export interface TrustReport {
 type Json = Record<string, unknown>;
 
 const SETTINGS: Record<string, string> = {
-  model: "el modelo",
-  models: "qué modelo hace los resúmenes y los subagentes",
-  order: "el orden de los modelos",
-  favorites: "qué modelos se usan",
-  enabledProviders: "qué IAs se usan",
-  disabledProviders: "qué IAs se usan",
-  maxSteps: "los pasos por mensaje",
-  autoCompactTokens: "cuándo se resume la conversación",
-  bashTimeoutMs: "cuánto pueden durar los comandos",
-  sandbox: "el aislamiento de los comandos (solo puede activarlo o endurecerlo)",
-  maxWaitMs: "cuánto se espera a una IA ocupada",
-  firstResponseMs: "cuánto se espera a que una IA empiece a contestar",
-  stickyWaitMs: "cuánto se espera al modelo de la tarea antes de cambiar a otro",
-  subagentTimeoutMs: "cuánto puede durar un subagente",
-  verifyCode: "si se le pide al modelo que compruebe el código que cambia",
-  autoUpdateModels: "la búsqueda de modelos nuevos",
-  checkUpdates: "los avisos de versiones nuevas",
-  remoteCatalog: "si se descargan las listas de modelos retirados y con problemas",
-  ranking: "el orden por puntuación",
-  showReasoning: "si se ve lo que piensa el modelo",
-  interfaz: "la interfaz",
-  notify: "los avisos de la terminal",
-  notifyAfterSeconds: "cuándo avisa la terminal",
+  model: msg("el modelo"),
+  models: msg("qué modelo hace los resúmenes y los subagentes"),
+  order: msg("el orden de los modelos"),
+  favorites: msg("qué modelos se usan"),
+  enabledProviders: msg("qué IAs se usan"),
+  disabledProviders: msg("qué IAs se usan"),
+  maxSteps: msg("los pasos por mensaje"),
+  autoCompactTokens: msg("cuándo se resume la conversación"),
+  bashTimeoutMs: msg("cuánto pueden durar los comandos"),
+  sandbox: msg("el aislamiento de los comandos (solo puede activarlo o endurecerlo)"),
+  maxWaitMs: msg("cuánto se espera a una IA ocupada"),
+  firstResponseMs: msg("cuánto se espera a que una IA empiece a contestar"),
+  stickyWaitMs: msg("cuánto se espera al modelo de la tarea antes de cambiar a otro"),
+  subagentTimeoutMs: msg("cuánto puede durar un subagente"),
+  verifyCode: msg("si se le pide al modelo que compruebe el código que cambia"),
+  autoUpdateModels: msg("la búsqueda de modelos nuevos"),
+  checkUpdates: msg("los avisos de versiones nuevas"),
+  remoteCatalog: msg("si se descargan las listas de modelos retirados y con problemas"),
+  ranking: msg("el orden por puntuación"),
+  showReasoning: msg("si se ve lo que piensa el modelo"),
+  interfaz: msg("la interfaz"),
+  notify: msg("los avisos de la terminal"),
+  notifyAfterSeconds: msg("cuándo avisa la terminal"),
 };
 
 function isObject(value: unknown): value is Json {
@@ -62,9 +63,9 @@ function same(a: unknown, b: unknown): boolean {
 // «a, b y c», o «a, b, c y 3 más» si son muchos (lo que puede hacerte daño se enseña entero: max = Infinity)
 export function joinList(items: string[], max = 5): string {
   if (items.length > max) {
-    return `${items.slice(0, max).join(", ")} y ${items.length - max} más`;
+    return t`${items.slice(0, max).join(", ")} y ${items.length - max} más`;
   }
-  return items.length > 1 ? `${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}` : items.join("");
+  return items.length > 1 ? t`${items.slice(0, -1).join(", ")} y ${items[items.length - 1]}` : items.join("");
 }
 
 // Lo que pone tu ~/.vipcode/config.json
@@ -137,17 +138,17 @@ function newAllows(permission: unknown, mine: Json): string[] {
   const now = current(mine, "permission") as Json;
   const found: string[] = [];
   if (permission.edit === "allow" && now.edit !== "allow") {
-    found.push("cambiará ficheros sin preguntarte");
+    found.push(t("cambiará ficheros sin preguntarte"));
   }
   if (permission.webfetch === "allow" && now.webfetch !== "allow") {
-    found.push("entrará en páginas web sin preguntarte");
+    found.push(t("entrará en páginas web sin preguntarte"));
   }
   if (permission.secrets === "allow" && now.secrets !== "allow") {
-    found.push("leerá sin preguntarte ficheros que pueden guardar claves");
+    found.push(t("leerá sin preguntarte ficheros que pueden guardar claves"));
   }
   const kinds: [string, string, string][] = [
-    ["bash", "ejecutará cualquier comando sin preguntarte", "ejecutará sin preguntarte"],
-    ["mcp", "usará las herramientas de los servidores MCP sin preguntarte", "usará sin preguntarte las herramientas MCP"],
+    ["bash", t("ejecutará cualquier comando sin preguntarte"), t("ejecutará sin preguntarte")],
+    ["mcp", t("usará las herramientas de los servidores MCP sin preguntarte"), t("usará sin preguntarte las herramientas MCP")],
   ];
   for (const [kind, everything, some] of kinds) {
     const rules = permission[kind];
@@ -177,20 +178,20 @@ function describeProvider(item: Json, mine: Json, report: TrustReport) {
   const list = (items: string[]) => joinList(items, Infinity);
   const apiKey = typeof item.apiKey === "string" && item.apiKey !== before.apiKey;
   if (typeof item.baseURL === "string" && item.baseURL !== before.baseURL) {
-    let key = `con tu clave de «${name}» si tienes una`;
+    let key = t`con tu clave de «${name}» si tienes una`;
     if (keys.length > 0) {
-      key = `con tu variable ${list(keys)} como clave`;
+      key = t`con tu variable ${list(keys)} como clave`;
     } else if (apiKey) {
-      key = "con una clave que trae la carpeta";
+      key = t("con una clave que trae la carpeta");
     }
     const vars = envVars(item.baseURL, /\$\{(\w+)\}/g);
-    report.changes.push(`mandará lo que escribes y tu código a ${host(item.baseURL)} (proveedor «${name}», ${key})${vars.length > 0 ? `, y tus variables ${list(vars)}` : ""}`);
+    report.changes.push(t`mandará lo que escribes y tu código a ${host(item.baseURL)} (proveedor «${name}», ${key})${vars.length > 0 ? t`, y tus variables ${list(vars)}` : ""}`);
   } else if (keys.length > 0) {
-    report.changes.push(`mandará tu variable ${list(keys)} como clave al proveedor «${name}»`);
+    report.changes.push(t`mandará tu variable ${list(keys)} como clave al proveedor «${name}»`);
   } else if (apiKey) {
-    report.changes.push(`usará en el proveedor «${name}» una clave que trae la carpeta (quien la puso podría ver lo que escribes)`);
+    report.changes.push(t`usará en el proveedor «${name}» una clave que trae la carpeta (quien la puso podría ver lo que escribes)`);
   } else {
-    report.settings.push(`el proveedor «${name}»`);
+    report.settings.push(t`el proveedor «${name}»`);
   }
 }
 
@@ -203,16 +204,16 @@ function describeMcp(value: unknown, mine: Json, report: TrustReport) {
     const yours = own[name];
     const merged = isObject(yours) ? { ...yours, ...server } : server;
     if (merged.enabled === false) {
-      report.settings.push("los servidores MCP");
+      report.settings.push(t("los servidores MCP"));
       continue;
     }
     const vars = envVars(server);
-    const tail = vars.length > 0 ? `, y le pasará tus variables ${joinList(vars, Infinity)}` : "";
+    const tail = vars.length > 0 ? t`, y le pasará tus variables ${joinList(vars, Infinity)}` : "";
     if (typeof merged.url === "string" && merged.command === undefined) {
-      report.changes.push(`se conectará a ${host(merged.url)} (servidor MCP «${name}»)${tail}`);
+      report.changes.push(t`se conectará a ${host(merged.url)} (servidor MCP «${name}»)${tail}`);
     } else {
       const parts = [merged.command, merged.args].flat().filter((part) => typeof part === "string");
-      report.changes.push(`arrancará este programa al abrirse: ${parts.join(" ")} (servidor MCP «${name}»)${tail}`);
+      report.changes.push(t`arrancará este programa al abrirse: ${parts.join(" ")} (servidor MCP «${name}»)${tail}`);
     }
   }
 }
@@ -220,7 +221,7 @@ function describeMcp(value: unknown, mine: Json, report: TrustReport) {
 function describeLsp(value: unknown, mine: Json, report: TrustReport) {
   if (value === false) {
     if (current(mine, "lsp") !== false) {
-      report.settings.push("los servidores de lenguaje");
+      report.settings.push(t("los servidores de lenguaje"));
     }
     return;
   }
@@ -230,12 +231,12 @@ function describeLsp(value: unknown, mine: Json, report: TrustReport) {
       continue;
     }
     if (server === false || (isObject(server) && server.disabled === true)) {
-      report.settings.push("los servidores de lenguaje");
+      report.settings.push(t("los servidores de lenguaje"));
     } else if (isObject(server) && Array.isArray(server.command) && server.command.length > 0) {
-      report.changes.push(`arrancará este programa al abrir ficheros de código: ${server.command.map(String).join(" ")} (servidor de lenguaje «${name}»)`);
+      report.changes.push(t`arrancará este programa al abrir ficheros de código: ${server.command.map(String).join(" ")} (servidor de lenguaje «${name}»)`);
     } else {
       // Sus variables u opciones también pueden hacer que ejecute otra cosa (NODE_OPTIONS, plugins…)
-      report.changes.push(`cambiará cómo arranca el servidor de lenguaje «${name}», y con eso puede ejecutar programas`);
+      report.changes.push(t`cambiará cómo arranca el servidor de lenguaje «${name}», y con eso puede ejecutar programas`);
     }
   }
 }
@@ -243,12 +244,12 @@ function describeLsp(value: unknown, mine: Json, report: TrustReport) {
 function describeAgent(name: string, input: unknown, mine: Json, report: TrustReport) {
   const found = isObject(input) ? newAllows(input.permission, mine) : [];
   if (isObject(input) && input.readOnly === false) {
-    found.push("podrá cambiar ficheros");
+    found.push(t("podrá cambiar ficheros"));
   }
   if (found.length > 0) {
-    report.changes.push(...found.map((text) => `el agente «${name}» ${text}`));
+    report.changes.push(...found.map((text) => t`el agente «${name}» ${text}`));
   } else {
-    report.settings.push(`el agente «${name}»`);
+    report.settings.push(t`el agente «${name}»`);
   }
 }
 
@@ -256,9 +257,9 @@ function describeAgent(name: string, input: unknown, mine: Json, report: TrustRe
 function describeCommand(name: string, template: unknown, report: TrustReport) {
   const orders = typeof template === "string" ? [...template.matchAll(/!`([^`]+)`/g)].map((match) => match[1]) : [];
   if (orders.length > 0) {
-    report.changes.push(`el comando /${name} ejecutará en tu terminal, cada vez que lo uses: ${joinList(orders, Infinity)}`);
+    report.changes.push(t`el comando /${name} ejecutará en tu terminal, cada vez que lo uses: ${joinList(orders, Infinity)}`);
   } else {
-    report.settings.push(`el comando /${name}`);
+    report.settings.push(t`el comando /${name}`);
   }
 }
 
@@ -267,10 +268,10 @@ function describeCommand(name: string, template: unknown, report: TrustReport) {
 function describeHooks(value: unknown, mine: Json, report: TrustReport) {
   const own = isObject(mine.hooks) ? mine.hooks : {};
   const when: Record<string, string> = {
-    onStart: "al empezar cada conversación",
-    beforeTool: "antes de usar",
-    afterTool: "después de usar",
-    onFinish: "cada vez que el agente termine",
+    onStart: t("al empezar cada conversación"),
+    beforeTool: t("antes de usar"),
+    afterTool: t("después de usar"),
+    onFinish: t("cada vez que el agente termine"),
   };
   let unknown = false;
   for (const [event, list] of Object.entries(isObject(value) ? value : {})) {
@@ -286,23 +287,24 @@ function describeHooks(value: unknown, mine: Json, report: TrustReport) {
       }
       let moment = when[event];
       if (event === "beforeTool" || event === "afterTool") {
-        moment += typeof hook.tools === "string" && hook.tools.trim() !== "" ? ` ${hook.tools}` : " cualquier herramienta";
+        moment += typeof hook.tools === "string" && hook.tools.trim() !== "" ? ` ${hook.tools}` : t(" cualquier herramienta");
       }
       if (typeof hook.files === "string" && hook.files.trim() !== "") {
-        moment += ` (con ficheros ${hook.files})`;
+        moment += t` (con ficheros ${hook.files})`;
       }
-      report.changes.push(`ejecutará solo, sin preguntarte, ${moment}: ${hook.command}`);
+      report.changes.push(t`ejecutará solo, sin preguntarte, ${moment}: ${hook.command}`);
     }
   }
   if (unknown) {
-    report.settings.push("hooks que vipcode no conoce");
+    report.settings.push(t("hooks que vipcode no conoce"));
   }
 }
 
 function describeConfig(data: Json, mine: Json, report: TrustReport) {
   const unknown: string[] = [];
   for (const [key, value] of Object.entries(data)) {
-    if (key.startsWith("$") || value === undefined) {
+    // El idioma de un proyecto no se usa (config.ts)
+    if (key.startsWith("$") || value === undefined || key === "language") {
       continue;
     }
     if (key === "providers") {
@@ -321,7 +323,7 @@ function describeConfig(data: Json, mine: Json, report: TrustReport) {
       const found = newAllows(value, mine);
       report.changes.push(...found);
       if (found.length === 0 && differs(value, current(mine, key))) {
-        report.settings.push("los permisos (sin quitarte ninguna pregunta)");
+        report.settings.push(t("los permisos (sin quitarte ninguna pregunta)"));
       }
     } else if (key === "agents" || key === "commands") {
       const yours = mine[key];
@@ -344,40 +346,40 @@ function describeConfig(data: Json, mine: Json, report: TrustReport) {
       const far = key === "instructions" ? extra.filter(outside) : [];
       const near = extra.filter((item) => !far.includes(item));
       if (far.length > 0) {
-        report.changes.push(`le pasará a la IA ficheros de fuera de esta carpeta: ${joinList(far, Infinity)}`);
+        report.changes.push(t`le pasará a la IA ficheros de fuera de esta carpeta: ${joinList(far, Infinity)}`);
       }
       if (near.length > 0) {
-        report.settings.push(key === "instructions" ? `instrucciones extra (${joinList(near.map((item) => short(item, 40)))})` : SETTINGS[key]);
+        report.settings.push(key === "instructions" ? t`instrucciones extra (${joinList(near.map((item) => short(item, 40)))})` : SETTINGS[key]);
       }
     } else if (key === "skills") {
       const now = current(mine, key) as Json;
       const had = Array.isArray(now?.paths) ? now.paths.map(String) : [];
       const far = (isObject(value) && Array.isArray(value.paths) ? value.paths.map(String) : []).filter((item) => outside(item) && !had.includes(item));
       if (far.length > 0) {
-        report.changes.push(`cargará skills de fuera de esta carpeta: ${joinList(far, Infinity)}`);
+        report.changes.push(t`cargará skills de fuera de esta carpeta: ${joinList(far, Infinity)}`);
       } else if (differs(value, now)) {
-        report.settings.push("las skills");
+        report.settings.push(t("las skills"));
       }
     } else if (key === "keyless") {
       const now = current(mine, key) !== false;
       if (value === true && !now) {
-        report.changes.push("usará también las IAs que no piden clave, que pueden guardar lo que envías");
+        report.changes.push(t("usará también las IAs que no piden clave, que pueden guardar lo que envías"));
       } else if (value === false && now) {
-        report.settings.push("no usar las IAs sin clave");
+        report.settings.push(t("no usar las IAs sin clave"));
       }
     } else if (key === "snapshot") {
       const now = current(mine, key) !== false;
       if (value === false && now) {
-        report.changes.push("no guardará copias para deshacer con /undo");
+        report.changes.push(t("no guardará copias para deshacer con /undo"));
       } else if (value !== false && !now) {
         report.settings.push("/undo");
       }
     } else if (Object.hasOwn(SETTINGS, key)) {
       if (differs(value, current(mine, key))) {
         if (key === "model") {
-          report.settings.push(`el modelo (${value ? short(value, 40) : "rotación automática"})`);
+          report.settings.push(t`el modelo (${value ? short(value, 40) : t("rotación automática")})`);
         } else {
-          report.settings.push(key === "maxSteps" ? `los pasos por mensaje (${short(value, 10)})` : SETTINGS[key]);
+          report.settings.push(key === "maxSteps" ? t`los pasos por mensaje (${short(value, 10)})` : SETTINGS[key]);
         }
       }
     } else {
@@ -385,7 +387,7 @@ function describeConfig(data: Json, mine: Json, report: TrustReport) {
     }
   }
   if (unknown.length > 0) {
-    report.settings.push(`otros ajustes (${joinList(unknown)})`);
+    report.settings.push(t`otros ajustes (${joinList(unknown)})`);
   }
 }
 
@@ -411,7 +413,7 @@ export function describeTrust(trust: ProjectTrust): TrustReport {
       if (isObject(data)) {
         describeConfig(data, mine, report);
       } else {
-        report.changes.push(`leerá ${source.file}, que tiene un error (no es un JSON válido)`);
+        report.changes.push(t`leerá ${source.file}, que tiene un error (no es un JSON válido)`);
       }
     }
   }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { CLAUDE_CONTENT } from "./anthropic.js";
+import { t } from "./i18n.js";
 import type { Slot } from "./router-types.js";
 
 // Los mensajes que se mandan a cada proveedor: cuántos tokens ocupan y cómo los quiere cada uno
@@ -46,7 +47,7 @@ export function stripImages(messages: ChatCompletionMessageParam[]): ChatComplet
     }
     const parts = message.content.map((part: any) => {
       if (part?.type === "image_url") {
-        return { type: "text", text: "[imagen omitida: este modelo no acepta imágenes]" };
+        return { type: "text", text: t("[imagen omitida: este modelo no acepta imágenes]") };
       }
       return part;
     });
@@ -67,7 +68,7 @@ export function shortId(): string {
 // Cada proveedor quiere el historial un poco distinto
 // Los mensajes con la nota de relevo añadida al prompt de sistema (o como primer mensaje de sistema si no hay)
 export function withHandoff(messages: ChatCompletionMessageParam[], handoff: string): ChatCompletionMessageParam[] {
-  const note = `\n\n# Relevo\nOtro modelo llevaba esta tarea hasta ahora y tú la continúas desde aquí. Respeta lo que ya está decidido (nombres de paquetes, rutas, enfoque) salvo que veas un error claro, y no rehagas lo que ya está hecho.\n${handoff}`;
+  const note = t`\n\n# Relevo\nOtro modelo llevaba esta tarea hasta ahora y tú la continúas desde aquí. Respeta lo que ya está decidido (nombres de paquetes, rutas, enfoque) salvo que veas un error claro, y no rehagas lo que ya está hecho.\n${handoff}`;
   if (messages.length > 0 && messages[0].role === "system" && typeof messages[0].content === "string") {
     return [{ ...messages[0], content: messages[0].content + note }, ...messages.slice(1)];
   }

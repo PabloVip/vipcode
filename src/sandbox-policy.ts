@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { t } from "./i18n.js";
 import { HOME_DIR, isInside, protectedDirs } from "./paths.js";
 import { hooksPaths, realPath } from "./permissions.js";
 import { readRegular } from "./readfile.js";
@@ -147,7 +148,7 @@ export function sandboxPolicy(settings: SandboxSettings, projectRoot: string, tm
   const home = realPath(os.homedir());
   // Tu carpeta personal entera (o el disco) como proyecto: dejar escribir en ella sería no aislar nada
   if (isInside(home, root)) {
-    throw new Error("la carpeta abierta es tu carpeta personal (o contiene la tuya), y un comando aislado puede escribir en toda la carpeta del proyecto. Abre vipcode en la carpeta de un proyecto");
+    throw new Error(t("la carpeta abierta es tu carpeta personal (o contiene la tuya), y un comando aislado puede escribir en toda la carpeta del proyecto. Abre vipcode en la carpeta de un proyecto"));
   }
   const git = gitDirsOf(root);
   const gitDirs = git?.dirs ?? [];

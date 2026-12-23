@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { memoryOf, withCpuLimit } from "./child-limits.js";
 import { debugLog } from "./debug.js";
+import { t } from "./i18n.js";
 import type { ChildMessage, ChildOptions } from "./pdf-child.mjs";
 import { spawnGroup } from "./process.js";
 import { stripControl, stripInvisible } from "./sanitize.js";
@@ -71,12 +72,12 @@ export function isPdf(file: string): boolean {
 export function pdfWriteError(file: string, name: string, content?: string): string | null {
   if (content === undefined) {
     return isPdf(file)
-      ? `Error: ${name} es un PDF: se puede leer, pero no editar. Escribe el resultado en un fichero nuevo (.md, .html…), o cambia el documento del que salió (Word, LaTeX…) y vuelve a exportarlo.`
+      ? t`Error: ${name} es un PDF: se puede leer, pero no editar. Escribe el resultado en un fichero nuevo (.md, .html…), o cambia el documento del que salió (Word, LaTeX…) y vuelve a exportarlo.`
       : null;
   }
   // Un PDF nuevo escrito a mano, con su cabecera, sí puede abrirse
   if (isPdf(file) || (path.extname(file).toLowerCase() === ".pdf" && !content.startsWith("%PDF-"))) {
-    return `Error: write_file solo escribe texto, y ${name} es un PDF: quedaría un fichero que no se abre. Escribe el contenido en un .md, .html o .tex y, si hace falta el PDF, conviértelo con un programa (pandoc, LibreOffice…) o con un script.`;
+    return t`Error: write_file solo escribe texto, y ${name} es un PDF: quedaría un fichero que no se abre. Escribe el contenido en un .md, .html o .tex y, si hace falta el PDF, conviértelo con un programa (pandoc, LibreOffice…) o con un script.`;
   }
   return null;
 }
@@ -243,7 +244,7 @@ function readPages(data: Uint8Array, from: number, maxPages: number, limits: Pdf
 }
 
 function range(first: number, last: number): string {
-  return first === last ? `página ${first}` : `páginas ${first}-${last}`;
+  return first === last ? t`página ${first}` : t`páginas ${first}-${last}`;
 }
 
 export interface PdfRequest {
@@ -273,24 +274,24 @@ export async function pdfToText(data: Uint8Array, request: PdfRequest): Promise<
   const from = positive(request.from, 1);
   const { total, pages, error, detail } = await readPages(data, from, Math.min(positive(request.count, MAX_PAGES), MAX_PAGES), limits, request.signal);
   if (error === "cancelled") {
-    return "Error: lectura cancelada.";
+    return t("Error: lectura cancelada.");
   }
   // Si ya había leído alguna página antes de cortarse, esas valen
   if (pages.length === 0 && error) {
     if (error === "password") {
-      return `Error: ${label} está protegido con contraseña y no se puede leer. Hace falta una copia sin ella: se abre en un lector de PDF, se escribe la contraseña y se guarda o se imprime como otro PDF.`;
+      return t`Error: ${label} está protegido con contraseña y no se puede leer. Hace falta una copia sin ella: se abre en un lector de PDF, se escribe la contraseña y se guarda o se imprime como otro PDF.`;
     }
     if (error === "timeout" || error === "memory") {
-      const reason = error === "timeout" ? `tarda más de ${Math.round((limits.timeoutMs ?? TIMEOUT_MS) / 1000)} s en leerse` : "necesita demasiada memoria";
-      return `Error: ${label} ${reason}: puede estar dañado o hecho para atascar a quien lo abra. Si es de fiar, guárdalo otra vez desde un lector de PDF o divídelo en partes.`;
+      const reason = error === "timeout" ? t`tarda más de ${Math.round((limits.timeoutMs ?? TIMEOUT_MS) / 1000)} s en leerse` : t("necesita demasiada memoria");
+      return t`Error: ${label} ${reason}: puede estar dañado o hecho para atascar a quien lo abra. Si es de fiar, guárdalo otra vez desde un lector de PDF o divídelo en partes.`;
     }
     if (error === "start") {
-      return `Error: no se ha podido arrancar el lector de PDF${detail ? ` (${stripControl(detail).split("\n")[0].slice(0, 200)})` : ""}.`;
+      return t`Error: no se ha podido arrancar el lector de PDF${detail ? ` (${stripControl(detail).split("\n")[0].slice(0, 200)})` : ""}.`;
     }
-    return `Error: ${label} está dañado o no es un PDF de verdad: no se puede abrir. Si se ha descargado, prueba a descargarlo otra vez.`;
+    return t`Error: ${label} está dañado o no es un PDF de verdad: no se puede abrir. Si se ha descargado, prueba a descargarlo otra vez.`;
   }
   if (from > total) {
-    return `Error: ${label} tiene ${total} ${total === 1 ? "página" : "páginas"}: no hay página ${from}.`;
+    return t`Error: ${label} tiene ${total} ${total === 1 ? t("página") : t("páginas")}: no hay página ${from}.`;
   }
   // Solo páginas enteras, salvo que la primera ya no quepa
   let used = 0;
@@ -301,31 +302,31 @@ export async function pdfToText(data: Uint8Array, request: PdfRequest): Promise<
   const last = shown[shown.length - 1].number;
   const more = last < total ? next(last + 1) : "";
   if (shown.every((page) => page.text === "" && !page.failed)) {
-    const which = shown.length === total ? "no tiene texto que se pueda leer" : `no tiene texto que se pueda leer (${range(from, last)} de ${total})`;
-    return `Error: ${label} ${which}: seguramente es un documento escaneado o son imágenes. Para leerlo hay que pasarle un OCR (por ejemplo, «ocrmypdf entrada.pdf salida.pdf») o guardar las páginas que interesen como imagen PNG y adjuntarlas con @.${more ? ` Para mirar las demás páginas, ${more}.` : ""}`;
+    const which = shown.length === total ? t("no tiene texto que se pueda leer") : t`no tiene texto que se pueda leer (${range(from, last)} de ${total})`;
+    return t`Error: ${label} ${which}: seguramente es un documento escaneado o son imágenes. Para leerlo hay que pasarle un OCR (por ejemplo, «ocrmypdf entrada.pdf salida.pdf») o guardar las páginas que interesen como imagen PNG y adjuntarlas con @.${more ? t` Para mirar las demás páginas, ${more}.` : ""}`;
   }
   const blocks = shown.map((page) => {
     let text = page.text;
     if (page.failed) {
-      text = "(esta página está dañada y no se puede leer)";
+      text = t("(esta página está dañada y no se puede leer)");
     } else if (text === "") {
-      text = "(sin texto: puede ser una imagen)";
+      text = t("(sin texto: puede ser una imagen)");
     } else if (text.length > MAX_CHARS) {
-      text = `${text.slice(0, MAX_CHARS)}\n[… faltan ${text.length - MAX_CHARS} caracteres de esta página …]`;
+      text = t`${text.slice(0, MAX_CHARS)}\n[… faltan ${text.length - MAX_CHARS} caracteres de esta página …]`;
     }
-    return `--- página ${page.number} ---\n${text}`;
+    return t`--- página ${page.number} ---\n${text}`;
   });
   let footer = "";
   if (error && last === pages[pages.length - 1].number) {
-    footer = `\n[la página ${last + 1} no se ha podido leer: ${error === "timeout" ? "tarda demasiado" : error === "memory" ? "necesita demasiada memoria" : "está dañada"}${last + 1 < total ? `; para las siguientes, ${next(last + 2)}` : ""}]`;
+    footer = t`\n[la página ${last + 1} no se ha podido leer: ${error === "timeout" ? t("tarda demasiado") : error === "memory" ? t("necesita demasiada memoria") : t("está dañada")}${last + 1 < total ? t`; para las siguientes, ${next(last + 2)}` : ""}]`;
   } else if (more) {
-    footer = `\n[para seguir, ${more}]`;
+    footer = t`\n[para seguir, ${more}]`;
   }
-  return `PDF ${label} (${range(from, last)} de ${total})\n${blocks.join("\n")}${footer}`;
+  return t`PDF ${label} (${range(from, last)} de ${total})\n${blocks.join("\n")}${footer}`;
 }
 
 function tooBig(label: string): string {
-  return `Error: ${label} ocupa más de ${MAX_PDF_BYTES / 1024 / 1024} MB: no se lee. Divídelo en partes o guárdalo con las imágenes comprimidas.`;
+  return t`Error: ${label} ocupa más de ${MAX_PDF_BYTES / 1024 / 1024} MB: no se lee. Divídelo en partes o guárdalo con las imágenes comprimidas.`;
 }
 
 // Un PDF del proyecto. La ruta tiene que venir ya comprobada (resolvePath, y el permiso si puede guardar secretos)
@@ -333,13 +334,13 @@ export async function readPdfFile(file: string, label: string, from?: unknown, c
   if (fs.statSync(file).size > MAX_PDF_BYTES) {
     return tooBig(label);
   }
-  return pdfToText(fs.readFileSync(file), { label, from, count, next: (page) => `usa read_file con offset: ${page}`, signal, limits });
+  return pdfToText(fs.readFileSync(file), { label, from, count, next: (page) => t`usa read_file con offset: ${page}`, signal, limits });
 }
 
 // Un PDF de internet: la página se pide como en los navegadores, con #page=N al final de la dirección
 export async function readPdfUrl(data: Uint8Array, url: URL, hash: string, signal?: AbortSignal): Promise<string> {
   const label = url.href.replace(/#.*$/, "");
-  return pdfToText(data, { label, from: /[#&]page=(\d+)/.exec(hash)?.[1], next: (page) => `pide ${label}#page=${page}`, signal });
+  return pdfToText(data, { label, from: /[#&]page=(\d+)/.exec(hash)?.[1], next: (page) => t`pide ${label}#page=${page}`, signal });
 }
 
 // ¿Dice el servidor que esto es un PDF? Muchos los mandan como un fichero cualquiera, con el nombre en la dirección
@@ -356,7 +357,7 @@ export async function attachPdfs(text: string, pdfs: { file: string; label: stri
     try {
       content = await readPdfFile(file, label, undefined, undefined, signal);
     } catch (err) {
-      content = `Error: ${label} no se puede leer (${(err as Error).message})`;
+      content = t`Error: ${label} no se puede leer (${(err as Error).message})`;
     }
     if (content.startsWith("Error")) {
       failed.push(content.replace(/^Error: /, ""));
@@ -366,5 +367,5 @@ export async function attachPdfs(text: string, pdfs: { file: string; label: stri
   if (blocks.length === 0) {
     return { text, failed };
   }
-  return { text: `${text}\n\nPDF adjuntos con @ (ya leídos):\n\n${blocks.join("\n\n")}`, failed };
+  return { text: t`${text}\n\nPDF adjuntos con @ (ya leídos):\n\n${blocks.join("\n\n")}`, failed };
 }

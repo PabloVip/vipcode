@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { msg } from "./i18n.js";
 // Las interfaces que se pueden elegir con /interfaz (se guarda en "interfaz" en tu configuración). Todas son de pantalla
 // completa: la conversación con su propio scroll y la caja de escribir fija abajo
 
@@ -18,16 +19,16 @@ export interface Interface {
 export const INTERFACES: Interface[] = [
   {
     id: "completa",
-    label: "Pantalla completa",
-    description: "la conversación con su propio scroll, ratón y Ctrl+F (la de serie)",
+    label: msg("Pantalla completa"),
+    description: msg("la conversación con su propio scroll, ratón y Ctrl+F (la de serie)"),
     compact: false,
     minimal: false,
     pets: false,
   },
   {
     id: "compacta",
-    label: "Compacta",
-    description: "sin espacios ni bordes de más: cabe más conversación en la pantalla",
+    label: msg("Compacta"),
+    description: msg("sin espacios ni bordes de más: cabe más conversación en la pantalla"),
     compact: true,
     minimal: false,
     pets: false,
@@ -35,15 +36,15 @@ export const INTERFACES: Interface[] = [
   {
     id: "zen",
     label: "Zen",
-    description: "lo justo: sin bienvenida, sin bordes y con la barra de abajo mínima",
+    description: msg("lo justo: sin bienvenida, sin bordes y con la barra de abajo mínima"),
     compact: false,
     minimal: true,
     pets: false,
   },
   {
     id: "criaturas",
-    label: "Criaturas",
-    description: "como la completa, con un monstruito de píxeles a la derecha: sale otro con cada respuesta",
+    label: msg("Criaturas"),
+    description: msg("como la completa, con un monstruito de píxeles a la derecha: sale otro con cada respuesta"),
     compact: false,
     minimal: false,
     pets: true,
@@ -53,8 +54,8 @@ export const INTERFACES: Interface[] = [
 // Las que había antes y se han quitado porque no funcionaban bien en todas las terminales: la clásica (al cambiar el
 // tamaño de la ventana dejaba trozos repetidos en la pantalla) y la de alto contraste (con fondo claro se leía peor)
 export const RETIRED_INTERFACES: Record<string, string> = {
-  clasica: "Clásica",
-  contraste: "Alto contraste",
+  clasica: msg("Clásica"),
+  contraste: msg("Alto contraste"),
 };
 
 // La interfaz de tu configuración (si no existe, la de serie)

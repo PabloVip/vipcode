@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { walkFiles } from "./filelist.js";
 import { IgnoreTree, MAX_IGNORE_BYTES } from "./gitignore.js";
+import { t } from "./i18n.js";
 import { isInside } from "./paths.js";
 import { readRegular } from "./readfile.js";
 import { isSecretPath } from "./secrets.js";
@@ -342,7 +343,7 @@ function leftOut(files: MapFile[], shown: Set<MapFile>, base: string): string {
   if (total === 0) {
     return "";
   }
-  return `[No caben ${total} ficheros más: ${list.slice(0, 8).map(([dir, count]) => `${dir}/ ${count}`).join(", ")}${list.length > 8 ? "…" : ""}. Para verlos, pide esa carpeta con path]`;
+  return t`[No caben ${total} ficheros más: ${list.slice(0, 8).map(([dir, count]) => `${dir}/ ${count}`).join(", ")}${list.length > 8 ? "…" : ""}. Para verlos, pide esa carpeta con path]`;
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -350,18 +351,18 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 // Un solo fichero: todo lo que declara, con su línea (para no leer entero uno muy largo)
 async function fileOutline(abs: string, name: string, limits: MapLimits): Promise<string> {
   if (isSecretPath(name)) {
-    return `Error: ${name} puede guardar claves: no sale en el mapa.`;
+    return t`Error: ${name} puede guardar claves: no sale en el mapa.`;
   }
   if (!isCodeFile(name)) {
-    return `Error: ${name} no es un fichero de código que el mapa sepa leer. Usa read_file.`;
+    return t`Error: ${name} no es un fichero de código que el mapa sepa leer. Usa read_file.`;
   }
   const read = await readFile(abs, limits, { bytes: limits.maxTotalBytes });
   if (!read) {
-    return `Error: no se puede leer ${name}.`;
+    return t`Error: no se puede leer ${name}.`;
   }
   const { symbols, lines } = read.info;
   if (symbols.length === 0) {
-    return `No se han encontrado funciones ni clases en ${name}${lines > 0 ? ` (${lines} líneas)` : ""}. Usa read_file o grep.`;
+    return t`No se han encontrado funciones ni clases en ${name}${lines > 0 ? t` (${lines} líneas)` : ""}. Usa read_file o grep.`;
   }
   // Si no caben todas, se quedan fuera las menos importantes
   let left = limits.maxChars;
@@ -373,7 +374,7 @@ async function fileOutline(abs: string, name: string, limits: MapLimits): Promis
     })
     .sort((a, b) => a.line - b.line);
   const more = symbols.length - chosen.length;
-  return `Mapa de ${name} (${lines} líneas; nombre:línea)\n${showSymbols(chosen, true)}${more > 0 ? `\n[y ${more} más]` : ""}`;
+  return t`Mapa de ${name} (${lines} líneas; nombre:línea)\n${showSymbols(chosen, true)}${more > 0 ? t`\n[y ${more} más]` : ""}`;
 }
 
 // El mapa de «target»: la raíz del proyecto, una carpeta o un fichero de dentro
@@ -388,10 +389,10 @@ export async function projectMap(projectRoot: string, target: string, options: M
     dir = fs.realpathSync.native(target);
     isFile = fs.statSync(dir).isFile();
   } catch {
-    return `Error: ${path.relative(projectRoot, target).split(path.sep).join("/") || "."} no existe.`;
+    return t`Error: ${path.relative(projectRoot, target).split(path.sep).join("/") || "."} no existe.`;
   }
   if (!isInside(dir, root)) {
-    return "Error: esa ruta está fuera del proyecto.";
+    return t("Error: esa ruta está fuera del proyecto.");
   }
   const base = path.relative(root, dir).split(path.sep).join("/");
   const label = base === "" ? "." : `${base}/`;
@@ -408,7 +409,7 @@ export async function projectMap(projectRoot: string, target: string, options: M
       }
     }
   } catch {
-    return `Error: no se puede leer la carpeta ${label}.`;
+    return t`Error: no se puede leer la carpeta ${label}.`;
   }
   const walked = await walkFiles(dir, [...(options.skip || []), ...hiddenDirs], { maxMs: WALK_MS });
   let partial = walked.partial;
@@ -443,7 +444,7 @@ export async function projectMap(projectRoot: string, target: string, options: M
     if (i % 200 === 199) {
       await new Promise((resolve) => setImmediate(resolve));
       if (options.signal?.aborted) {
-        return "Cancelado por el usuario";
+        return t("Cancelado por el usuario");
       }
       if (late()) {
         partial = true;
@@ -483,10 +484,10 @@ export async function projectMap(projectRoot: string, target: string, options: M
   };
   await Promise.all(Array.from({ length: 8 }, worker));
   if (options.signal?.aborted) {
-    return "Cancelado por el usuario";
+    return t("Cancelado por el usuario");
   }
   if (files.length === 0) {
-    return `No hay ficheros de código en ${label}${partial ? " (o no ha dado tiempo a verlos: prueba con una carpeta más concreta)" : ""}.`;
+    return t`No hay ficheros de código en ${label}${partial ? t(" (o no ha dado tiempo a verlos: prueba con una carpeta más concreta)") : ""}.`;
   }
 
   // Leídos a la vez llegan en cualquier orden: el mapa tiene que salir siempre igual
@@ -496,11 +497,11 @@ export async function projectMap(projectRoot: string, target: string, options: M
   const picks = choose(files, limits.maxChars);
   const notes = [
     leftOut(files, new Set(picks.map((pick) => pick.file)), base),
-    odd > 0 ? `[Sin ${plural(odd, "fichero", "ficheros")} de nombre raro]` : "",
-    partial ? "[El proyecto es muy grande y no se ha mirado entero: pide una carpeta con path]" : "",
+    odd > 0 ? t`[Sin ${plural(odd, t("fichero"), t("ficheros"))} de nombre raro]` : "",
+    partial ? t("[El proyecto es muy grande y no se ha mirado entero: pide una carpeta con path]") : "",
   ].filter(Boolean);
   return [
-    `Mapa de ${label} (${plural(files.length, "fichero de código", "ficheros de código")}, primero lo importante; en los largos, (líneas) y nombre:línea)`,
+    t`Mapa de ${label} (${plural(files.length, t("fichero de código"), t("ficheros de código"))}, primero lo importante; en los largos, (líneas) y nombre:línea)`,
     ...render(picks),
     ...notes,
   ].join("\n");

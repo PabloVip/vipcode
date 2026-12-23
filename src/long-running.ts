@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { msg, t } from "./i18n.js";
 import { splitArgs } from "./shell.js";
 
 // Comandos que no terminan solos: servidores de desarrollo y modos «watch». Si el agente lanza uno, se queda esperando hasta
@@ -12,7 +13,7 @@ export interface LongRunning {
   alternative: string;
 }
 
-const BUILD = "el build del proyecto (npm run build)";
+const BUILD = msg("el build del proyecto (npm run build)");
 
 // Se comparan con el comando ya limpio: sin rutas, sin .cmd ni .exe, sin npx, sin variables delante, sin lo que solo lanza
 // otro programa («bundle exec», «uv run»…) y con «python -m módulo» como el módulo
@@ -30,50 +31,50 @@ const LONG_RUNNING: { pattern: RegExp; alternative: string }[] = [
   { pattern: /^gatsby (develop|serve)\b/i, alternative: "gatsby build" },
   { pattern: /^vue-cli-service serve\b/i, alternative: "vue-cli-service build" },
   { pattern: /^react-scripts start\b/i, alternative: "react-scripts build" },
-  { pattern: /^(webpack serve\b|webpack-dev-server\b)/i, alternative: "webpack (sin serve)" },
+  { pattern: /^(webpack serve\b|webpack-dev-server\b)/i, alternative: msg("webpack (sin serve)") },
   { pattern: /^parcel\b(?!.*\sbuild\b)/i, alternative: "parcel build" },
   { pattern: /^(ember|ionic) serve\b/i, alternative: BUILD },
   { pattern: /^(expo|react-native) start\b/i, alternative: BUILD },
   { pattern: /^nest start\b/i, alternative: "nest build" },
   { pattern: /^strapi (develop|start)\b/i, alternative: "strapi build" },
-  { pattern: /^(hugo server|jekyll serve)\b/i, alternative: "hugo o jekyll build" },
+  { pattern: /^(hugo server|jekyll serve)\b/i, alternative: msg("hugo o jekyll build") },
   { pattern: /^(storybook (dev|start)|start-storybook)\b/i, alternative: "storybook build" },
   { pattern: /^(wrangler|netlify|vercel) dev\b/i, alternative: BUILD },
   { pattern: /^firebase (emulators:start|serve)\b/i, alternative: BUILD },
   { pattern: /^sam local start-(api|lambda)\b/i, alternative: "sam build" },
   // bin/dev (Rails) y los que arrancan un Procfile
   { pattern: /^(dev|(foreman|overmind|honcho) start)(\s|$)/i, alternative: BUILD },
-  { pattern: /^(nodemon|ts-node-dev|node-dev|supervisor)\b/i, alternative: "ejecutar el programa una vez, si termina solo" },
+  { pattern: /^(nodemon|ts-node-dev|node-dev|supervisor)\b/i, alternative: msg("ejecutar el programa una vez, si termina solo") },
   { pattern: /^tsx watch\b/i, alternative: "tsc --noEmit" },
   { pattern: /^(serve|http-server|live-server|lite-server|browser-sync)\b/i, alternative: BUILD },
-  { pattern: /^http\.server\b/i, alternative: "no hace falta servir nada para comprobarlo" },
+  { pattern: /^http\.server\b/i, alternative: msg("no hace falta servir nada para comprobarlo") },
   { pattern: /^(manage\.py|django) runserver\b/i, alternative: "python manage.py check" },
-  { pattern: /^(flask\b.*\srun\b|uvicorn\b|gunicorn\b|hypercorn\b|streamlit run\b|jupyter (notebook|lab)\b)/i, alternative: "las pruebas del proyecto, o python -m compileall" },
-  { pattern: /^php\s+-S\b/i, alternative: "php -l para comprobar la sintaxis" },
+  { pattern: /^(flask\b.*\srun\b|uvicorn\b|gunicorn\b|hypercorn\b|streamlit run\b|jupyter (notebook|lab)\b)/i, alternative: msg("las pruebas del proyecto, o python -m compileall") },
+  { pattern: /^php\s+-S\b/i, alternative: msg("php -l para comprobar la sintaxis") },
   { pattern: /^php\s+artisan\s+serve\b/i, alternative: "php artisan test" },
   { pattern: /^rails (s|server)\b/i, alternative: "rails test" },
   { pattern: /^(mvn|mvnw)\b.*\b(spring-boot:run|quarkus:dev|jetty:run|tomcat7:run)\b/i, alternative: "mvn package" },
   { pattern: /^(gradle|gradlew)\b.*\b(bootrun|quarkusdev)\b/i, alternative: "gradle build" },
   { pattern: /^dotnet watch\b/i, alternative: "dotnet build" },
-  { pattern: /^(cargo watch|air)\b/i, alternative: "cargo build o go build" },
+  { pattern: /^(cargo watch|air)\b/i, alternative: msg("cargo build o go build") },
   // up sin -d no vuelve; con --abort-on-container-exit, --exit-code-from o --wait sí (así se pasan pruebas en CI)
   {
     pattern: /^(docker compose|docker-compose)\b.*\sup\b(?!.*\s(-[a-z]*d[a-z]*|--detach|--abort-on-container-exit|--exit-code-from|--wait|--no-start)(\s|=|$))/i,
     alternative: "docker compose up -d",
   },
   { pattern: /^(docker compose|docker-compose)\b.*\swatch\b/i, alternative: "docker compose up -d" },
-  { pattern: /^(docker|podman|kubectl) (compose )?logs\b.*\s(-f|--follow)\b/i, alternative: "logs sin -f (por ejemplo con --tail 50)" },
+  { pattern: /^(docker|podman|kubectl) (compose )?logs\b.*\s(-f|--follow)\b/i, alternative: msg("logs sin -f (por ejemplo con --tail 50)") },
   { pattern: /^kubectl port-forward\b/i, alternative: "kubectl get" },
-  { pattern: /^kubectl\b.*\sget\b.*\s(-w|--watch|--watch-only)(=true)?(\s|$)/i, alternative: "kubectl get sin -w" },
+  { pattern: /^kubectl\b.*\sget\b.*\s(-w|--watch|--watch-only)(=true)?(\s|$)/i, alternative: msg("kubectl get sin -w") },
   { pattern: /^tail\b.*\s(-[a-z0-9]*f[a-z0-9]*|--follow\S*)(\s|$)/i, alternative: "tail -n 50" },
   { pattern: /^journalctl\b.*\s(-[a-z]*f[a-z]*|--follow)(\s|$)/i, alternative: "journalctl -n 50" },
   { pattern: /^get-content\b.*\s-wait\b/i, alternative: "Get-Content -Tail 50" },
-  { pattern: /^watch\s+\S/i, alternative: "ejecutar el comando una vez" },
+  { pattern: /^watch\s+\S/i, alternative: msg("ejecutar el comando una vez") },
   // En Windows -t es «para siempre»; en macOS, -t <segundos> es un tiempo límite
   { pattern: /^ping\b.*\s-t(\s+(?!\d+(\s|$))\S|\s*$)/i, alternative: "ping -n 4" },
   { pattern: /^(ngrok|localtunnel|lt)\b/i, alternative: BUILD },
   // -w es «watch» solo en estas: en jest, por ejemplo, es otra cosa
-  { pattern: /^(tsc|webpack|rollup|babel|sass|lessc|tailwindcss|tailwind|esbuild|swc|node-sass|stylus)\b.*\s-[a-z]*w(\s|$)/i, alternative: "el mismo comando sin -w" },
+  { pattern: /^(tsc|webpack|rollup|babel|sass|lessc|tailwindcss|tailwind|esbuild|swc|node-sass|stylus)\b.*\s-[a-z]*w(\s|$)/i, alternative: msg("el mismo comando sin -w") },
 ];
 
 // Estos solo miran o guardan texto, o esperan a algo que acaba («gh pr checks --watch»): un «--watch» no los hace eternos
@@ -232,19 +233,19 @@ function checkPart(part: string): LongRunning | null {
   if (SCRIPT_RUNNERS.has(words[0])) {
     const script = scriptOf(words);
     if (script && isServerScript(script)) {
-      return { command, alternative: BUILD };
+      return { command, alternative: t(BUILD) };
     }
   }
   for (const rule of LONG_RUNNING) {
     if (rule.pattern.test(command)) {
-      return { command, alternative: rule.alternative };
+      return { command, alternative: t(rule.alternative) };
     }
   }
   // Fuera de las comillas: en «--message "--watch"» es solo texto. «kubectl rollout status» espera a que acabe y termina
   const unquoted = part.replace(/"[^"]*"|'[^']*'/g, " ");
   const waitsForEnd = words[0] === "kubectl" && words[1] === "rollout";
   if (!NEVER_WATCH.has(words[0]) && !waitsForEnd && /\s--(watch|watchall)(=true)?(\s|$)/i.test(unquoted)) {
-    return { command, alternative: "el mismo comando sin --watch" };
+    return { command, alternative: t("el mismo comando sin --watch") };
   }
   return null;
 }

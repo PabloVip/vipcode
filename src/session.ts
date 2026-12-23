@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import type { ContextSummary } from "./context.js";
+import { locale, msg, t } from "./i18n.js";
 import { toolLabel } from "./labels.js";
 import { EXPORTS_DIR, HISTORY_PATH, SESSIONS_DIR, ensureHomeDir, writeFileAtomic } from "./paths.js";
 import { describeCall } from "./tools.js";
@@ -58,7 +59,7 @@ export function newStats(): SessionStats {
   return { steps: 0, models: {}, switches: 0, work: {}, tools: {}, toolErrors: {}, stuck: 0, stopped: 0, announced: 0, unchecked: 0 };
 }
 
-const WORK_NAMES: Record<string, string> = { main: "principal", subagent: "subagentes", summary: "resúmenes" };
+const WORK_NAMES: Record<string, string> = { main: msg("principal"), subagent: msg("subagentes"), summary: msg("resúmenes") };
 
 // Las cuentas en texto (vacío si todavía no ha pasado nada)
 export function statsReport(stats: SessionStats | undefined): string[] {
@@ -68,25 +69,25 @@ export function statsReport(stats: SessionStats | undefined): string[] {
   const byCount = (table: Record<string, number>) => Object.entries(table).sort((a, b) => b[1] - a[1]);
   const models = byCount(stats.models);
   const tools = byCount(stats.tools);
-  const lines = [`Esta conversación: ${stats.steps} peticiones al modelo y ${stats.switches} cambios de modelo a mitad de una tarea`];
-  lines.push(`Modelos: ${models.slice(0, 8).map(([name, count]) => `${name} (${count})`).join(", ")}${models.length > 8 ? ` y ${models.length - 8} más` : ""}`);
+  const lines = [t`Esta conversación: ${stats.steps} peticiones al modelo y ${stats.switches} cambios de modelo a mitad de una tarea`];
+  lines.push(t`Modelos: ${models.slice(0, 8).map(([name, count]) => `${name} (${count})`).join(", ")}${models.length > 8 ? t` y ${models.length - 8} más` : ""}`);
   // Por trabajo: así se ve si los resúmenes y los subagentes han ido a otros modelos que el trabajo principal
   const work = stats.work && typeof stats.work === "object" ? stats.work : {};
   const kinds = Object.entries(WORK_NAMES)
     .map(([kind, name]) => {
       const table = work[kind];
       const done = table && typeof table === "object" ? byCount(table).filter(([, count]) => typeof count === "number") : [];
-      return done.length > 0 ? `${name}: ${done.slice(0, 3).map(([model, count]) => `${model} (${count})`).join(", ")}${done.length > 3 ? ` y ${done.length - 3} más` : ""}` : "";
+      return done.length > 0 ? `${name}: ${done.slice(0, 3).map(([model, count]) => `${model} (${count})`).join(", ")}${done.length > 3 ? t` y ${done.length - 3} más` : ""}` : "";
     })
     .filter(Boolean);
   if (kinds.length > 0) {
-    lines.push(`Por trabajo: ${kinds.join(" · ")}`);
+    lines.push(t`Por trabajo: ${kinds.join(" · ")}`);
   }
   if (tools.length > 0) {
-    const errors = (name: string) => (stats.toolErrors[name] ? `, ${stats.toolErrors[name]} con error` : "");
-    lines.push(`Herramientas: ${tools.map(([name, count]) => `${name} ${count}${errors(name)}`).join(" · ")}`);
+    const errors = (name: string) => (stats.toolErrors[name] ? t`, ${stats.toolErrors[name]} con error` : "");
+    lines.push(t`Herramientas: ${tools.map(([name, count]) => `${name} ${count}${errors(name)}`).join(" · ")}`);
   }
-  lines.push(`Atascos: ${stats.stuck} · paradas por atasco: ${stats.stopped} · anuncios sin hacerlo: ${stats.announced} · código sin comprobar: ${stats.unchecked}`);
+  lines.push(t`Atascos: ${stats.stuck} · paradas por atasco: ${stats.stopped} · anuncios sin hacerlo: ${stats.announced} · código sin comprobar: ${stats.unchecked}`);
   return lines;
 }
 
@@ -110,6 +111,13 @@ export interface Session {
   stats?: SessionStats;
 }
 
+// Se guarda en español y se traduce al enseñarla
+const UNTITLED = msg("(sin título)");
+
+export function sessionTitle(session: Pick<Session, "title">): string {
+  return session.title === UNTITLED ? t(UNTITLED) : session.title;
+}
+
 export function newSession(cwd: string): Session {
   const now = new Date();
   // id legible y ordenable: 20261029-174512-k3x
@@ -117,7 +125,7 @@ export function newSession(cwd: string): Session {
   const suffix = Math.random().toString(36).slice(2, 5);
   return {
     id: `${stamp}-${suffix}`,
-    title: "(sin título)",
+    title: UNTITLED,
     cwd,
     created: Date.now(),
     updated: Date.now(),
@@ -142,7 +150,7 @@ function contentText(content: unknown): string {
           return part.text;
         }
         if (part.type === "image_url") {
-          return "[imagen]";
+          return t("[imagen]");
         }
         return "";
       })
@@ -157,12 +165,13 @@ function userText(text: string): string {
   const attached = clean.indexOf("\n\nFicheros adjuntos con @");
   if (attached >= 0) {
     const names = [...clean.slice(attached).matchAll(/<(?:fichero|carpeta) ruta="([^"]+)">/g)].map((match) => match[1]);
-    clean = `${clean.slice(0, attached)}\n\n_Adjuntos: ${names.join(", ")}_`;
+    clean = t`${clean.slice(0, attached)}\n\n_Adjuntos: ${names.join(", ")}_`;
   }
   return clean.replace(/^\((?:Nota|El usuario ha ejecutado)[\s\S]*?\)\n\n/, "").replace(/^\[Mensaje nuevo del usuario mientras trabajabas\] /, "");
 }
 
-// Las sesiones de antes no tenían historial: se saca de los mensajes que quedan
+// Las sesiones de antes no tenían historial: se saca de los mensajes que quedan. Son todas de cuando vipcode solo hablaba
+// español, así que lo que puso él se reconoce con el texto a mano
 function logFromMessages(messages: ChatCompletionMessageParam[], time: number): LogEntry[] {
   const log: LogEntry[] = [];
   const results = new Map<string, string>();
@@ -178,7 +187,7 @@ function logFromMessages(messages: ChatCompletionMessageParam[], time: number): 
         continue;
       }
       if (text.startsWith("Resumen de la conversación anterior:")) {
-        log.push({ role: "info", text: "Conversación resumida para ahorrar contexto (lo anterior al resumen ya no se guardaba entonces).", time });
+        log.push({ role: "info", text: t("Conversación resumida para ahorrar contexto (lo anterior al resumen ya no se guardaba entonces)."), time });
         continue;
       }
       log.push({ role: "user", text: userText(text), time });
@@ -202,7 +211,7 @@ function normalize(data: Partial<Session>): Session {
   const messages = Array.isArray(data.messages) ? data.messages : [];
   return {
     id: String(data.id),
-    title: data.title || "(sin título)",
+    title: data.title || UNTITLED,
     cwd: data.cwd || "",
     created: data.created || data.updated || Date.now(),
     updated: data.updated || Date.now(),
@@ -245,7 +254,7 @@ export function saveSession(session: Session) {
   }
   fs.mkdirSync(SESSIONS_DIR, { recursive: true });
   session.updated = Date.now();
-  if (session.title === "(sin título)") {
+  if (session.title === UNTITLED) {
     // Sin los ficheros adjuntos con @
     const text = firstUserText(session).split("\n\nFicheros adjuntos con @")[0];
     if (text) {
@@ -316,14 +325,14 @@ export function resolveSession(ref: string, cwd: string): { session: Session } |
   const wanted = ref.trim();
   if (/^\d+$/.test(wanted)) {
     const session = listSessions(cwd)[Number(wanted) - 1];
-    return session ? { session } : { error: `No hay ninguna sesión con el número ${wanted} en esta carpeta. Mira «vipcode sessions».` };
+    return session ? { session } : { error: t`No hay ninguna sesión con el número ${wanted} en esta carpeta. Mira «vipcode sessions».` };
   }
   const session = wanted ? loadSession(wanted) : null;
   if (!session) {
-    return { error: `No existe la sesión «${wanted}». Mira «vipcode sessions».` };
+    return { error: t`No existe la sesión «${wanted}». Mira «vipcode sessions».` };
   }
   if (session.cwd !== cwd) {
-    return { error: `La sesión ${session.id} es de otra carpeta (${session.cwd || "desconocida"}): solo se retoman las de la carpeta en la que estás. Para seguirla, ve a su carpeta y abre vipcode allí.` };
+    return { error: t`La sesión ${session.id} es de otra carpeta (${session.cwd || "desconocida"}): solo se retoman las de la carpeta en la que estás. Para seguirla, ve a su carpeta y abre vipcode allí.` };
   }
   return { session };
 }
@@ -345,32 +354,32 @@ function fence(text: string, lang = ""): string[] {
   return [`${ticks}${lang}`, text, ticks];
 }
 
-// En español aunque el sistema no diga el idioma: 29/10/2026, 20:06:06
+// En el idioma de vipcode aunque el sistema no diga el idioma: 29/10/2026, 20:06:06
 function when(time: number): string {
-  return new Date(time).toLocaleString("es-ES");
+  return new Date(time).toLocaleString(locale());
 }
 
 // La conversación entera en Markdown (sale del historial, que no se resume nunca)
 export function exportMarkdown(session: Session): string {
   const lines: string[] = [
-    `# ${session.title}`,
+    `# ${sessionTitle(session)}`,
     "",
-    `- Carpeta: \`${session.cwd}\``,
-    `- Empezada: ${when(session.created)} · Última actividad: ${when(session.updated)}`,
-    `- Tokens: ${session.usage.prompt} de entrada, ${session.usage.completion} de salida`,
+    t`- Carpeta: \`${session.cwd}\``,
+    t`- Empezada: ${when(session.created)} · Última actividad: ${when(session.updated)}`,
+    t`- Tokens: ${session.usage.prompt} de entrada, ${session.usage.completion} de salida`,
     "",
     "---",
     "",
   ];
   for (const entry of session.log) {
     if (entry.role === "user") {
-      const images = entry.images ? ` · ${entry.images} imagen${entry.images > 1 ? "es" : ""}` : "";
-      lines.push(`### Tú · ${when(entry.time)}${images}`, "", entry.text, "");
+      const images = entry.images ? (entry.images > 1 ? t` · ${entry.images} imágenes` : t` · ${entry.images} imagen`) : "";
+      lines.push(t`### Tú · ${when(entry.time)}${images}`, "", entry.text, "");
     } else if (entry.role === "assistant") {
       lines.push(`### vipcode${entry.model ? ` · ${entry.model}` : ""}`, "", entry.text, "");
     } else if (entry.role === "tool" && entry.tool) {
       const summary = entry.tool.summary ? ` \`${entry.tool.summary.replace(/`/g, "'")}\`` : "";
-      lines.push(`- **${toolLabel(entry.tool.name)}**${summary}${entry.tool.isError ? " — ✗ falló" : ""}`);
+      lines.push(`- **${toolLabel(entry.tool.name)}**${summary}${entry.tool.isError ? t(" — ✗ falló") : ""}`);
       if (entry.tool.display) {
         lines.push("", ...fence(entry.tool.display, "diff"), "");
       } else if (entry.tool.isError || entry.tool.name === "bash") {

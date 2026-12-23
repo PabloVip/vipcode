@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import dns from "node:dns/promises";
 import net from "node:net";
+import { msg, t } from "./i18n.js";
 import { MAX_PDF_BYTES, isPdfResponse, readPdfUrl } from "./pdf.js";
 import { type Tool, type ToolContext, rejected, truncate } from "./tools-base.js";
 
@@ -66,11 +67,11 @@ const BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
 
 export const webFetch: Tool = {
   name: "webfetch",
-  description: "Descarga una página web (documentación, issues, APIs…) y la devuelve como texto plano. Solo http/https.",
+  description: msg("Descarga una página web (documentación, issues, APIs…) y la devuelve como texto plano. Solo http/https."),
   parameters: {
     type: "object",
     properties: {
-      url: { type: "string", description: "URL completa, por ejemplo https://nodejs.org/api/fs.html" },
+      url: { type: "string", description: msg("URL completa, por ejemplo https://nodejs.org/api/fs.html") },
     },
     required: ["url"],
   },
@@ -82,18 +83,18 @@ export const webFetch: Tool = {
     try {
       parsed = new URL(url);
     } catch {
-      return `Error: URL inválida: ${url}`;
+      return t`Error: URL inválida: ${url}`;
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return "Error: solo se admiten URLs http o https.";
+      return t("Error: solo se admiten URLs http o https.");
     }
     // Una dirección de tu ordenador o de tu red se pregunta siempre, aunque tengas webfetch en allow: un texto
     // malicioso podría pedir al modelo que entre en tu router o en los datos de tu nube
     const internal = await isInternalHost(parsed.hostname);
-    const title = internal ? "Descargar una dirección de tu ordenador o de tu red" : "Descargar página web";
+    const title = internal ? t("Descargar una dirección de tu ordenador o de tu red") : t("Descargar página web");
     const reply = await ctx.ask({ kind: "web", title, preview: `GET ${parsed.href}`, subject: parsed.href, force: internal });
     if (!reply.allow) {
-      return rejected(reply, "descargar la página");
+      return rejected(reply, t("descargar la página"));
     }
     // Las redirecciones se siguen a mano: una página de internet no puede mandarte a tu red sin que lo apruebes
     let current = parsed;
@@ -109,36 +110,36 @@ export const webFetch: Tool = {
         break;
       }
       if (hop >= 5) {
-        return "Error: demasiadas redirecciones.";
+        return t("Error: demasiadas redirecciones.");
       }
       const next = new URL(location, current);
       if (next.protocol !== "http:" && next.protocol !== "https:") {
-        return "Error: la página redirige a una dirección que no es http ni https.";
+        return t("Error: la página redirige a una dirección que no es http ni https.");
       }
       if (!internal && (await isInternalHost(next.hostname))) {
-        const again = await ctx.ask({ kind: "web", title: "La página redirige a una dirección de tu ordenador o de tu red", preview: `GET ${next.href}`, subject: next.href, force: true });
+        const again = await ctx.ask({ kind: "web", title: t("La página redirige a una dirección de tu ordenador o de tu red"), preview: `GET ${next.href}`, subject: next.href, force: true });
         if (!again.allow) {
-          return rejected(again, "seguir la redirección");
+          return rejected(again, t("seguir la redirección"));
         }
       }
       current = next;
     }
     if (!response.ok) {
-      return `Error: HTTP ${response.status} ${response.statusText}`;
+      return t`Error: HTTP ${response.status} ${response.statusText}`;
     }
     const type = response.headers.get("content-type") || "";
     if (isPdfResponse(type, current)) {
       return readPdfUrl(await readBytes(response, MAX_PDF_BYTES + 1), current, parsed.hash, ctx.signal);
     }
     if (type !== "" && !/text|json|xml|javascript/.test(type)) {
-      return `Error: tipo de contenido no soportado (${type})`;
+      return t`Error: tipo de contenido no soportado (${type})`;
     }
     let body = await readBody(response);
     if (/html/.test(type)) {
       body = htmlToText(body);
     }
     if (body === "") {
-      body = "(página vacía)";
+      body = t("(página vacía)");
     }
     return `${current.href}\n\n${truncate(body)}`;
   },
@@ -258,12 +259,12 @@ export function parseSearchResults(html: string, max: number): { title: string; 
 export const webSearch: Tool = {
   name: "websearch",
   description:
-    "Busca en internet (DuckDuckGo) y devuelve títulos, enlaces y un resumen de cada resultado. Úsalo para encontrar documentación o errores; después lee la página que te interese con webfetch.",
+    msg("Busca en internet (DuckDuckGo) y devuelve títulos, enlaces y un resumen de cada resultado. Úsalo para encontrar documentación o errores; después lee la página que te interese con webfetch."),
   parameters: {
     type: "object",
     properties: {
-      query: { type: "string", description: "Lo que quieres buscar" },
-      max_results: { type: "number", description: "Número de resultados (por defecto 8)" },
+      query: { type: "string", description: msg("Lo que quieres buscar") },
+      max_results: { type: "number", description: msg("Número de resultados (por defecto 8)") },
     },
     required: ["query"],
   },
@@ -272,11 +273,11 @@ export const webSearch: Tool = {
   async run(args, ctx) {
     const query = String(args.query ?? "").trim();
     if (query === "") {
-      return "Error: la búsqueda está vacía.";
+      return t("Error: la búsqueda está vacía.");
     }
-    const reply = await ctx.ask({ kind: "web", title: "Buscar en internet", preview: `Buscar: ${query}`, subject: `search:${query}` });
+    const reply = await ctx.ask({ kind: "web", title: t("Buscar en internet"), preview: t`Buscar: ${query}`, subject: `search:${query}` });
     if (!reply.allow) {
-      return rejected(reply, "buscar en internet");
+      return rejected(reply, t("buscar en internet"));
     }
     const response = await fetch("https://html.duckduckgo.com/html/", {
       method: "POST",
@@ -285,7 +286,7 @@ export const webSearch: Tool = {
       body: new URLSearchParams({ q: query }).toString(),
     });
     if (!response.ok) {
-      return `Error: el buscador respondió HTTP ${response.status}`;
+      return t`Error: el buscador respondió HTTP ${response.status}`;
     }
     let max = 8;
     if (args.max_results && args.max_results > 0) {
@@ -293,7 +294,7 @@ export const webSearch: Tool = {
     }
     const results = parseSearchResults(await response.text(), max);
     if (results.length === 0) {
-      return "Sin resultados (o el buscador ha bloqueado la petición).";
+      return t("Sin resultados (o el buscador ha bloqueado la petición).");
     }
     return results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join("\n\n");
   },

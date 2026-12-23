@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
 import { type ProviderConfig, configNotices, jsonProblem } from "./config.js";
+import { t } from "./i18n.js";
 import { AUTH_PATH, ensureHomeDir, writeFileAtomic } from "./paths.js";
 
 // Lo que guarda "vipcode auth login" para cada proveedor
@@ -34,7 +35,7 @@ function loadAuth(): { data: AuthFile; broken: string | null } {
     if (data && typeof data === "object" && !Array.isArray(data)) {
       return { data: data as AuthFile, broken: null };
     }
-    return { data: {}, broken: "no es un objeto JSON" };
+    return { data: {}, broken: t("no es un objeto JSON") };
   } catch (err) {
     return { data: {}, broken: jsonProblem(err) };
   }
@@ -44,7 +45,7 @@ export function readAuth(): AuthFile {
   const { data, broken } = loadAuth();
   if (broken) {
     // Sin las claves guardadas vipcode sigue funcionando (con las IAs sin registro), pero que no pase desapercibido
-    const notice = `No puedo leer ${AUTH_PATH} (${broken}): las claves guardadas no se usan. Arréglalo, o bórralo y vuelve a conectar tus cuentas con /connect.`;
+    const notice = t`No puedo leer ${AUTH_PATH} (${broken}): las claves guardadas no se usan. Arréglalo, o bórralo y vuelve a conectar tus cuentas con /connect.`;
     if (!configNotices.includes(notice)) {
       configNotices.push(notice);
     }
@@ -56,7 +57,7 @@ export function readAuth(): AuthFile {
 function editableAuth(): AuthFile {
   const { data, broken } = loadAuth();
   if (broken) {
-    throw new Error(`No puedo leer ${AUTH_PATH} (${broken}) y, si lo guardo, se perderían las claves que tiene. Arréglalo, o bórralo y vuelve a conectar tus cuentas.`);
+    throw new Error(t`No puedo leer ${AUTH_PATH} (${broken}) y, si lo guardo, se perderían las claves que tiene. Arréglalo, o bórralo y vuelve a conectar tus cuentas.`);
   }
   return data;
 }
@@ -155,7 +156,7 @@ export function resolveCredentials(provider: ProviderConfig, auth: AuthFile = re
 // Oculta una clave para enseñarla en pantalla: sk-ab…wxyz
 export function maskKey(key: string): string {
   if (key === "no-key") {
-    return "(sin clave)";
+    return t("(sin clave)");
   }
   if (key.length <= 10) {
     return "…";

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import path from "node:path";
 import type { AgentInput, Config, PermissionConfig } from "./config.js";
+import { language, msg, t } from "./i18n.js";
 import { readMarkdownDir } from "./frontmatter.js";
 import { wildcardMatch } from "./match.js";
 import { GLOBAL_AGENTS_DIR } from "./paths.js";
@@ -9,6 +10,9 @@ import { isProjectFile, projectTrust } from "./trust.js";
 
 export interface AgentDefinition {
   name: string;
+  // Cómo se llama con vipcode en inglés (solo los integrados): se enseña ese nombre y también vale para elegirlo. En las
+  // sesiones, en --json y en la configuración es siempre «name»
+  english?: string;
   description: string;
   // primary = se elige con Tab; subagent = solo lo lanza la herramienta task; all = ambos
   mode: "primary" | "subagent" | "all";
@@ -49,7 +53,8 @@ Your final answer is the only thing the main agent will see: give precise findin
 const BUILTIN: AgentDefinition[] = [
   {
     name: "programar",
-    description: "Agente principal: lee, edita ficheros y ejecuta comandos",
+    english: "code",
+    description: msg("Agente principal: lee, edita ficheros y ejecuta comandos"),
     mode: "primary",
     prompt: "",
     tools: {},
@@ -59,7 +64,8 @@ const BUILTIN: AgentDefinition[] = [
   },
   {
     name: "planear",
-    description: "Solo lectura: investiga y propone un plan sin tocar nada",
+    english: "plan",
+    description: msg("Solo lectura: investiga y propone un plan sin tocar nada"),
     mode: "primary",
     prompt: PLAN_PROMPT,
     tools: {},
@@ -70,7 +76,8 @@ const BUILTIN: AgentDefinition[] = [
   },
   {
     name: "profe",
-    description: "Te explica paso a paso y te propone los cambios para que los hagas tú (no toca nada)",
+    english: "teacher",
+    description: msg("Te explica paso a paso y te propone los cambios para que los hagas tú (no toca nada)"),
     mode: "primary",
     prompt: TEACHER_PROMPT,
     tools: {},
@@ -81,7 +88,8 @@ const BUILTIN: AgentDefinition[] = [
   },
   {
     name: "ayudante",
-    description: "Subagente para investigar preguntas complejas o hacer tareas de varios pasos de forma autónoma (puede editar)",
+    english: "helper",
+    description: msg("Subagente para investigar preguntas complejas o hacer tareas de varios pasos de forma autónoma (puede editar)"),
     mode: "subagent",
     prompt: GENERAL_PROMPT,
     tools: { task: false, todowrite: false, todoread: false },
@@ -91,7 +99,8 @@ const BUILTIN: AgentDefinition[] = [
   },
   {
     name: "explorar",
-    description: "Subagente rápido de solo lectura para encontrar ficheros, símbolos o entender cómo funciona algo del código",
+    english: "explore",
+    description: msg("Subagente rápido de solo lectura para encontrar ficheros, símbolos o entender cómo funciona algo del código"),
     mode: "subagent",
     prompt: EXPLORE_PROMPT,
     tools: { task: false, todowrite: false, todoread: false, webfetch: false, websearch: false },
@@ -110,6 +119,16 @@ export const MAIN_AGENT = "programar";
 // Nombre de verdad de un agente aunque se use el antiguo
 export function agentName(name: string): string {
   return AGENT_ALIASES[name] || name;
+}
+
+// El agente que se llama así, con cualquiera de sus nombres: los suyos, los de opencode o el inglés
+export function findAgent(agents: AgentDefinition[], name: string): AgentDefinition | undefined {
+  return agents.find((agent) => agent.name === agentName(name)) ?? agents.find((agent) => agent.english === name);
+}
+
+// El nombre que se enseña
+export function agentLabel(agent: Pick<AgentDefinition, "name" | "english">): string {
+  return language() === "en" && agent.english ? agent.english : agent.name;
 }
 
 // Nombres de herramientas de opencode → los de vipcode
@@ -154,7 +173,8 @@ function fromInput(name: string, input: AgentInput, base: AgentDefinition | unde
   }
   return {
     name,
-    description: input.description || base?.description || `Agente ${name}`,
+    english: base?.english,
+    description: input.description || base?.description || t`Agente ${name}`,
     mode,
     prompt: input.prompt ?? base?.prompt ?? "",
     model: input.model || base?.model,
@@ -223,7 +243,9 @@ export function loadAgents(root: string, config: Config, trusted = projectTrust(
   if (!agents.has(MAIN_AGENT)) {
     agents.set(MAIN_AGENT, { ...BUILTIN[0] });
   }
-  return [...agents.values()];
+  const list = [...agents.values()];
+  // Un agente tuyo que se llame como uno de vipcode en inglés («teacher») es el tuyo
+  return list.map((agent) => (agent.english && agent.english !== agent.name && agents.has(agent.english) ? { ...agent, english: undefined } : agent));
 }
 
 export function primaryAgents(agents: AgentDefinition[]): AgentDefinition[] {

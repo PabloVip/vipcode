@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { debugLog } from "./debug.js";
+import { t } from "./i18n.js";
 import { SNAPSHOTS_DIR } from "./paths.js";
 import { findProgram } from "./shell.js";
 
@@ -84,25 +85,25 @@ export class Snapshots {
 
   private async init(): Promise<boolean> {
     if (!this.enabled) {
-      this.disabledReason = "desactivadas en la configuración (snapshot: false)";
+      this.disabledReason = t("desactivadas en la configuración (snapshot: false)");
       return false;
     }
     const resolved = path.resolve(this.root);
     if (resolved === path.resolve(os.homedir()) || resolved === path.parse(resolved).root) {
-      this.disabledReason = "la carpeta es demasiado grande (tu carpeta personal o la raíz)";
+      this.disabledReason = t("la carpeta es demasiado grande (tu carpeta personal o la raíz)");
       return false;
     }
     const git = findProgram("git");
     const version = git !== null && (await new Promise<boolean>((resolve) => execFile(git, ["--version"], (err) => resolve(!err))));
     if (!version) {
-      this.disabledReason = "git no está instalado";
+      this.disabledReason = t("git no está instalado");
       return false;
     }
     if (!fs.existsSync(path.join(this.gitDir, "HEAD"))) {
       fs.mkdirSync(this.gitDir, { recursive: true });
       const result = await this.git(["init", "--quiet"]);
       if (result.code !== 0) {
-        this.disabledReason = `no se pudo crear el repositorio de instantáneas: ${result.stderr.trim()}`;
+        this.disabledReason = t`no se pudo crear el repositorio de instantáneas: ${result.stderr.trim()}`;
         return false;
       }
       fs.mkdirSync(path.join(this.gitDir, "info"), { recursive: true });
@@ -131,7 +132,7 @@ export class Snapshots {
     if (add.code !== 0) {
       debugLog("snapshot add", add.stderr);
       if (/timed out|ETIMEDOUT/i.test(add.stderr) || add.code === 143) {
-        this.disabledReason = "el proyecto es demasiado grande para hacer instantáneas rápido";
+        this.disabledReason = t("el proyecto es demasiado grande para hacer instantáneas rápido");
         this.ready = Promise.resolve(false);
       }
       return null;
@@ -179,7 +180,7 @@ export class Snapshots {
   async restore(tree: string): Promise<string[]> {
     const current = await this.track();
     if (!current) {
-      throw new Error(`No se pueden restaurar las instantáneas: ${this.disabledReason || "error de git"}`);
+      throw new Error(t`No se pueden restaurar las instantáneas: ${this.disabledReason || t("error de git")}`);
     }
     const changes = await this.changes(tree, current);
     if (changes.length === 0) {
@@ -197,7 +198,7 @@ export class Snapshots {
   async revert(target: string, expected: string): Promise<{ files: string[]; kept: string[] }> {
     const current = await this.track();
     if (!current) {
-      throw new Error(`No se pueden restaurar las instantáneas: ${this.disabledReason || "error de git"}`);
+      throw new Error(t`No se pueden restaurar las instantáneas: ${this.disabledReason || t("error de git")}`);
     }
     const changes = await this.changes(target, expected);
     const since = new Set((await this.changes(expected, current)).map((change) => change.file));
@@ -239,7 +240,7 @@ export class Snapshots {
     for (let i = 0; i < toCheckout.length; i += 200) {
       const result = await this.git(["checkout", tree, "--", ...toCheckout.slice(i, i + 200)]);
       if (result.code !== 0) {
-        throw new Error(`git checkout falló: ${result.stderr.trim()}`);
+        throw new Error(t`git checkout falló: ${result.stderr.trim()}`);
       }
     }
     const ignored = await this.ignored(added.filter((name) => path.basename(name) !== ".gitignore"));

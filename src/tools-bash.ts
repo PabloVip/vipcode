@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, runningJobs, startJob, stopJob, waitForJob } from "./background.js";
 import { DEFAULT_PERMISSION } from "./config.js";
+import { msg, t } from "./i18n.js";
 import { findLongRunning, looksLikeServer } from "./long-running.js";
 import { evaluate } from "./permissions.js";
 import { spawnGroup, watchChild } from "./process.js";
@@ -50,15 +51,15 @@ function seconds(ms: number): string {
 export const bashTool: Tool = {
   name: "bash",
   description:
-    "Ejecuta un comando de shell (tests, git, instalar dependencias…). Cada llamada empieza de nuevo en la raíz del proyecto: un cd no se conserva para la siguiente; para trabajar en una subcarpeta usa workdir. No lo uses para leer o editar ficheros: para eso están las otras herramientas. No es interactivo: evita comandos que esperen que escribas algo. No lances servidores de desarrollo ni comandos en modo watch: no terminan y se rechazan. Una tarea larga que termina sola (pruebas, un build grande) puedes lanzarla con background: true.",
+    msg("Ejecuta un comando de shell (tests, git, instalar dependencias…). Cada llamada empieza de nuevo en la raíz del proyecto: un cd no se conserva para la siguiente; para trabajar en una subcarpeta usa workdir. No lo uses para leer o editar ficheros: para eso están las otras herramientas. No es interactivo: evita comandos que esperen que escribas algo. No lances servidores de desarrollo ni comandos en modo watch: no terminan y se rechazan. Una tarea larga que termina sola (pruebas, un build grande) puedes lanzarla con background: true."),
   parameters: {
     type: "object",
     properties: {
       command: { type: "string" },
-      workdir: { type: "string", description: "Carpeta donde ejecutarlo, relativa a la raíz del proyecto (por defecto, la raíz)" },
-      description: { type: "string", description: "Qué hace el comando, en 5-10 palabras" },
-      timeout_ms: { type: "number", description: "Tiempo máximo en milisegundos (máximo 600000)" },
-      background: { type: "boolean", description: "Déjalo en marcha y sigue trabajando; se mira y se para con la herramienta background" },
+      workdir: { type: "string", description: msg("Carpeta donde ejecutarlo, relativa a la raíz del proyecto (por defecto, la raíz)") },
+      description: { type: "string", description: msg("Qué hace el comando, en 5-10 palabras") },
+      timeout_ms: { type: "number", description: msg("Tiempo máximo en milisegundos (máximo 600000)") },
+      background: { type: "boolean", description: msg("Déjalo en marcha y sigue trabajando; se mira y se para con la herramienta background") },
     },
     required: ["command"],
   },
@@ -69,35 +70,35 @@ export const bashTool: Tool = {
     // Lo que no termina solo no se ejecuta, y ni se pregunta: es lo que dejaba a vipcode esperando horas
     const endless = findLongRunning(command);
     if (endless) {
-      return `Error: no se ejecuta «${endless.command}» porque no termina solo (es un servidor de desarrollo o un modo watch). Para comprobar que compila usa ${endless.alternative}. Los servidores de desarrollo los arranca el usuario en su propia terminal: si hace falta uno, díselo.`;
+      return t`Error: no se ejecuta «${endless.command}» porque no termina solo (es un servidor de desarrollo o un modo watch). Para comprobar que compila usa ${endless.alternative}. Los servidores de desarrollo los arranca el usuario en su propia terminal: si hace falta uno, díselo.`;
     }
     let cwd = ctx.root;
     if (args.workdir && String(args.workdir).trim() !== "" && String(args.workdir).trim() !== ".") {
       // Con write: el comando puede escribir, así que tampoco vale la instalación de vipcode
       cwd = resolvePath(ctx.root, String(args.workdir), { write: true });
       if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
-        return `Error: la carpeta ${args.workdir} no existe.`;
+        return t`Error: la carpeta ${args.workdir} no existe.`;
       }
       // Lo que se escribe en .git (hooks, config) lo ejecuta git después; con workdir, el comando ya no nombraría .git
       const inner = path.relative(realPathOf(ctx.root), realPathOf(cwd));
       if (inner.split(/[\\/]/).some((part) => part.toLowerCase() === ".git")) {
-        return "Error: workdir no puede estar dentro de .git.";
+        return t("Error: workdir no puede estar dentro de .git.");
       }
     }
     const background = isTrue(args.background);
     if (background && runningJobs().length >= MAX_RUNNING) {
-      return `Error: ya hay ${MAX_RUNNING} comandos en segundo plano. Para alguno con la herramienta background antes de lanzar otro.`;
+      return t`Error: ya hay ${MAX_RUNNING} comandos en segundo plano. Para alguno con la herramienta background antes de lanzar otro.`;
     }
     const isolation = isolate(ctx.sandbox, ctx.root, args.sandbox === false || /^(false|0)$/i.test(String(args.sandbox)));
-    let title = `${background ? "Ejecutar en segundo plano" : "Ejecutar comando"}${isolation.title}`;
+    let title = `${background ? t("Ejecutar en segundo plano") : t("Ejecutar comando")}${isolation.title}`;
     if (args.description) {
       title = `${title}: ${String(args.description).slice(0, 80)}`;
     }
     const workdir = cwd === ctx.root ? undefined : rel(ctx.root, cwd);
-    const where = `${isolation.label}${background ? "(en segundo plano) " : ""}${workdir ? `(en ${workdir}) ` : ""}`;
+    const where = `${isolation.label}${background ? t("(en segundo plano) ") : ""}${workdir ? t`(en ${workdir}) ` : ""}`;
     const reply = await ctx.ask({ kind: "bash", title, preview: `${where}$ ${command}`, subject: command, workdir, force: isolation.force });
     if (!reply.allow) {
-      return rejected(reply, "ejecutar el comando") + isolation.rejected;
+      return rejected(reply, t("ejecutar el comando")) + isolation.rejected;
     }
     let timeout = ctx.bashTimeoutMs;
     if (args.timeout_ms && args.timeout_ms > 0) {
@@ -127,14 +128,14 @@ export const bashTool: Tool = {
       if (ctx.signal?.aborted && job.finished === null) {
         job.reported = true;
         void stopJob(job);
-        return "Cancelado por el usuario";
+        return t("Cancelado por el usuario");
       }
-      const body = truncate(readJob(job).trim()) || "(sin salida)";
+      const body = truncate(readJob(job).trim()) || t("(sin salida)");
       if (job.finished !== null) {
         job.reported = true;
-        return `Código de salida: ${job.code} (ha terminado enseguida: ya no está en marcha)\n${body}${isolation.note(job.code, body)}`;
+        return t`Código de salida: ${job.code} (ha terminado enseguida: ya no está en marcha)\n${body}${isolation.note(job.code, body)}`;
       }
-      return `En marcha en segundo plano con el id ${job.id}; se para al cerrar vipcode. Con la herramienta background ves lo que escribe (action: "output") y lo paras (action: "stop").\nSalida hasta ahora:\n${body}`;
+      return t`En marcha en segundo plano con el id ${job.id}; se para al cerrar vipcode. Con la herramienta background ves lo que escribe (action: "output") y lo paras (action: "stop").\nSalida hasta ahora:\n${body}`;
     }
 
     const shell = commandShell();
@@ -145,22 +146,22 @@ export const bashTool: Tool = {
     const idleMs = Number(process.env.VIPCODE_SERVER_IDLE_MS) || SERVER_IDLE_MS;
     const result = await watchChild(child, { timeoutMs: timeout, signal: ctx.signal, onOutput: ctx.onProgress, idleMs, isIdle: looksLikeServer });
     if (result.error) {
-      return `No se pudo ejecutar: ${result.error}`;
+      return t`No se pudo ejecutar: ${result.error}`;
     }
-    let header = `Código de salida: ${result.code}`;
+    let header = t`Código de salida: ${result.code}`;
     if (result.reason === "timeout") {
-      header = `Cortado por tiempo tras ${seconds(timeout)} s. Si es un servidor o algo que no termina, lo tiene que arrancar el usuario; para comprobar que compila, usa el build`;
+      header = t`Cortado por tiempo tras ${seconds(timeout)} s. Si es un servidor o algo que no termina, lo tiene que arrancar el usuario; para comprobar que compila, usa el build`;
     } else if (result.reason === "abort") {
-      header = "Cancelado por el usuario";
+      header = t("Cancelado por el usuario");
     } else if (result.reason === "idle") {
-      header = `Cortado: llevaba ${seconds(idleMs)} s sin escribir nada y lo último parece un servidor ya listo, que no va a terminar. Lo ha dejado parado; para comprobar que compila, usa el build, y los servidores los arranca el usuario`;
+      header = t`Cortado: llevaba ${seconds(idleMs)} s sin escribir nada y lo último parece un servidor ya listo, que no va a terminar. Lo ha dejado parado; para comprobar que compila, usa el build, y los servidores los arranca el usuario`;
     } else if (result.lingering) {
-      header += " (había dejado algo en marcha con su salida abierta, y se ha parado)";
+      header += t(" (había dejado algo en marcha con su salida abierta, y se ha parado)");
     }
     // Por si PowerShell manda algún error en CLIXML («#< CLIXML <Objs…»): en texto normal
     let body = decodeClixml(result.output).trim();
     if (body === "") {
-      body = "(sin salida)";
+      body = t("(sin salida)");
     }
     return `${header}\n${truncate(body)}${isolation.note(result.reason === null ? result.code : 0, body)}`;
   },
@@ -168,19 +169,19 @@ export const bashTool: Tool = {
 
 // Una línea por cada comando en segundo plano
 function describeJob(job: BackgroundJob): string {
-  return `${job.id}: ${jobState(job)} · ${job.workdir ? `(en ${job.workdir}) ` : ""}${job.command.replace(/\s+/g, " ").slice(0, 120)}`;
+  return `${job.id}: ${jobState(job)} · ${job.workdir ? t`(en ${job.workdir}) ` : ""}${job.command.replace(/\s+/g, " ").slice(0, 120)}`;
 }
 
 export const backgroundTool: Tool = {
   name: "background",
   description:
-    'Mira o para lo que lanzaste con bash y background: true. action: "list" (qué hay), "output" (lo que ha escrito desde la última vez; con wait_ms espera a que escriba algo, por ejemplo a que arranque un servidor) o "stop" (lo para con todo lo que haya lanzado).',
+    msg('Mira o para lo que lanzaste con bash y background: true. action: "list" (qué hay), "output" (lo que ha escrito desde la última vez; con wait_ms espera a que escriba algo, por ejemplo a que arranque un servidor) o "stop" (lo para con todo lo que haya lanzado).'),
   parameters: {
     type: "object",
     properties: {
       action: { type: "string", enum: ["list", "output", "stop"] },
-      id: { type: "string", description: "El id que te dio bash, por ejemplo bg1 (no hace falta si solo hay uno)" },
-      wait_ms: { type: "number", description: "Con output: lo que se espera a que escriba algo, en milisegundos (máximo 30000)" },
+      id: { type: "string", description: msg("El id que te dio bash, por ejemplo bg1 (no hace falta si solo hay uno)") },
+      wait_ms: { type: "number", description: msg("Con output: lo que se espera a que escriba algo, en milisegundos (máximo 30000)") },
     },
     required: ["action"],
   },
@@ -190,10 +191,10 @@ export const backgroundTool: Tool = {
     const action = String(args.action);
     const list = allJobs();
     if (action === "list") {
-      return list.length > 0 ? list.map(describeJob).join("\n") : "No hay nada en segundo plano.";
+      return list.length > 0 ? list.map(describeJob).join("\n") : t("No hay nada en segundo plano.");
     }
     if (action !== "output" && action !== "stop") {
-      return `Error: action tiene que ser list, output o stop, no «${action}».`;
+      return t`Error: action tiene que ser list, output o stop, no «${action}».`;
     }
     let job: BackgroundJob | undefined;
     if (args.id) {
@@ -204,7 +205,7 @@ export const backgroundTool: Tool = {
       job = running.length === 1 ? running[0] : undefined;
     }
     if (!job) {
-      return `Error: no encuentro ese comando. ${list.length > 0 ? `Hay estos:\n${list.map(describeJob).join("\n")}` : "No hay nada en segundo plano."}`;
+      return t`Error: no encuentro ese comando. ${list.length > 0 ? t`Hay estos:\n${list.map(describeJob).join("\n")}` : t("No hay nada en segundo plano.")}`;
     }
     if (action === "stop") {
       await stopJob(job);
@@ -224,6 +225,6 @@ export const backgroundTool: Tool = {
     if (job.finished !== null) {
       job.reported = true;
     }
-    return `${describeJob(job)}\n${text ? truncate(text) : "(no ha escrito nada nuevo)"}${job.finished !== null ? (job.note?.(job.code, text) ?? "") : ""}`;
+    return `${describeJob(job)}\n${text ? truncate(text) : t("(no ha escrito nada nuevo)")}${job.finished !== null ? (job.note?.(job.code, text) ?? "") : ""}`;
   },
 };

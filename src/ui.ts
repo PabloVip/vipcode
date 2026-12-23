@@ -4,11 +4,14 @@ import type { Interface } from "node:readline/promises";
 import pc from "picocolors";
 import type { AgentEvents } from "./agent.js";
 import type { Progress, UiAdapter } from "./app-types.js";
+import { type AgentDefinition, agentLabel } from "./agents.js";
+import { dateLocale, t } from "./i18n.js";
 import { toolLabel } from "./labels.js";
 import { renderMarkdown } from "./markdown.js";
+import { permissionAnswer } from "./permission-keys.js";
 import { type PermissionReply, type PermissionRequest, type SessionGrants, suggestPattern } from "./permissions.js";
 import { showControl, stripControl, stripUnsafe } from "./sanitize.js";
-import { type Session, sessionMarkdownPath } from "./session.js";
+import { type Session, sessionMarkdownPath, sessionTitle } from "./session.js";
 import { formatTodos } from "./tools.js";
 import { type UpdateStep, stepProgress } from "./update.js";
 
@@ -31,14 +34,14 @@ export const ui = {
     console.log(pc.cyan(`${indent}● ${showControl(name)}`) + pc.dim(` ${showControl(summary)}`));
   },
   banner(agent: string, slots: number) {
-    console.log(pc.bold(pc.magenta("vipcode")) + pc.dim(` · agente ${agent} · ${slots} modelos · /help para ayuda`));
+    console.log(pc.bold(pc.magenta("vipcode")) + pc.dim(t` · agente ${agent} · ${slots} modelos · /help para ayuda`));
   },
-  prompt(agent: string): string {
-    if (agent === "planear") {
-      return pc.blue("planear ❯ ");
+  prompt(agent: AgentDefinition): string {
+    if (agent.name === "planear") {
+      return pc.blue(`${agentLabel(agent)} ❯ `);
     }
-    if (agent !== "programar") {
-      return pc.yellow(`${agent} ❯ `);
+    if (agent.name !== "programar") {
+      return pc.yellow(`${agentLabel(agent)} ❯ `);
     }
     return pc.magenta("❯ ");
   },
@@ -149,53 +152,54 @@ export function plainEvents(options: { showReasoning: boolean }): AgentEvents {
   };
 }
 
-// Pregunta s/n/t (y p para comandos) antes de escribir ficheros o ejecutar comandos
+// Pregunta (las letras, en permission-keys.ts) antes de escribir ficheros o ejecutar comandos
 // «getSignal»: lo que está en marcha. Si lo cancelas (Ctrl+C) con la pregunta delante, la pregunta se da por contestada que no
 export function plainPermissionPrompt(getReadline: () => Interface | null, grants: () => SessionGrants, getSignal: () => AbortSignal | undefined = () => undefined) {
   return async (request: PermissionRequest): Promise<PermissionReply> => {
     const rl = getReadline();
     if (!rl || !process.stdin.isTTY) {
-      return { allow: false, feedback: "no hay nadie para aprobarlo (usa --yolo o ajusta los permisos)" };
+      return { allow: false, feedback: t("no hay nadie para aprobarlo (usa --yolo o ajusta los permisos)") };
     }
     const signal = getSignal();
     if (signal?.aborted) {
-      return { allow: false, feedback: "cancelado" };
+      return { allow: false, feedback: t("cancelado") };
     }
     console.log("");
     console.log(pc.bold(pc.yellow(`? ${showControl(request.title)}`)));
     console.log(colorPreview(request.preview));
-    let options = "[s]í / [n]o / [t]odo en esta sesión / [e] no y explicar";
+    let options = t("[s]í / [n]o / [t]odo en esta sesión / [e] no y explicar");
     let pattern = "";
     if (request.kind === "bash") {
       pattern = suggestPattern(request.subject);
-      const where = request.workdir ? ` en ${showControl(request.workdir)}` : "";
-      options = `[s]í / [n]o / [t]odo / [p] siempre «${pattern}»${where} / [e] no y explicar`;
+      const where = request.workdir ? t` en ${showControl(request.workdir)}` : "";
+      options = t`[s]í / [n]o / [t]odo / [p] siempre «${pattern}»${where} / [e] no y explicar`;
     }
     while (true) {
       let answer = "";
       try {
-        answer = (await rl.question(pc.yellow(`  ¿Permitir? ${options}: `), { signal })).trim().toLowerCase();
+        answer = (await rl.question(pc.yellow(t`  ¿Permitir? ${options}: `), { signal }));
       } catch {
-        return { allow: false, feedback: signal?.aborted ? "cancelado" : "sin respuesta" };
+        return { allow: false, feedback: signal?.aborted ? t("cancelado") : t("sin respuesta") };
       }
-      if (["s", "si", "sí", "y", "yes"].includes(answer)) {
+      const choice = permissionAnswer(answer);
+      if (choice === "once") {
         return { allow: true };
       }
-      if (answer === "n" || answer === "no") {
+      if (choice === "no") {
         return { allow: false };
       }
-      if (answer === "t") {
+      if (choice === "kind") {
         grants().allowKind(request.kind);
         return { allow: true };
       }
-      if (answer === "p" && pattern) {
+      if (choice === "pattern" && pattern) {
         grants().allowPattern("bash", pattern, request.workdir);
         return { allow: true };
       }
-      if (answer === "e") {
+      if (choice === "explain") {
         let why = "";
         try {
-          why = (await rl.question(pc.yellow("  ¿Qué debería hacer en su lugar?: "), { signal })).trim();
+          why = (await rl.question(pc.yellow(t("  ¿Qué debería hacer en su lugar?: ")), { signal })).trim();
         } catch {
           why = "";
         }
@@ -212,9 +216,9 @@ export function printLog(session: Session, max = 300) {
     return;
   }
   const shown = entries.slice(-max);
-  console.log(pc.dim(`── Conversación anterior: «${stripControl(session.title)}» · ${new Date(session.updated).toLocaleString()} ──`));
+  console.log(pc.dim(t`── Conversación anterior: «${stripControl(sessionTitle(session))}» · ${new Date(session.updated).toLocaleString(dateLocale())} ──`));
   if (entries.length > shown.length) {
-    console.log(pc.dim(`… ${entries.length - shown.length} pasos antes; la conversación entera está en ${sessionMarkdownPath(session)}`));
+    console.log(pc.dim(t`… ${entries.length - shown.length} pasos antes; la conversación entera está en ${sessionMarkdownPath(session)}`));
   }
   for (const entry of shown) {
     if (entry.role === "user") {
@@ -227,7 +231,7 @@ export function printLog(session: Session, max = 300) {
       console.log(pc.dim(stripControl(entry.text)));
     }
   }
-  console.log(pc.dim("\n── Sigues desde aquí (/new empieza otra conversación) ──"));
+  console.log(pc.dim(t("\n── Sigues desde aquí (/new empieza otra conversación) ──")));
 }
 
 // Barra de carga en una línea que se redibuja (en una terminal; si no, cada paso en su línea): /update en el modo de

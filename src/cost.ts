@@ -5,6 +5,7 @@
 // ~/.vipcode/spend.json para que lo vean todas las ventanas de vipcode abiertas a la vez
 import fs from "node:fs";
 import type { ModelConfig, ModelPrice, ProviderConfig } from "./config.js";
+import { language, t } from "./i18n.js";
 import { SPEND_PATH, writeFileAtomic } from "./paths.js";
 
 // Un precio con tramos: algunos modelos cobran más si la petición es larga (Haiku 5.5, por encima de 100.000 tokens)
@@ -178,10 +179,11 @@ export function stricterCap(own: unknown, project: unknown): number {
 // «0,12 $»; las cantidades pequeñas, con más decimales para que no salgan como 0
 export function formatUSD(value: number): string {
   if (value > 0 && value < 0.0001) {
-    return "menos de 0,0001 $";
+    return t("menos de 0,0001 $");
   }
   const decimals = value > 0 && value < 0.01 ? 4 : 2;
-  return `${value.toFixed(decimals).replace(".", ",")} $`;
+  const amount = value.toFixed(decimals);
+  return language() === "en" ? `$${amount}` : `${amount.replace(".", ",")} $`;
 }
 
 // El día de hoy en tu hora (el tope diario empieza a medianoche, la tuya)

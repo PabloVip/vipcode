@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { t } from "./i18n.js";
 import { HOME_DIR, ensureHomeDir, writeFileAtomic } from "./paths.js";
 
 // Las sesiones de los servidores MCP que piden iniciar sesión con OAuth. Van en tu carpeta de datos, donde las herramientas
@@ -130,7 +131,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   // sería ejecutarlo. Solo páginas web
   redirectToAuthorization(authorizationUrl: URL) {
     if (authorizationUrl.protocol !== "https:" && authorizationUrl.protocol !== "http:") {
-      throw new Error(`el servidor pide iniciar sesión en una dirección que no es una página web (${authorizationUrl.protocol})`);
+      throw new Error(t`el servidor pide iniciar sesión en una dirección que no es una página web (${authorizationUrl.protocol})`);
     }
     this.login?.open(authorizationUrl);
   }
@@ -144,7 +145,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
 
   codeVerifier(): string {
     if (!this.verifier) {
-      throw new Error("no hay ningún inicio de sesión en marcha");
+      throw new Error(t("no hay ningún inicio de sesión en marcha"));
     }
     return this.verifier;
   }

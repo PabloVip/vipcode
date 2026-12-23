@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { type GitResult, runGit } from "./commit.js";
 import { redactKeys } from "./debug.js";
+import { msg, t } from "./i18n.js";
 import { isInside } from "./paths.js";
 import { showLine } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
@@ -25,8 +26,8 @@ const MAX_GIT_BYTES = 16 * 1024 * 1024;
 const MAX_NEW_BYTES = 300000;
 const MAX_FILE_LINES = 20000;
 const MAX_LINES = 60000;
-const TOO_BIG = "es demasiado grande";
-const TOO_MANY = "hay demasiados cambios";
+const TOO_BIG = msg("es demasiado grande");
+const TOO_MANY = msg("hay demasiados cambios");
 // Ficheros que se le piden a git de una vez (en Windows una orden no puede pasar de 32.000 caracteres)
 const BATCH_FILES = 50;
 const BATCH_CHARS = 8000;
@@ -72,15 +73,15 @@ export async function safeGit(root: string): Promise<{ git: Git; filters: boolea
   const plain = (args: string[], env: Record<string, string> = {}) => runGit(root, [...SAFE, ...args], { env: { ...NO_FETCH, ...env } });
   const first = await plain(["rev-parse", "--show-toplevel"]);
   if (first.missing) {
-    throw new Error("No encuentro git en este ordenador: instálalo para usar /review (/doctor te dice cómo).");
+    throw new Error(t("No encuentro git en este ordenador: instálalo para usar /review (/doctor te dice cómo)."));
   }
   const top = first.stdout.trim();
   if (first.code !== 0 || !top) {
-    throw new Error("Esta carpeta no es un repositorio git, así que no sé qué ha cambiado. Si quieres empezar uno: «git init».");
+    throw new Error(t("Esta carpeta no es un repositorio git, así que no sé qué ha cambiado. Si quieres empezar uno: «git init»."));
   }
   // core.worktree puede apuntar a otra carpeta (la tuya personal): se leerían ficheros de fuera del proyecto
   if (!isInside(realPath(root), realPath(top))) {
-    throw new Error(`La configuración de git de esta carpeta usa los ficheros de otra (${showLine(top)}): no la reviso. Mira core.worktree en .git/config.`);
+    throw new Error(t`La configuración de git de esta carpeta usa los ficheros de otra (${showLine(top)}): no la reviso. Mira core.worktree en .git/config.`);
   }
   const env: Record<string, string> = {};
   const list = async () => parseFilters((await plain(["config", "-z", "--get-regexp", "^filter\\."], env)).stdout);
@@ -102,7 +103,7 @@ export async function safeGit(root: string): Promise<{ git: Git; filters: boolea
     env.GIT_CONFIG_COUNT = String(count);
     // Un git anterior a 2.31 no mira esas variables: mejor no revisar que ejecutar lo que traiga el repositorio
     if ((await list()).some((filter) => filter.runs)) {
-      throw new Error("La configuración de git de este repositorio ejecuta programas (filtros) y tu git no me deja apagarlos: actualízalo (2.31 o posterior) para usar /review.");
+      throw new Error(t("La configuración de git de este repositorio ejecuta programas (filtros) y tu git no me deja apagarlos: actualízalo (2.31 o posterior) para usar /review."));
     }
   }
   return {
@@ -149,26 +150,26 @@ export async function reviewBase(git: Git, ref: string): Promise<ReviewBase> {
     const id = head ?? (await git(["hash-object", "-t", "tree", "--stdin"])).stdout.trim();
     return {
       id,
-      label: "lo que está sin confirmar",
-      hint: head ? "Para revisar lo último que has confirmado: /review HEAD~1. Para revisar tu rama entera: /review main (o la rama de la que sale)." : "",
+      label: t("lo que está sin confirmar"),
+      hint: head ? t("Para revisar lo último que has confirmado: /review HEAD~1. Para revisar tu rama entera: /review main (o la rama de la que sale).") : "",
     };
   }
   // Lo que empieza por «-» sería una opción de git (--output=fichero escribe donde diga), y ninguna rama puede llamarse así
   const id = ref.startsWith("-") ? null : await commit(ref);
   if (!id) {
-    throw new Error(`No encuentro la rama o el commit «${showLine(ref)}». Escribe /review solo para revisar lo que está sin confirmar.`);
+    throw new Error(t`No encuentro la rama o el commit «${showLine(ref)}». Escribe /review solo para revisar lo que está sin confirmar.`);
   }
   if (!head) {
-    return { id, label: `los cambios respecto a ${showLine(ref)}`, hint: "" };
+    return { id, label: t`los cambios respecto a ${showLine(ref)}`, hint: "" };
   }
   const merge = await git(["merge-base", id, head]);
   const common = merge.stdout.trim().split("\n")[0];
   const base = merge.code === 0 && /^[0-9a-f]{40,64}$/.test(common) ? common : id;
   return {
     id: base,
-    label: base === id ? `lo que ha cambiado desde ${showLine(ref)}` : `lo que ha cambiado desde que te separaste de ${showLine(ref)}`,
+    label: base === id ? t`lo que ha cambiado desde ${showLine(ref)}` : t`lo que ha cambiado desde que te separaste de ${showLine(ref)}`,
     // Estás en main y pides una rama que va por delante: tú no tienes esos cambios
-    hint: base === head && id !== head ? `«${showLine(ref)}» va por delante de donde estás. Para revisar lo que trae, cámbiate a ella («git switch ${showLine(ref)}») y compárala con esta rama.` : "",
+    hint: base === head && id !== head ? t`«${showLine(ref)}» va por delante de donde estás. Para revisar lo que trae, cámbiate a ella («git switch ${showLine(ref)}») y compárala con esta rama.` : "",
   };
 }
 
@@ -176,7 +177,7 @@ export async function reviewBase(git: Git, ref: string): Promise<ReviewBase> {
 export async function reviewChanges(root: string, git: Git, base: string, options: { context: number; filters: boolean }): Promise<ChangedFile[]> {
   const names = await git([...DIFF, "--name-status", "-z", base, "--", "."]);
   if (names.code !== 0) {
-    throw new Error(`git no ha podido decir qué ha cambiado: ${showLine(names.stderr.trim()).slice(0, 300)}`);
+    throw new Error(t`git no ha podido decir qué ha cambiado: ${showLine(names.stderr.trim()).slice(0, 300)}`);
   }
   const files = parseNames(names.stdout);
   // Los nuevos que no están ignorados. Un repositorio dentro de este sale como una carpeta («otro/»): no es de aquí
@@ -200,7 +201,7 @@ export async function reviewChanges(root: string, git: Git, base: string, option
       return load(list.slice(half));
     }
     if (patch.code !== 0) {
-      list[0].skipped = patch.stderr.trim() ? "git no puede leerlo" : TOO_BIG;
+      list[0].skipped = patch.stderr.trim() ? t("git no puede leerlo") : TOO_BIG;
       return;
     }
     for (const section of parsePatch(patch.stdout)) {
@@ -210,7 +211,7 @@ export async function reviewChanges(root: string, git: Git, base: string, option
         continue;
       }
       if (section.binary || section.submodule || section.tooBig) {
-        file.skipped = section.binary ? "binario" : section.submodule ? "es un submódulo" : TOO_BIG;
+        file.skipped = section.binary ? t("binario") : section.submodule ? t("es un submódulo") : TOO_BIG;
         file.lines = [];
       } else {
         file.lines = file.lines.concat(section.lines);
@@ -304,19 +305,19 @@ async function filteredFiles(git: Git, files: string[]): Promise<Map<string, str
 function skipReason(root: string, file: ChangedFile, filter: string | undefined): string | undefined {
   // También si viene de uno de ellos: .env → config.txt sigue llevando lo mismo
   if (isSecretPath(file.path) || (file.from !== undefined && isSecretPath(file.from))) {
-    return "suele guardar claves";
+    return t("suele guardar claves");
   }
   if (filter !== undefined) {
-    return filter === "lfs" ? "va con Git LFS" : "pasa por un filtro de git";
+    return filter === "lfs" ? t("va con Git LFS") : t("pasa por un filtro de git");
   }
   if (GENERATED.test(file.path)) {
-    return "lo genera un programa";
+    return t("lo genera un programa");
   }
   try {
     // Ni enlaces que llevan fuera ni los datos de vipcode (tus claves, si el repositorio es tu carpeta personal)
     resolvePath(root, file.path);
   } catch {
-    return "vipcode no puede leerlo";
+    return t("vipcode no puede leerlo");
   }
   return undefined;
 }
@@ -422,13 +423,13 @@ function readNew(root: string, file: ChangedFile) {
     const full = path.join(root, file.path);
     const stat = fs.lstatSync(full);
     if (!stat.isFile()) {
-      file.skipped = "no es un fichero normal";
+      file.skipped = t("no es un fichero normal");
     } else if (stat.size > MAX_NEW_BYTES) {
       file.skipped = TOO_BIG;
     } else {
       const bytes = fs.readFileSync(full);
       if (bytes.includes(0)) {
-        file.skipped = "binario";
+        file.skipped = t("binario");
         return;
       }
       const rows = bytes.toString("utf8").replace(/^\uFEFF/, "").split("\n");
@@ -442,30 +443,36 @@ function readNew(root: string, file: ChangedFile) {
       file.lines = rows.map((text, index) => ({ kind: "+", line: index + 1, text: text.replace(/\r$/, "") }));
     }
   } catch {
-    file.skipped = "no se puede leer";
+    file.skipped = t("no se puede leer");
   }
+}
+
+// Lo que se pone en el sitio de una clave
+export function hiddenMark(): string {
+  return t("[clave oculta]");
 }
 
 // Claves escritas en el código: se tapan antes de mandarlo, sin romper lo demás de la línea. «sure»: tiene la forma de una
 // clave de verdad (las otras son contraseñas entre comillas y parecidos, que en unas pruebas serán inventadas)
 export function hideKeys(lines: DiffLine[]): { lines: DiffLine[]; sure: number[] } {
   const sure: number[] = [];
+  const mark = hiddenMark();
   // Dentro de una clave privada, que ocupa muchas líneas: se tapa entera y se cuenta una vez
   let inside = false;
   const hidden = lines.map((line) => {
-    let text = redactKeys(line.text);
+    let text = redactKeys(line.text).replaceAll("[clave oculta]", mark);
     const starts = !inside && /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line.text);
     if (line.kind === "+" && !inside && (starts || text !== line.text)) {
       sure.push(line.line);
     }
     if (inside || starts) {
       inside = line.kind !== "@" && !/-----END [A-Z ]*PRIVATE KEY-----/.test(line.text);
-      text = line.kind === "@" ? "" : "[clave oculta]";
+      text = line.kind === "@" ? "" : mark;
     }
     text = text
-      .replace(/((?:passw(?:or)?d|contrase[ñn]a|secret|api[-_]?key|token|clave)\w*["']?\s*[:=]\s*)(["'`])(?=[^"'`\s]*\d)[^"'`\s$]{8,}\2/gi, "$1$2[clave oculta]$2")
-      .replace(/((?:password|secret|api[-_]?key|token)\s*[:=]\s*)(?=\S*\d)(?=\S*[a-z])[\w+/=-]{16,}\s*$/gi, "$1[clave oculta]")
-      .replace(/(\w:\/\/[^\s:@/"'`]+:)[^\s@/$<{%"'`]{3,}@/g, "$1[clave oculta]@");
+      .replace(/((?:passw(?:or)?d|contrase[ñn]a|secret|api[-_]?key|token|clave)\w*["']?\s*[:=]\s*)(["'`])(?=[^"'`\s]*\d)[^"'`\s$]{8,}\2/gi, `$1$2${mark}$2`)
+      .replace(/((?:password|secret|api[-_]?key|token)\s*[:=]\s*)(?=\S*\d)(?=\S*[a-z])[\w+/=-]{16,}\s*$/gi, `$1${mark}`)
+      .replace(/(\w:\/\/[^\s:@/"'`]+:)[^\s@/$<{%"'`]{3,}@/g, `$1${mark}@`);
     return text === line.text ? line : { ...line, text };
   });
   return { lines: hidden, sure };

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import pc from "picocolors";
 import type { ProviderConfig } from "./config.js";
+import { locale, msg, t } from "./i18n.js";
 import type { Router } from "./router.js";
 import type { LimitSnapshot, LimitWindow, Slot } from "./router-types.js";
 
@@ -9,7 +10,7 @@ import type { LimitSnapshot, LimitWindow, Slot } from "./router-types.js";
 // conocidos menos lo que ha pedido vipcode
 
 const HOUR_MS = 60 * 60 * 1000;
-const PERIOD: Record<string, string> = { day: "hoy", hour: "esta hora", minute: "por minuto" };
+const PERIOD: Record<string, string> = { day: msg("hoy"), hour: msg("esta hora"), minute: msg("por minuto") };
 
 export interface Quota {
   text: string;
@@ -22,10 +23,10 @@ export interface Quota {
 
 function quota(remaining: number, limit: number | null, period: string, estimated = false): Quota {
   const mark = estimated ? "≈ " : "";
-  const tail = period ? ` ${period}` : "";
+  const tail = period ? ` ${t(period)}` : "";
   return {
-    text: `${mark}quedan ${number(remaining)}${limit !== null ? ` de ${number(limit)}` : ""}${tail}`,
-    short: `${mark}quedan ${number(remaining)}${limit !== null ? `/${number(limit)}` : ""}${tail}`,
+    text: limit !== null ? t`${mark}quedan ${number(remaining)} de ${number(limit)}${tail}` : t`${mark}quedan ${number(remaining)}${tail}`,
+    short: t`${mark}quedan ${number(remaining)}${limit !== null ? `/${number(limit)}` : ""}${tail}`,
     remaining,
     limit,
   };
@@ -37,32 +38,32 @@ export function providerName(provider: ProviderConfig): string {
 }
 
 function number(n: number): string {
-  return n.toLocaleString("es-ES");
+  return n.toLocaleString(locale());
 }
 
 function short(n: number): string {
   if (n >= 1e6) {
-    return `${(n / 1e6).toLocaleString("es-ES", { maximumFractionDigits: 1 })} M`;
+    return `${(n / 1e6).toLocaleString(locale(), { maximumFractionDigits: 1 })} M`;
   }
   if (n >= 1e4) {
-    return `${Math.round(n / 1e3).toLocaleString("es-ES")} k`;
+    return `${Math.round(n / 1e3).toLocaleString(locale())} k`;
   }
   if (n >= 1e3) {
-    return `${(n / 1e3).toLocaleString("es-ES", { maximumFractionDigits: 1 })} k`;
+    return `${(n / 1e3).toLocaleString(locale(), { maximumFractionDigits: 1 })} k`;
   }
   return String(n);
 }
 
 function clock(time: number, now: number): string {
-  const hour = new Date(time).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  const hour = new Date(time).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
   const day = new Date(time).toDateString();
   if (day === new Date(now).toDateString()) {
-    return `las ${hour}`;
+    return t`las ${hour}`;
   }
   if (day === new Date(now + 24 * HOUR_MS).toDateString()) {
-    return `mañana a las ${hour}`;
+    return t`mañana a las ${hour}`;
   }
-  return `el ${new Date(time).toLocaleDateString("es-ES", { weekday: "long" })} a las ${hour}`;
+  return t`el ${new Date(time).toLocaleDateString(locale(), { weekday: "long" })} a las ${hour}`;
 }
 
 // Lo que dijo el proveedor, si todavía vale (pasada la hora de recuperarse ya no)
@@ -72,7 +73,8 @@ function fromHeaders(window: LimitWindow | undefined, now: number, unit = ""): Q
   }
   const period = window.period ? PERIOD[window.period] : "";
   if (unit) {
-    const text = `quedan ${short(window.remaining)}${window.limit !== null ? ` de ${short(window.limit)}` : ""}${unit}${period ? ` ${period}` : ""}`;
+    const tail = period ? ` ${t(period)}` : "";
+    const text = window.limit !== null ? t`quedan ${short(window.remaining)} de ${short(window.limit)}${unit}${tail}` : t`quedan ${short(window.remaining)}${unit}${tail}`;
     return { text, short: text, remaining: window.remaining, limit: window.limit, period: window.period };
   }
   return { ...quota(window.remaining, window.limit, period), period: window.period };
@@ -137,7 +139,7 @@ export function limitsReport(router: Router, now = Date.now()): string {
   const today = new Date(now);
   const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
   const lines = [
-    `Hoy llevas ${plural(totals.requests, "petición", "peticiones")}${totals.tokens > 0 ? ` y ${short(totals.tokens)} tokens` : ""} ${pc.dim(`(el día cuenta en hora UTC: vuelve a empezar ${clock(midnight, now)})`)}`,
+    t`Hoy llevas ${plural(totals.requests, t("petición"), t("peticiones"))}${totals.tokens > 0 ? t` y ${short(totals.tokens)} tokens` : ""} ${pc.dim(t`(el día cuenta en hora UTC: vuelve a empezar ${clock(midnight, now)})`)}`,
     "",
   ];
   const providers: ProviderConfig[] = [];
@@ -148,7 +150,7 @@ export function limitsReport(router: Router, now = Date.now()): string {
   }
   const unused: string[] = [];
   for (const provider of providers) {
-    const label = provider.label || provider.name;
+    const label = t(provider.label || provider.name);
     const slots = router.slots.filter((slot) => slot.provider === provider);
     const usage = day.providers[provider.name];
     const shown = slots.filter((slot) => (usage?.models[slot.model.id] || 0) > 0 || pausedUntil(router, slot, now) || router.faultUntil(slot.key, now) || router.limits[slot.key]);
@@ -157,7 +159,7 @@ export function limitsReport(router: Router, now = Date.now()): string {
       continue;
     }
     const whole = provider.limitScope === "provider";
-    const head = [`${pc.bold(label)}: ${plural(usage?.requests || 0, "petición", "peticiones")}`];
+    const head = [`${pc.bold(label)}: ${plural(usage?.requests || 0, t("petición"), t("peticiones"))}`];
     if (usage?.tokens) {
       head.push(`${short(usage.tokens)} tokens`);
     }
@@ -168,13 +170,13 @@ export function limitsReport(router: Router, now = Date.now()): string {
       }
       const until = slots.map((slot) => pausedUntil(router, slot, now)).find((value) => value !== null);
       if (until) {
-        head.push(pc.yellow(`en pausa hasta ${clock(until, now)}`));
+        head.push(pc.yellow(t`en pausa hasta ${clock(until, now)}`));
       }
     }
     lines.push(head.join(" · "));
     const width = Math.min(40, Math.max(...shown.map((slot) => slot.model.id.length)));
     for (const slot of shown) {
-      const parts = [`  ${slot.model.id.padEnd(width)}  ${plural(usage?.models[slot.model.id] || 0, "petición", "peticiones")}`];
+      const parts = [`  ${slot.model.id.padEnd(width)}  ${plural(usage?.models[slot.model.id] || 0, t("petición"), t("peticiones"))}`];
       if (!whole) {
         const quota = quotaFor(router, slot, now);
         if (quota) {
@@ -182,12 +184,12 @@ export function limitsReport(router: Router, now = Date.now()): string {
         }
         const until = pausedUntil(router, slot, now);
         if (until) {
-          parts.push(pc.yellow(`en pausa hasta ${clock(until, now)}`));
+          parts.push(pc.yellow(t`en pausa hasta ${clock(until, now)}`));
         }
       }
       const fault = router.faultUntil(slot.key, now);
       if (fault) {
-        parts.push(pc.yellow(`en pausa hasta ${clock(fault, now)} (falla una y otra vez)`));
+        parts.push(pc.yellow(t`en pausa hasta ${clock(fault, now)} (falla una y otra vez)`));
       }
       const tokens = fromHeaders(router.limits[slot.key]?.tokens, now, " tokens");
       if (tokens) {
@@ -196,15 +198,15 @@ export function limitsReport(router: Router, now = Date.now()): string {
       lines.push(parts.join(" · "));
     }
     if (provider.freeInfo) {
-      lines.push(pc.dim(`  ${provider.freeInfo}`));
+      lines.push(pc.dim(`  ${t(provider.freeInfo)}`));
     }
   }
   if (unused.length > 0) {
-    lines.push("", `Sin usar hoy: ${unused.join(", ")}`);
+    lines.push("", t`Sin usar hoy: ${unused.join(", ")}`);
   }
   lines.push(
     "",
-    pc.dim("«quedan» es lo que dice el proveedor; «≈ quedan», la cuenta de vipcode con los límites de su plan gratis, contando solo lo que ha pedido vipcode en este ordenador."),
+    pc.dim(t("«quedan» es lo que dice el proveedor; «≈ quedan», la cuenta de vipcode con los límites de su plan gratis, contando solo lo que ha pedido vipcode en este ordenador.")),
   );
   return lines.join("\n");
 }

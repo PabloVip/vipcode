@@ -6,6 +6,7 @@ import { Box, Text } from "ink";
 import pc from "picocolors";
 import type { ToolEndEvent } from "../agent.js";
 import type { App } from "../app.js";
+import { afterText, isText, language, t } from "../i18n.js";
 import { toolLabel } from "../labels.js";
 import { renderMarkdown } from "../markdown.js";
 import { VERSION } from "../meta.js";
@@ -65,12 +66,12 @@ export function formatDuration(ms: number): string {
   }
   const seconds = ms / 1000;
   if (seconds < 10) {
-    return `${seconds.toFixed(1).replace(".", ",")} s`;
+    return `${(language() === "en" ? seconds.toFixed(1) : seconds.toFixed(1).replace(".", ","))} s`;
   }
   if (seconds < 60) {
     return `${Math.round(seconds)} s`;
   }
-  return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
+  return t`${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
 }
 
 export function shortTokens(tokens: number): string {
@@ -125,37 +126,37 @@ function toolDetail(event: ToolEndEvent): string[] {
   if (event.display) {
     const lines = colorPreview(event.display).split("\n");
     if (lines.length > 14) {
-      return [...lines.slice(0, 14), pc.dim(`… ${lines.length - 14} líneas más del diff`)];
+      return [...lines.slice(0, 14), pc.dim(t`… ${lines.length - 14} líneas más del diff`)];
     }
     return lines;
   }
   const count = output.split("\n").filter((line) => line.trim() !== "").length;
   switch (event.name) {
     case "read_file":
-      if (/^(Imagen|PDF) /.test(output)) {
+      if (isText(output, "Imagen {0} adjuntada") || output.startsWith("PDF ")) {
         return [pc.dim(firstLine(output))];
       }
-      return [pc.dim(`Leídas ${output.split("\n").length} líneas`)];
+      return [pc.dim(t`Leídas ${output.split("\n").length} líneas`)];
     case "glob":
     case "grep":
-      if (/^Sin (resultados|coincidencias)/.test(output)) {
+      if (isText(output, "Sin resultados") || isText(output, "Sin coincidencias.")) {
         return [pc.dim(firstLine(output))];
       }
-      return [pc.dim(`${count} resultados`)];
+      return [pc.dim(t`${count} resultados`)];
     case "list_dir":
-      return [pc.dim(`${count} entradas`)];
+      return [pc.dim(t`${count} entradas`)];
     case "bash": {
       const lines = output.split("\n");
       const header = lines[0] || "";
       const body = lines.slice(1).filter((line) => line.trim() !== "");
       const tail = body.slice(-4).map((line) => pc.dim(line.slice(0, 200)));
-      const ok = header === "Código de salida: 0";
+      const ok = afterText(header, "Código de salida: {0}") === "0";
       return [ok ? pc.dim(header) : pc.yellow(header), ...tail];
     }
     case "webfetch":
-      return [pc.dim(`${output.length} caracteres`)];
+      return [pc.dim(t`${output.length} caracteres`)];
     case "websearch":
-      return [pc.dim(`${(output.match(/^\d+\. /gm) || []).length} resultados`)];
+      return [pc.dim(t`${(output.match(/^\d+\. /gm) || []).length} resultados`)];
     case "todowrite":
       return output
         .split("\n")
@@ -168,7 +169,7 @@ function toolDetail(event: ToolEndEvent): string[] {
         .slice(0, 3)
         .map((line) => pc.dim(line.slice(0, 200)));
     case "skill":
-      return [pc.dim(event.summary.includes("·") ? "fichero leído" : "instrucciones cargadas")];
+      return [pc.dim(event.summary.includes("·") ? t("fichero leído") : t("instrucciones cargadas"))];
     default:
       return [pc.dim(firstLine(output))];
   }
@@ -197,7 +198,7 @@ function fullOutput(event: ToolEndEvent): string[] {
   if (lines.length === 1 && lines[0] === "") {
     return [];
   }
-  return lines.length > 400 ? [...lines.slice(0, 400), pc.dim(`… ${lines.length - 400} líneas más`)] : lines;
+  return lines.length > 400 ? [...lines.slice(0, 400), pc.dim(t`… ${lines.length - 400} líneas más`)] : lines;
 }
 
 // En pantalla completa la salida de una herramienta sale resumida y con un clic se despliega entera («fold»); sin él,
@@ -225,7 +226,7 @@ function ToolView(props: { event: ToolEndEvent; ms: number; fold?: "folded" | "o
           </Text>
         ) : null}
         {props.ms >= 1000 ? <Text dimColor> ({formatDuration(props.ms)})</Text> : null}
-        {foldable ? <Text dimColor>{open ? "  ▾ plegar" : "  ▸ ver"}</Text> : null}
+        {foldable ? <Text dimColor>{open ? t("  ▾ plegar") : t("  ▸ ver")}</Text> : null}
       </Text>
       {detail.map((line, index) => (
         <Text key={index}>
@@ -252,6 +253,8 @@ function Banner(props: { app: App }) {
   if (mcp > 0) {
     extras.push(`${mcp} MCP`);
   }
+  const from = providers === 1 ? t("1 proveedor") : t`${providers} proveedores`;
+  const summary = slots.length === 1 ? t`1 modelo de ${from}` : t`${slots.length} modelos de ${from}`;
   // Zen: sin bienvenida; compacta: en una línea
   if (look.minimal) {
     return null;
@@ -264,7 +267,7 @@ function Banner(props: { app: App }) {
         </Text>
         <Text dimColor>
           {" "}
-          v{VERSION} · {slots.length} modelo{slots.length === 1 ? "" : "s"} de {providers} proveedor{providers === 1 ? "" : "es"} · /help ayuda
+          v{VERSION} · {summary}{t(" · /help ayuda")}
         </Text>
       </Text>
     );
@@ -275,24 +278,23 @@ function Banner(props: { app: App }) {
         <Text bold color="magenta">
           ◆ vipcode
         </Text>
-        <Text dimColor> v{VERSION} · programa con IAs gratuitas</Text>
+        <Text dimColor> v{VERSION}{t(" · programa con IAs gratuitas")}</Text>
       </Text>
       <Text dimColor>{tildify(app.root)}</Text>
       <Text> </Text>
       <Text>
-        <Text color={slots.length > 0 ? "green" : "red"}>●</Text> {slots.length} modelo{slots.length === 1 ? "" : "s"} de {providers} proveedor
-        {providers === 1 ? "" : "es"}
+        <Text color={slots.length > 0 ? "green" : "red"}>●</Text> {summary}
         {extras.length > 0 ? <Text dimColor> · {extras.join(" · ")}</Text> : null}
       </Text>
       {first ? (
         <Text wrap="truncate-end">
-          <Text color="yellow">★</Text> Empieza con <Text bold>{first.key}</Text>
-          {first.score !== null ? <Text dimColor> (nota {first.score} en LLM Stats)</Text> : null}
+          <Text color="yellow">★</Text>{t(" Empieza con ")}<Text bold>{first.key}</Text>
+          {first.score !== null ? <Text dimColor>{t` (nota ${first.score} en LLM Stats)`}</Text> : null}
         </Text>
       ) : null}
       <Text> </Text>
       <Text dimColor wrap="truncate-end">
-        Ctrl+P comandos · @ adjunta · ! terminal · Tab cambia de agente · /help ayuda
+        {t("Ctrl+P comandos · @ adjunta · ! terminal · Tab cambia de agente · /help ayuda")}
       </Text>
     </Box>
   );
@@ -317,14 +319,14 @@ export function ItemView(props: { item: Item; app: App; width: number; fold?: "f
       const lines = stripControl(item.text).split("\n");
       let text = lines.join("\n");
       if (lines.length > 20) {
-        text = `${lines.slice(0, 20).join("\n")}\n… (${lines.length - 20} líneas más)`;
+        text = t`${lines.slice(0, 20).join("\n")}\n… (${lines.length - 20} líneas más)`;
       }
       return (
         <Box marginTop={look.gap} borderStyle="bold" borderTop={false} borderRight={false} borderBottom={false} borderColor={item.color} paddingLeft={1}>
           <Text>
             {text}
-            {item.images > 0 ? pc.dim(` [${item.images} imagen${item.images > 1 ? "es" : ""}]`) : ""}
-            {item.queued ? pc.dim(" (en cola: se le entrega al acabar el paso)") : ""}
+            {item.images > 0 ? pc.dim(item.images > 1 ? t` [${item.images} imágenes]` : t` [${item.images} imagen]`) : ""}
+            {item.queued ? pc.dim(t(" (en cola: se le entrega al acabar el paso)")) : ""}
           </Text>
         </Box>
       );
@@ -345,7 +347,7 @@ export function ItemView(props: { item: Item; app: App; width: number; fold?: "f
         <Box marginLeft={2}>
           <Text dimColor wrap="truncate-end">
             ◆ {item.slot}
-            {item.score !== null ? ` · nota ${item.score}` : ""} · {formatDuration(item.ms)}
+            {item.score !== null ? t` · nota ${item.score}` : ""} · {formatDuration(item.ms)}
             {item.tokens > 0 ? ` · ${shortTokens(item.tokens)} tokens` : ""}
           </Text>
         </Box>
@@ -361,11 +363,11 @@ export function ItemView(props: { item: Item; app: App; width: number; fold?: "f
             </Text>
             <Text bold>{showControl(item.command)}</Text>
           </Text>
-          {lines.length > shown.length ? <Text dimColor>  … {lines.length - shown.length} líneas antes</Text> : null}
+          {lines.length > shown.length ? <Text dimColor>  {t`… ${lines.length - shown.length} líneas antes`}</Text> : null}
           {shown.length > 0 ? <Text>{shown.map((line) => `  ${line}`).join("\n")}</Text> : null}
           <Text dimColor>
             {"  "}
-            {item.code === 0 ? "✓" : "✗"} código {item.code ?? "?"} · el agente verá la salida con tu siguiente mensaje
+            {item.code === 0 ? "✓" : "✗"}{t` código ${item.code ?? "?"} · el agente verá la salida con tu siguiente mensaje`}
           </Text>
         </Box>
       );
@@ -376,14 +378,14 @@ export function ItemView(props: { item: Item; app: App; width: number; fold?: "f
       return (
         <Box marginY={look.gap} alignSelf="flex-start" flexDirection="column" borderStyle="round" borderColor={tone} paddingX={2}>
           <Text bold color={tone}>
-            {item.security ? "↑ ¡Hay una versión nueva de vipcode con arreglos de seguridad!" : "↑ ¡Hay una versión nueva de vipcode!"}
+            {item.security ? t("↑ ¡Hay una versión nueva de vipcode con arreglos de seguridad!") : t("↑ ¡Hay una versión nueva de vipcode!")}
           </Text>
           <Text>
-            {VERSION} → <Text bold color={tone}>{stripControl(item.version)}</Text> · escribe{" "}
+            {VERSION} → <Text bold color={tone}>{stripControl(item.version)}</Text>{t(" · escribe")}{" "}
             <Text bold color="cyan">
               /update
             </Text>{" "}
-            para instalarla{item.security ? " cuanto antes" : ""}
+            {item.security ? t("para instalarla cuanto antes") : t("para instalarla")}
           </Text>
         </Box>
       );
@@ -393,18 +395,18 @@ export function ItemView(props: { item: Item; app: App; width: number; fold?: "f
       return (
         <Box marginY={look.gap} alignSelf="flex-start" flexDirection="column" borderStyle="round" borderColor="green" paddingX={2}>
           <Text bold color="green">
-            ✓ vipcode {stripControl(item.version)} instalado
+            {t`✓ vipcode ${stripControl(item.version)} instalado`}
           </Text>
           <Text>
-            Para usar la versión nueva, reinicia vipcode: escribe{" "}
+            {t("Para usar la versión nueva, reinicia vipcode: escribe")}{" "}
             <Text bold color="cyan">
               /exit
             </Text>{" "}
-            y vuelve a abrirlo con{" "}
+            {t("y vuelve a abrirlo con")}{" "}
             <Text bold color="cyan">
               vipcode -c
             </Text>{" "}
-            para seguir en esta conversación.
+            {t("para seguir en esta conversación.")}
           </Text>
         </Box>
       );
@@ -413,10 +415,10 @@ export function ItemView(props: { item: Item; app: App; width: number; fold?: "f
       return (
         <Box marginY={look.gap} flexDirection="column" borderStyle="round" borderColor="magenta" paddingX={2}>
           <Text bold color="magenta">
-            {finished ? `✓ ${item.title}` : `Tutorial · paso ${item.step} de ${item.total}: ${item.title}`}
+            {finished ? `✓ ${item.title}` : t`Tutorial · paso ${item.step} de ${item.total}: ${item.title}`}
           </Text>
           <Text>{item.text}</Text>
-          {finished ? null : <Text dimColor>Cuando lo hagas, pasas solo al siguiente paso (/tutorial lo repite).</Text>}
+          {finished ? null : <Text dimColor>{t("Cuando lo hagas, pasas solo al siguiente paso (/tutorial lo repite).")}</Text>}
         </Box>
       );
     }
@@ -429,11 +431,11 @@ export function ItemView(props: { item: Item; app: App; width: number; fold?: "f
       return (
         <Box marginY={look.gap} flexDirection="column" borderStyle="round" borderColor={tone} paddingX={2}>
           <Text bold color={tone}>
-            ◆ Novedades de vipcode {item.version}
-            {item.security ? " · trae arreglos de seguridad" : ""}
+            {t`◆ Novedades de vipcode ${item.version}`}
+            {item.security ? t(" · trae arreglos de seguridad") : ""}
           </Text>
           <Text>{shown.join("\n")}</Text>
-          {lines.length > 18 ? <Text dimColor>{open ? "▴ clic aquí para plegarlo" : "… y más en CHANGELOG.md · clic aquí para verlo"}</Text> : null}
+          {lines.length > 18 ? <Text dimColor>{open ? `▴ ${t("clic aquí para plegarlo")}` : `${t("… y más en CHANGELOG.md")} · ${t("clic aquí para verlo")}`}</Text> : null}
         </Box>
       );
     }

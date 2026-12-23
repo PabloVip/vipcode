@@ -8,6 +8,7 @@ import { readAuth, resolveCredentials } from "./auth.js";
 import { addSpend, capValue, formatUSD, isPaid, priceFor, readSpend, totalCost } from "./cost.js";
 import type { Config, ProviderConfig } from "./config.js";
 import { debugLog } from "./debug.js";
+import { dateLocale, t } from "./i18n.js";
 import { quotaFor } from "./limits.js";
 import { wildcardMatch } from "./match.js";
 import { STATE_PATH, writeFileAtomic } from "./paths.js";
@@ -57,7 +58,7 @@ function duration(ms: number): string {
 
 // Qué se dice de una pausa, si lo que dice el proveedor que tarda es más de lo que se le va a dejar
 function pauseText(says: number, pause: number): string {
-  return pause < says ? `dice que vuelve en ${waitText(says)}; lo vuelvo a probar en ${waitText(pause)}` : `pausa ${waitText(pause)}`;
+  return pause < says ? t`dice que vuelve en ${waitText(says)}; lo vuelvo a probar en ${waitText(pause)}` : t`pausa ${waitText(pause)}`;
 }
 
 // Si un modelo es el de un nombre o patrón como los de /model ("proveedor/modelo", "groq/*")
@@ -510,7 +511,7 @@ export class Router {
       this.faults[slot.key] = { count, at: now, until: now + pause };
       if (pause > 0) {
         this.faultsTold.add(`${slot.key} ${now + pause}`);
-        handlers.onNotice?.(`${slot.key}: ha fallado ${count} veces seguidas con peticiones que otro modelo sí contesta → pausa ${waitText(pause)}${this.chosenNote(slot)}`);
+        handlers.onNotice?.(t`${slot.key}: ha fallado ${count} veces seguidas con peticiones que otro modelo sí contesta → pausa ${waitText(pause)}${this.chosenNote(slot)}`);
       }
     }
   }
@@ -518,10 +519,10 @@ export class Router {
   // Si el modelo apartado lo has elegido tú (con /model o en tus favoritos), se dice qué pasa mientras
   private chosenNote(slot: Slot): string {
     if (this.pinned && matchesModel(this.pinned, slot.key)) {
-      return " (lo has fijado con /model: mientras tanto uso otros; /reset-limits para probarlo ya)";
+      return t(" (lo has fijado con /model: mientras tanto uso otros; /reset-limits para probarlo ya)");
     }
     if (this.favoritesActive()) {
-      return " (es uno de tus favoritos: mientras tanto uso los demás de tu lista; /reset-limits para probarlo ya)";
+      return t(" (es uno de tus favoritos: mientras tanto uso los demás de tu lista; /reset-limits para probarlo ya)");
     }
     return "";
   }
@@ -535,7 +536,7 @@ export class Router {
       const note = until ? this.chosenNote(slot) : "";
       if (until && note && !this.faultsTold.has(`${slot.key} ${until}`)) {
         this.faultsTold.add(`${slot.key} ${until}`);
-        handlers.onNotice?.(`${slot.key}: sigue en pausa ${waitText(until - now)} porque fallaba una y otra vez${note}`);
+        handlers.onNotice?.(t`${slot.key}: sigue en pausa ${waitText(until - now)} porque fallaba una y otra vez${note}`);
       }
     }
   }
@@ -664,41 +665,41 @@ export class Router {
   describe(all = false): SlotRow[] {
     const now = Date.now();
     return (all ? this.allSlots : this.slots).map((slot) => {
-      let status = "disponible";
+      let status = t("disponible");
       let available = true;
       const until = this.cooldowns[slot.key] || 0;
       const unsupportedUntil = this.unsupported[slot.key] || 0;
       if (this.skipped.has(slot.key)) {
-        status = "descartado (clave inválida)";
+        status = t("descartado (clave inválida)");
         available = false;
       } else if (this.retired.has(slot.key)) {
         const since = this.retired.get(slot.key);
-        status = `retirado: ya no existe${since ? ` (desde el ${new Date(`${since}T12:00:00Z`).toLocaleDateString()})` : ""}`;
+        status = t`retirado: ya no existe${since ? t` (desde el ${new Date(`${since}T12:00:00Z`).toLocaleDateString(dateLocale())})` : ""}`;
         available = false;
       } else if (unsupportedUntil > now) {
-        status = `no disponible hasta ${new Date(unsupportedUntil).toLocaleDateString()}`;
+        status = t`no disponible hasta ${new Date(unsupportedUntil).toLocaleDateString(dateLocale())}`;
         available = false;
       } else if (until > now) {
-        status = `en pausa hasta ${new Date(until).toLocaleTimeString()}`;
+        status = t`en pausa hasta ${new Date(until).toLocaleTimeString(dateLocale())}`;
         const says = this.longLimits[slot.key]?.until || 0;
         if (says > until) {
-          status = `límite: dice que vuelve ${whenText(says, now)}; lo vuelvo a probar ${whenText(until, now)}`;
+          status = t`límite: dice que vuelve ${whenText(says, now)}; lo vuelvo a probar ${whenText(until, now)}`;
         }
         available = false;
       } else if (this.faultUntil(slot.key, now)) {
         const fault = this.faults[slot.key];
-        status = `en pausa hasta ${new Date(fault.until).toLocaleTimeString()} (ha fallado ${fault.count} veces seguidas)`;
+        status = t`en pausa hasta ${new Date(fault.until).toLocaleTimeString(dateLocale())} (ha fallado ${fault.count} veces seguidas)`;
         available = false;
       }
       const slow = available ? this.slowStart(slot, now) : null;
       if (slow) {
-        status += ` (lento: ~${duration(slow)} en empezar a contestar)`;
+        status += t` (lento: ~${duration(slow)} en empezar a contestar)`;
       }
       if (this.isStuck(slot, now)) {
-        status += " (se atascó hace poco: va detrás de los demás)";
+        status += t(" (se atascó hace poco: va detrás de los demás)");
       }
       if (available && this.isTroubled(slot)) {
-        status += " (falla estos días, según la vigilancia de vipcode: va detrás de los demás)";
+        status += t(" (falla estos días, según la vigilancia de vipcode: va detrás de los demás)");
       }
       const blocked = this.spendBlock(slot);
       if (blocked) {
@@ -706,17 +707,17 @@ export class Router {
         available = false;
       }
       if (this.pinned === slot.key) {
-        status += " (fijado)";
+        status += t(" (fijado)");
       }
       // Con favoritos, los demás no se usan aunque estén libres
       if (!this.slots.includes(slot)) {
-        status = "fuera de tus favoritos";
+        status = t("fuera de tus favoritos");
         available = false;
       }
       return {
         favorite: this.favoriteRank(slot) >= 0,
         key: slot.key,
-        label: slot.provider.label || slot.provider.name,
+        label: t(slot.provider.label || slot.provider.name),
         status,
         available,
         context: slot.model.context,
@@ -924,10 +925,10 @@ export class Router {
     const maxCost = capValue(this.config.maxCost);
     const maxCostPerDay = capValue(this.config.maxCostPerDay);
     if (maxCost > 0 && this.sessionCost() >= maxCost) {
-      return `en esta sesión (${formatUSD(this.sessionCost())} de ${formatUSD(maxCost)}, maxCost)`;
+      return t`en esta sesión (${formatUSD(this.sessionCost())} de ${formatUSD(maxCost)}, maxCost)`;
     }
     if (maxCostPerDay > 0 && this.spentToday >= maxCostPerDay) {
-      return `de hoy (${formatUSD(this.spentToday)} de ${formatUSD(maxCostPerDay)}, maxCostPerDay)`;
+      return t`de hoy (${formatUSD(this.spentToday)} de ${formatUSD(maxCostPerDay)}, maxCostPerDay)`;
     }
     return null;
   }
@@ -939,11 +940,11 @@ export class Router {
       return null;
     }
     if (this.spendReached()) {
-      return "de pago: tope de gasto alcanzado";
+      return t("de pago: tope de gasto alcanzado");
     }
     const capped = capValue(this.config.maxCost) > 0 || capValue(this.config.maxCostPerDay) > 0;
     if (capped && !priceFor(slot.provider, slot.model)) {
-      return "de pago sin precio conocido: con tope de gasto no se usa";
+      return t("de pago sin precio conocido: con tope de gasto no se usa");
     }
     return null;
   }
@@ -977,8 +978,8 @@ export class Router {
         this.spendWarned.add(`unknown:${slot.key}`);
         handlers.onNotice?.(
           price
-            ? `${slot.key} es de pago y no ha dicho cuántos tokens ha gastado: su coste no se cuenta.`
-            : `${slot.key} es de pago y no sé su precio: su coste no se cuenta. Ponlo en tu configuración («price» en el modelo, en dólares por millón de tokens).`,
+            ? t`${slot.key} es de pago y no ha dicho cuántos tokens ha gastado: su coste no se cuenta.`
+            : t`${slot.key} es de pago y no sé su precio: su coste no se cuenta. Ponlo en tu configuración («price» en el modelo, en dólares por millón de tokens).`,
         );
       }
       return;
@@ -995,11 +996,11 @@ export class Router {
       return;
     }
     const free = this.slots.some((slot) => !isPaid(slot.provider, slot.model) && !this.skipped.has(slot.key));
-    let after = "no tienes modelos gratis, así que vipcode se para";
+    let after = t("no tienes modelos gratis, así que vipcode se para");
     if (this.favoritesActive() && !free) {
-      after = "tus favoritos son de pago, así que vipcode se para (/favoritos off para usar los gratis)";
+      after = t("tus favoritos son de pago, así que vipcode se para (/favoritos off para usar los gratis)");
     } else if (free) {
-      after = "sigo con los modelos gratis";
+      after = t("sigo con los modelos gratis");
     }
     const check = (id: string, spent: number, cap: number, when: string, setting: string) => {
       if (cap <= 0) {
@@ -1007,24 +1008,24 @@ export class Router {
       }
       if (spent >= cap && !this.spendWarned.has(`${id}:full`)) {
         this.spendWarned.add(`${id}:full`).add(`${id}:near`);
-        handlers.onNotice?.(`Tope de gasto alcanzado: ${formatUSD(spent)} de ${formatUSD(cap)} ${when} (${setting}). Ya no uso los modelos de pago: ${after}.`);
+        handlers.onNotice?.(t`Tope de gasto alcanzado: ${formatUSD(spent)} de ${formatUSD(cap)} ${when} (${setting}). Ya no uso los modelos de pago: ${after}.`);
       } else if (spent >= cap * 0.8 && spent < cap && !this.spendWarned.has(`${id}:near`)) {
         this.spendWarned.add(`${id}:near`);
         handlers.onNotice?.(
-          `Aviso de gasto: llevas ${formatUSD(spent)} de ${formatUSD(cap)} ${when} (${Math.floor((spent / cap) * 100)} % de ${setting}). Al llegar, dejo de usar los modelos de pago.`,
+          t`Aviso de gasto: llevas ${formatUSD(spent)} de ${formatUSD(cap)} ${when} (${Math.floor((spent / cap) * 100)} % de ${setting}). Al llegar, dejo de usar los modelos de pago.`,
         );
       }
     };
-    check("session", this.sessionCost(), capValue(this.config.maxCost), "en esta sesión", "maxCost");
+    check("session", this.sessionCost(), capValue(this.config.maxCost), t("en esta sesión"), "maxCost");
     check("day", this.spentToday, capValue(this.config.maxCostPerDay), "hoy", "maxCostPerDay");
   }
 
   async chat(request: ChatRequest, signal: AbortSignal | undefined, handlers: ChatHandlers = {}): Promise<ChatResult> {
     if (this.slots.length === 0 && this.favoritesActive()) {
-      throw new NoSlotError(`Ninguno de tus favoritos se puede usar en este ordenador (${this.favorites().join(", ")}). Cámbialos con /favoritos, o escribe /favoritos off para usar los demás modelos en esta sesión.`);
+      throw new NoSlotError(t`Ninguno de tus favoritos se puede usar en este ordenador (${this.favorites().join(", ")}). Cámbialos con /favoritos, o escribe /favoritos off para usar los demás modelos en esta sesión.`);
     }
     if (this.slots.length === 0) {
-      throw new NoSlotError("No hay ningún proveedor configurado. Añade una clave con «vipcode auth login» o exporta, por ejemplo, GEMINI_API_KEY.");
+      throw new NoSlotError(t("No hay ningún proveedor configurado. Añade una clave con «vipcode auth login» o exporta, por ejemplo, GEMINI_API_KEY."));
     }
 
     // Lo gastado hoy también en otras ventanas de vipcode; si ya se ha llegado a un tope, se dice antes de nada
@@ -1038,7 +1039,7 @@ export class Router {
     if (needsVision && !this.slots.some((slot) => slot.model.vision && !this.unusable(slot))) {
       messages = stripImages(messages);
       needsVision = false;
-      handlers.onNotice?.("Ningún modelo configurado acepta imágenes; las envío sin ellas.");
+      handlers.onNotice?.(t("Ningún modelo configurado acepta imágenes; las envío sin ellas."));
     }
 
     let estTokens = estimateTokens(messages) + estimateTokens(request.tools || []);
@@ -1058,7 +1059,7 @@ export class Router {
       if (list.length === 0) {
         const wait = this.soonestReturn(estTokens, excluded, needsVision, needsTools, request.fixed, faulty);
         if (wait > 0 && wait <= this.config.maxWaitMs) {
-          handlers.onNotice?.(`Todos ${this.favoritesActive() ? "tus favoritos" : "los proveedores"} están en pausa; espero ${Math.ceil(wait / 1000)} s…`);
+          handlers.onNotice?.(t`Todos ${this.favoritesActive() ? t("tus favoritos") : t("los proveedores")} están en pausa; espero ${Math.ceil(wait / 1000)} s…`);
           await sleep(wait + 500, signal);
           continue;
         }
@@ -1074,33 +1075,33 @@ export class Router {
           failed = [];
           faulty = false;
           estTokens = estimateTokens(messages) + estimateTokens(request.tools || []);
-          handlers.onNotice?.("Los modelos que aceptan imágenes no están disponibles; sigo sin las imágenes.");
+          handlers.onNotice?.(t("Los modelos que aceptan imágenes no están disponibles; sigo sin las imágenes."));
           continue;
         }
         // Solo es que la conversación es demasiado larga si no cabe en ninguno; si cabe, es que todos han fallado (cada
         // uno ha dicho por qué en su aviso)
         const fits = this.slots.some((slot) => this.effectiveContext(slot) >= estTokens && !(needsTools && slot.model.tools === false));
         const favorites = this.favoritesActive();
-        let reason = favorites ? "Tus favoritos están agotados o en pausa." : "Todos los proveedores están agotados o en pausa.";
+        let reason = favorites ? t("Tus favoritos están agotados o en pausa.") : t("Todos los proveedores están agotados o en pausa.");
         if (!fits) {
-          reason = `Ningún ${favorites ? "favorito" : "modelo"} admite una conversación de ~${Math.round(estTokens * this.tokenScale())} tokens. Usa /compact o /new.`;
+          reason = t`Ningún ${favorites ? t("favorito") : t("modelo")} admite una conversación de ~${Math.round(estTokens * this.tokenScale())} tokens. Usa /compact o /new.`;
         } else if (wait === Infinity) {
-          reason = `Ningún ${favorites ? "favorito" : "modelo"} ha podido contestar: arriba está lo que ha fallado en cada uno (/models dice cómo está cada uno).`;
+          reason = t`Ningún ${favorites ? t("favorito") : t("modelo")} ha podido contestar: arriba está lo que ha fallado en cada uno (/models dice cómo está cada uno).`;
         } else if (wait > 0) {
           reason += ` ${this.firstBack(wait, request.fixed)}`;
         }
         // Es lo que has pedido: que una tarea no pase a otro modelo. Se para y se dice, y tú decides
         if (favorites) {
-          reason += " No sigo con otros modelos porque tienes una lista de favoritos: espera, o escribe /favoritos off para usar los demás en esta sesión.";
+          reason += t(" No sigo con otros modelos porque tienes una lista de favoritos: espera, o escribe /favoritos off para usar los demás en esta sesión.");
         }
         // Los de pago no se usan por el tope de gasto: si no queda ninguno gratis, es lo que hay que decir
         const blocked = this.slots.filter((slot) => this.spendBlock(slot));
         if (blocked.length > 0) {
           const free = this.slots.some((slot) => !isPaid(slot.provider, slot.model));
           const why = this.spendReached()
-            ? `Has llegado a tu tope de gasto ${this.spendReached()}: ya no uso los modelos de pago. Si quieres seguir con ellos, sube el tope en tu configuración.`
-            : `No sé el precio de ${blocked.map((slot) => slot.key).join(", ")} y tienes un tope de gasto: así no lo uso. Pon su precio en tu configuración («price» en el modelo, en dólares por millón de tokens).`;
-          reason = free ? `${why} ${reason}` : `${why}${favorites ? " Tus favoritos son de pago: escribe /favoritos off para usar los gratis en esta sesión." : " No hay modelos gratis configurados con los que seguir."}`;
+            ? t`Has llegado a tu tope de gasto ${this.spendReached()}: ya no uso los modelos de pago. Si quieres seguir con ellos, sube el tope en tu configuración.`
+            : t`No sé el precio de ${blocked.map((slot) => slot.key).join(", ")} y tienes un tope de gasto: así no lo uso. Pon su precio en tu configuración («price» en el modelo, en dólares por millón de tokens).`;
+          reason = free ? `${why} ${reason}` : `${why}${favorites ? t(" Tus favoritos son de pago: escribe /favoritos off para usar los gratis en esta sesión.") : t(" No hay modelos gratis configurados con los que seguir.")}`;
         }
         throw new NoSlotError(reason);
       }
@@ -1133,7 +1134,7 @@ export class Router {
         delete this.longLimits[slot.key];
         this.noteFaults(failed, handlers);
         if (this.lastSlot && this.lastSlot.key !== slot.key) {
-          handlers.onNotice?.(`usando ${slot.key}`);
+          handlers.onNotice?.(t`usando ${slot.key}`);
         }
         this.lastSlot = slot;
         this.countTokens(slot, result.usage);
@@ -1182,7 +1183,7 @@ export class Router {
             stickyUsed = true;
             stickTo = slot.key;
             this.saveState();
-            handlers.onNotice?.(`${slot.key}: ${info.detail} → espero ${Math.ceil(ms / 1000)} s para no cambiar de modelo a mitad de la tarea`);
+            handlers.onNotice?.(t`${slot.key}: ${info.detail} → espero ${Math.ceil(ms / 1000)} s para no cambiar de modelo a mitad de la tarea`);
             await sleep(ms + 500, signal);
             continue;
           }
@@ -1193,7 +1194,7 @@ export class Router {
             until = now + this.pauseFor(scope, info.retryAfterMs, startedAt, true);
           }
           this.setCooldown(scope, until);
-          action = `pausa hasta ${new Date(until).toLocaleString()}`;
+          action = t`pausa hasta ${new Date(until).toLocaleString(dateLocale())}`;
           if (now + info.retryAfterMs > until) {
             action = pauseText(info.retryAfterMs, until - now);
           }
@@ -1205,11 +1206,11 @@ export class Router {
               this.allSlots.filter((other) => other.provider === slot.provider),
               now + Math.max(info.retryAfterMs, PROVIDER_PAUSE_MS),
             );
-            action = `pausa ${duration(Math.max(info.retryAfterMs, PROVIDER_PAUSE_MS))} a todo ${slot.provider.label || slot.provider.name} (no contesta ninguno de sus modelos)`;
+            action = t`pausa ${duration(Math.max(info.retryAfterMs, PROVIDER_PAUSE_MS))} a todo ${t(slot.provider.label || slot.provider.name)} (no contesta ninguno de sus modelos)`;
           } else {
             const ms = this.pauseFor([slot], info.retryAfterMs, startedAt);
             this.setCooldown([slot], now + ms);
-            action = ms < info.retryAfterMs ? pauseText(info.retryAfterMs, ms) : `pausa ${duration(ms)}`;
+            action = ms < info.retryAfterMs ? pauseText(info.retryAfterMs, ms) : t`pausa ${duration(ms)}`;
           }
         } else if (info.kind === "auth") {
           // Si la clave falla, fallan todos los modelos de ese proveedor
@@ -1218,17 +1219,17 @@ export class Router {
               this.skipped.add(other.key);
             }
           }
-          action = "proveedor descartado";
+          action = t("proveedor descartado");
         } else if (info.kind === "unsupported") {
           this.unsupported[slot.key] = now + (info.retryAfterMs || DAY_MS);
           this.saveState();
-          action = "modelo descartado";
+          action = t("modelo descartado");
         } else {
           excluded.add(slot.key);
           if (info.kind === "other") {
             failed.push({ slot, startedAt });
           }
-          action = "pruebo otro";
+          action = t("pruebo otro");
         }
 
         this.saveState();
@@ -1246,9 +1247,9 @@ export class Router {
     const back = Date.now() + wait;
     const long = this.pool(fixed).find((slot) => Math.abs((this.cooldowns[slot.key] || 0) - back) < 1000 && (this.longLimits[slot.key]?.until || 0) > back);
     if (long) {
-      return `El primero dice que vuelve ${whenText(this.longLimits[long.key].until)}, pero lo vuelvo a probar ${whenText(back)} por si es antes.`;
+      return t`El primero dice que vuelve ${whenText(this.longLimits[long.key].until)}, pero lo vuelvo a probar ${whenText(back)} por si es antes.`;
     }
-    return `El primero vuelve a las ${new Date(back).toLocaleTimeString()}.`;
+    return t`El primero vuelve a las ${new Date(back).toLocaleTimeString(dateLocale())}.`;
   }
 
   // Una llamada a un proveedor con la API de Anthropic. Si no acepta algo de lo nuevo que se le pide (una beta, el relevo a
@@ -1264,12 +1265,12 @@ export class Router {
     if (reply.truncated) {
       // Cortada por max_tokens: las llamadas no se ejecutan, y lo que contestó tampoco vuelve tal cual (llevaría las llamadas)
       if (reply.toolCalls.length === 0 && reply.text.trim() === "") {
-        throw new Error("se ha quedado sin tokens de salida antes de contestar");
+        throw new Error(t("se ha quedado sin tokens de salida antes de contestar"));
       }
       return { message: { role: "assistant", content: reply.text }, usage: reply.usage, truncated: { calls: reply.toolCalls.map((call) => toolName(call)) } };
     }
     if (reply.toolCalls.length === 0 && reply.text.trim() === "") {
-      throw new Error("respuesta vacía del modelo");
+      throw new Error(t("respuesta vacía del modelo"));
     }
     const message: ChatResult["message"] = { role: "assistant", content: reply.text, anthropic_content: reply.content };
     if (reply.toolCalls.length > 0) {
@@ -1367,7 +1368,7 @@ export class Router {
         bump(false);
         // Algunos proveedores mandan el error dentro del stream
         if (chunk && chunk.error) {
-          const apiError = new Error(chunk.error.message || JSON.stringify(chunk.error) || "error en el stream");
+          const apiError = new Error(chunk.error.message || JSON.stringify(chunk.error) || t("error en el stream"));
           throw apiError;
         }
         const reported = chunk?.usage || chunk?.x_groq?.usage;
@@ -1439,9 +1440,9 @@ export class Router {
       if (idle.signal.aborted && !signal?.aborted) {
         if (!started) {
           this.noteSpeed(slot, firstMs);
-          throw new Error(`no ha empezado a contestar en ${duration(firstMs)}`);
+          throw new Error(t`no ha empezado a contestar en ${duration(firstMs)}`);
         }
-        throw new Error("el proveedor dejó de responder (timeout)");
+        throw new Error(t("el proveedor dejó de responder (timeout)"));
       }
       throw err;
     } finally {
@@ -1484,7 +1485,7 @@ export class Router {
     }
 
     if (toolCalls.length === 0 && content.trim() === "") {
-      throw new Error("respuesta vacía del modelo");
+      throw new Error(t("respuesta vacía del modelo"));
     }
 
     if (toolCalls.length > 0) {
@@ -1514,7 +1515,7 @@ export class Router {
       content = "";
     }
     if (calls.length === 0 && content.trim() === "") {
-      throw new Error("se ha quedado sin tokens de salida antes de contestar");
+      throw new Error(t("se ha quedado sin tokens de salida antes de contestar"));
     }
     return { message: { role: "assistant", content }, usage, truncated: { calls } };
   }

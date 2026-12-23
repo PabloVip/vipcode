@@ -4,6 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { claudeProblem } from "./anthropic.js";
 import type { ProviderConfig } from "./config.js";
+import { isText, t } from "./i18n.js";
 import { limitName, parseDuration, retryFromHeaders, retryFromMessage } from "./pauses.js";
 import type { LimitSnapshot, LimitWindow } from "./router-types.js";
 
@@ -50,11 +51,11 @@ export function classify(err: unknown): Classified {
     return claude;
   }
   // Tarda demasiado en empezar a contestar: un rato en pausa, para no volver a esperarle enseguida
-  if (message.startsWith("no ha empezado a contestar")) {
+  if (isText(message, "no ha empezado a contestar en {0}")) {
     return { kind: "server", retryAfterMs: 5 * 60000, detail: message, stall: true };
   }
   if (err instanceof OpenAI.APIConnectionError || err instanceof Anthropic.APIConnectionError) {
-    return { kind: "server", retryAfterMs: 30000, detail: "sin conexión", stall: true };
+    return { kind: "server", retryAfterMs: 30000, detail: t("sin conexión"), stall: true };
   }
   if (err instanceof OpenAI.APIError || err instanceof Anthropic.APIError) {
     status = err.status || 0;
@@ -71,26 +72,26 @@ export function classify(err: unknown): Classified {
   const compact = lower.replace(/\s+/g, "");
 
   if (status >= 400 && status < 500 && /stream_options|include_usage/.test(lower)) {
-    return { kind: "params", retryAfterMs: 0, detail: "no acepta stream_options" };
+    return { kind: "params", retryAfterMs: 0, detail: t("no acepta stream_options") };
   }
   if (
     status === 401 ||
     /api key not valid|invalid api key|incorrect api key|invalid_api_key|api_key_invalid|invalid authentication|authentication failed|missing or invalid api key/.test(lower)
   ) {
-    return { kind: "auth", retryAfterMs: 0, detail: "clave inválida o sin permiso" };
+    return { kind: "auth", retryAfterMs: 0, detail: t("clave inválida o sin permiso") };
   }
   if (status === 403) {
     if (/model|region|not available|access to/.test(lower)) {
-      return { kind: "unsupported", retryAfterMs: DAY_MS, detail: "sin acceso a este modelo" };
+      return { kind: "unsupported", retryAfterMs: DAY_MS, detail: t("sin acceso a este modelo") };
     }
-    return { kind: "auth", retryAfterMs: 0, detail: "clave inválida o sin permiso" };
+    return { kind: "auth", retryAfterMs: 0, detail: t("clave inválida o sin permiso") };
   }
   if (status === 402 || /insufficient (credits|balance|quota)|credit balance|payment required/.test(lower)) {
-    return { kind: "daily", retryAfterMs, detail: "sin créditos" };
+    return { kind: "daily", retryAfterMs, detail: t("sin créditos") };
   }
   if (status === 429 || /rate.?limit|too many requests|quota exceeded|resource_exhausted|resource exhausted/.test(lower)) {
     if (/limit:\s*0\b|"limit":\s*0\b|limit 0\b/.test(lower)) {
-      return { kind: "unsupported", retryAfterMs: 7 * DAY_MS, detail: "no incluido en el plan gratis" };
+      return { kind: "unsupported", retryAfterMs: 7 * DAY_MS, detail: t("no incluido en el plan gratis") };
     }
     if (/per.?day|daily|rpd|tpd|requestsperday|tokensperday|free-models-per-day/.test(compact)) {
       return { kind: "daily", retryAfterMs, detail: limitName(retryAfterMs, "day") };
@@ -104,26 +105,26 @@ export function classify(err: unknown): Classified {
     status === 413 ||
     /context.?length|context window|maximum context|too long|too large|reduce the length|max_tokens|prompt is too long|request too large|input is too long|exceeds the (maximum|limit)/.test(lower)
   ) {
-    return { kind: "context", retryAfterMs: 0, detail: "conversación demasiado larga para este modelo" };
+    return { kind: "context", retryAfterMs: 0, detail: t("conversación demasiado larga para este modelo") };
   }
   if (
     status === 404 ||
     /model.{0,40}(not found|does not exist|not exist|no longer|decommissioned|deprecated|unknown|invalid|not available|not supported)|no endpoints found|unknown model|invalid model|model_not_found|does not support (tools|tool|function)|tools? (use |calling )?(is |are )?not supported|function calling is not|tool_choice.{0,30}not supported/.test(lower)
   ) {
-    return { kind: "unsupported", retryAfterMs: DAY_MS, detail: "modelo no disponible o sin soporte de herramientas" };
+    return { kind: "unsupported", retryAfterMs: DAY_MS, detail: t("modelo no disponible o sin soporte de herramientas") };
   }
-  if (status >= 500 || /overloaded|unavailable|timeout|timed out|econnreset|socket hang up|bad gateway|dejó de responder/.test(lower)) {
+  if (status >= 500 || /overloaded|unavailable|timeout|timed out|econnreset|socket hang up|bad gateway/.test(lower) || isText(original, "el proveedor dejó de responder (timeout)")) {
     // 503 es que está saturado (le llegan demasiadas peticiones), no que se haya roto: se dice así, que no alarme. Un pico
     // de demanda dura minutos (Gemini 3.8 Flash tardaba 90 s en contestar «12:15» o devolvía 503): a los 30 s volvería
     // a fallar, así que se deja más rato y mientras se usan otros
     if (status === 503 || /overloaded|high demand/.test(lower)) {
-      return { kind: "server", retryAfterMs: retryAfterMs || 120000, detail: `saturado${status ? ` (${status})` : ""}` };
+      return { kind: "server", retryAfterMs: retryAfterMs || 120000, detail: t`saturado${status ? ` (${status})` : ""}` };
     }
     // 502 y 504 los da la pasarela del proveedor cuando lo de detrás no contesta
-    return { kind: "server", retryAfterMs: 30000, detail: status ? `error del servidor (${status})` : "el servidor no responde", stall: !status || status === 502 || status === 504 };
+    return { kind: "server", retryAfterMs: 30000, detail: status ? t`error del servidor (${status})` : t("el servidor no responde"), stall: !status || status === 502 || status === 504 };
   }
-  if (/respuesta vacía/.test(lower)) {
-    return { kind: "other", retryAfterMs: 0, detail: "respuesta vacía" };
+  if (isText(original, "respuesta vacía del modelo")) {
+    return { kind: "other", retryAfterMs: 0, detail: t("respuesta vacía") };
   }
   // Sin repetir el código si el mensaje ya empieza por él («400 400 …»)
   const shown = status && !original.startsWith(String(status)) ? `${status} ${original}` : original;
