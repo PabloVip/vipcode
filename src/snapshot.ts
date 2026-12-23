@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { debugLog } from "./debug.js";
+import { TOO_LONG, oddForGit } from "./odd-files.js";
 import { SNAPSHOTS_DIR } from "./paths.js";
 import { findProgram } from "./shell.js";
 
@@ -27,6 +28,9 @@ const DEFAULT_EXCLUDES = [
   "*.log",
 ];
 
+// Las que son carpetas
+const HEAVY = DEFAULT_EXCLUDES.filter((name) => name.endsWith("/")).map((name) => name.slice(0, -1));
+
 // Atributos que mandan sobre los del proyecto (info/attributes): que git no toque los ficheros al guardarlos ni al sacarlos
 const RAW_ATTRIBUTES = "* -text -working-tree-encoding -ident -filter";
 
@@ -34,6 +38,8 @@ interface GitResult {
   code: number;
   stdout: string;
   stderr: string;
+  // Se ha parado porque tardaba demasiado
+  timedOut: boolean;
 }
 
 // Instantáneas del proyecto en un repositorio git aparte (~/.vipcode/snapshots), sin tocar tu .git
@@ -41,6 +47,11 @@ export class Snapshots {
   private gitDir: string;
   private ready: Promise<boolean> | null = null;
   disabledReason = "";
+  // Lo que tarda como mucho en guardar los ficheros
+  maxMs = 60000;
+  // Avisa, una sola vez, de que en esta carpeta no se pueden hacer
+  onDisabled: (reason: string) => void = () => {};
+  private told = false;
 
   constructor(
     private root: string,
@@ -66,7 +77,7 @@ export class Snapshots {
           if (err) {
             code = typeof (err as any).code === "number" ? (err as any).code : 1;
           }
-          resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+          resolve({ code, stdout: String(stdout), stderr: String(stderr), timedOut: err?.killed === true && typeof err.code !== "string" });
         },
       );
       if (input !== undefined) {
@@ -124,16 +135,22 @@ export class Snapshots {
     if (!(await this.available())) {
       return null;
     }
+    // Antes de que git lea el proyecto. Se mira cada vez: puede dejar de estar, o aparecer con lo que haga el agente
+    const odd = await oddForGit(this.root, HEAVY);
+    if (odd && odd !== TOO_LONG) {
+      return this.disable(`${odd}, y git se quedaría esperando o sin memoria al leerlo`);
+    }
+    this.disabledReason = "";
     if (!(await this.forgetNested())) {
       return null;
     }
-    const add = await this.git(["add", "--all", "--", "."], 60000);
+    const add = odd ? null : await this.git(["add", "--all", "--", "."], this.maxMs);
+    if (!add || add.timedOut) {
+      this.ready = Promise.resolve(false);
+      return this.disable("el proyecto es demasiado grande para hacerlas rápido");
+    }
     if (add.code !== 0) {
       debugLog("snapshot add", add.stderr);
-      if (/timed out|ETIMEDOUT/i.test(add.stderr) || add.code === 143) {
-        this.disabledReason = "el proyecto es demasiado grande para hacer instantáneas rápido";
-        this.ready = Promise.resolve(false);
-      }
       return null;
     }
     const tree = await this.git(["write-tree"]);
@@ -142,6 +159,15 @@ export class Snapshots {
       return null;
     }
     return tree.stdout.trim();
+  }
+
+  private disable(reason: string): null {
+    this.disabledReason = reason;
+    if (!this.told) {
+      this.told = true;
+      this.onDisabled(reason);
+    }
+    return null;
   }
 
   // Quita del índice los repositorios que haya dentro del proyecto (submódulos y otros). Si ya están, «git add» lanza otro git

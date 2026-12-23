@@ -242,6 +242,7 @@ export class App {
       this.mcp = new McpManager(this.config.mcp, root);
     }
     this.snapshots = new Snapshots(root, this.config.snapshot !== false);
+    this.snapshots.onDisabled = (reason) => this.agent.events.onNotice?.(`Sin instantáneas en esta carpeta: ${reason}. Mientras tanto, /undo solo deshace lo que el agente cambie con sus herramientas, no lo que hagan los comandos.`);
     this.agent = new Agent(
       {
         router: this.router,
