@@ -291,6 +291,22 @@ real("no lee secretos: ni directo, ni con enlaces, ni copiándolos, ni en el ent
   assert.ok((await bash(root, false, "cat ~/.ssh/id_rsa; env")).output.includes(SECRET));
 });
 
+real("«write» deja escribir en otra carpeta que exista, y «hide» oculta también ficheros del proyecto", async () => {
+  const root = repo({ "a.txt": "a\n", ".env": SECRET });
+  const other = project({ "b.txt": "b\n" });
+  const missing = path.join(BASE, "no-existe");
+  const config = { write: [other, missing], hide: [".env"] };
+  const { output } = await bash(root, config, `echo x > "${other}/c.txt"; mkdir "${missing}"; cat .env; echo y > .env`);
+  assert.equal(read(path.join(other, "c.txt")), "x\n");
+  assert.equal(fs.existsSync(missing), false);
+  assert.ok(!output.includes(SECRET));
+  assert.equal(read(path.join(root, ".env")), SECRET);
+  // Sin decirlo, en esa carpeta no se escribe y el .env del proyecto sí se lee (como dice el README)
+  const plain = await bash(root, true, `echo x > "${other}/d.txt"; cat .env`);
+  assert.equal(read(path.join(other, "d.txt")), null);
+  assert.ok(plain.output.includes(SECRET));
+});
+
 real("no ve el entorno de otros procesos, donde están tus claves (el de vipcode, por ejemplo)", async () => {
   const root = repo({
     "args.py": `

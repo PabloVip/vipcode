@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Comandos aislados del resto del ordenador.** Hasta ahora, un comando aprobado podía hacer lo mismo que tú, y con `/yolo` se aprueban todos. Con `"sandbox": true` en tu configuración, los que ejecuta el agente solo escriben en el proyecto y en temporales, no leen tus secretos (`~/.ssh`, `~/.aws`, los llaveros, las claves de vipcode…), no cambian la configuración ni los hooks de git y tienen la red que digas (`"network": true`, `"local"` o `false`). `npm install`, `npm test`, `git commit` y lo demás de siempre funcionan igual; si algo falla por el aislamiento, el agente lo sabe y puede pedirte ejecutarlo fuera, y eso se te pregunta siempre, también con `/yolo`. En macOS no hay que instalar nada; en Linux hace falta bubblewrap y en Windows no se puede (usa WSL 2). Si lo pides y no se puede, no se ejecuta sin más: se te pregunta. Un proyecto puede activarlo o endurecerlo, nunca relajar lo tuyo. Viene apagado; `vipcode doctor`, `/config` y `/yolo` dicen cómo van los comandos, y el README, qué protege y qué no.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad

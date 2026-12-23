@@ -41,5 +41,14 @@ jobs:
             macOS) brew install ripgrep ;;
             Windows) choco install ripgrep -y --no-progress ;;
           esac
+      # Para probar los comandos aislados: Ubuntu no deja a bubblewrap crear sus espacios de nombres si no se le permite
+      - name: Instalar bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: npm ci
       - run: npm test
+        env:
+          # Con «1», si aquí no se puede aislar es un fallo: sus pruebas no se saltan sin que se note
+          VIPCODE_TEST_SANDBOX: ${{ runner.os != 'Windows' && '1' || '0' }}
