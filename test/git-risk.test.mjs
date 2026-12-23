@@ -661,7 +661,7 @@ test("seguridad: fiarse del git de un proyecto no es fiarse del de otro al que s
 });
 
 test("seguridad: un .git hecho para que comprobarlo no acabe nunca no deja vipcode colgado", async () => {
-  const lines = (dir) => fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), `${".\n".repeat(9)}${"a\n".repeat(1000)}`);
+  const lines = (dir) => fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), `${".\n".repeat(9)}${"a\n".repeat(90)}`);
   // La misma carpeta escrita de muchas formas (en macOS y Windows, también con otras mayúsculas)
   const spelled = (dir) => {
     const store = path.join(dir, "almacendeobjetos");
@@ -683,9 +683,11 @@ test("seguridad: un .git hecho para que comprobarlo no acabe nunca no deja vipco
     const dir = repo();
     prepare(dir);
     const code = `const { gitRisk } = await import(${url("git-risk.js")}); const odd = await import(${url("odd-files.js")}); const { listFiles } = await import(${url("filelist.js")});
-      const root = ${JSON.stringify(dir)}; await gitRisk(root); await gitRisk(root + "/sub"); await odd.oddForGit(root, []); await odd.oddForSearch(root); await listFiles(root); console.log("sigue");`;
-    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 15000, killSignal: "SIGKILL" });
-    assert.match(run.stdout, /sigue/, `${prepare.name}: ${run.stderr || "se ha quedado colgado"}`);
+      let last = Date.now(), longest = 0; setInterval(() => { longest = Math.max(longest, Date.now() - last); last = Date.now(); }, 5).unref();
+      const root = ${JSON.stringify(dir)}; await gitRisk(root); await gitRisk(root + "/sub"); await odd.oddForGit(root, []); await odd.oddForSearch(root); await listFiles(root); await new Promise((resolve) => setTimeout(resolve, 20)); console.log("parado", longest);`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 25000, killSignal: "SIGKILL" });
+    // Lo que se para la interfaz, y no lo que tarda todo: eso depende del ordenador
+    assert.ok(Number(/parado (\d+)/.exec(run.stdout)?.[1] ?? Infinity) < 5000, `${prepare.name}: ${run.stdout || run.stderr || "se ha quedado colgado"}`);
   }
 });
 

@@ -18,6 +18,8 @@ const MAX_CONFIG = 4 * 1024 * 1024;
 const MAX_ENTRIES = 100_000;
 // Objetos sueltos: solo se mira qué son, y en un repositorio sin compactar puede haber muchos
 const MAX_LOOSE = 200_000;
+// Otras carpetas con objetos: git clone --shared pone una. Con miles, también git tardaría mucho en leerlas
+const MAX_ALTERNATES = 100;
 const TOO_MANY_FILES = msg("tiene demasiados ficheros para mirarlos");
 // Lo que se tarda como mucho en mirar un repositorio, porque mientras tanto no se atiende a nada más. Lo normal son unos milisegundos
 const MAX_MS = 3000;
@@ -151,11 +153,15 @@ function oddObjects(dir: string, budget: Budget, depth: number, seen: Set<string
   if (odd || depth > 5) {
     return odd;
   }
-  for (const line of (readRegular(path.join(dir, "info", "alternates"), MAX_GIT_FILE, false) || "").split("\n")) {
+  const others = (readRegular(path.join(dir, "info", "alternates"), MAX_GIT_FILE, false) || "").split("\n").filter((line) => line && !line.startsWith("#"));
+  if (others.length > MAX_ALTERNATES) {
+    return t(TOO_MANY_FILES);
+  }
+  for (const line of others) {
     if (line.startsWith('"')) {
       return t("objects/info/alternates no se entiende");
     }
-    const other = line && !line.startsWith("#") ? oddObjects(path.resolve(dir, line), budget, depth + 1, seen) : null;
+    const other = oddObjects(path.resolve(dir, line), budget, depth + 1, seen);
     if (other) {
       return other;
     }
