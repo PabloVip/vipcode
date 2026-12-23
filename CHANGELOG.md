@@ -4,6 +4,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+## [0.6.1] - 2026-12-23
+
 ### Seguridad
 
 - **Un proyecto descargado con su propia carpeta `.git` ya no puede ejecutar programas sin que se te pregunte.** `git status`, `git diff`, `git log` y `git show` se aprueban solos porque no cambian nada, pero la configuración y los hooks de un repositorio pueden hacer que ejecuten programas. vipcode solo reconocía algunos casos y solo en la carpeta principal; ahora comprueba el repositorio del proyecto (también sus submódulos, y el de una carpeta superior si es el que se va a usar) y, si no es claramente normal, pregunta antes de los comandos con git y te dice qué ha encontrado. También si `.git` lleva a un repositorio de fuera del proyecto, que enseñaría lo que hay allí, o si tiene dentro enlaces, tuberías o ficheros enormes, que dejarían a git esperando o tu ordenador sin memoria. `/commit` hace la misma comprobación, y tus hooks de vipcode que usen git no se ejecutan en esos repositorios.
@@ -475,7 +477,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - Inicio de sesión en OpenRouter desde el navegador, ranking de modelos con LLM Stats, `/undo` y `/redo`, sesiones, agentes, comandos y skills propios, servidores MCP y de lenguaje.
 - Instalación con `npm install -g vipcode` y `/update` para actualizar.
 
-[Sin publicar]: https://github.com/PabloVip/vipcode/compare/v0.6.0...HEAD
+[Sin publicar]: https://github.com/PabloVip/vipcode/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/PabloVip/vipcode/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/PabloVip/vipcode/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/PabloVip/vipcode/compare/v0.4.4...v0.5.0
 [0.4.4]: https://github.com/PabloVip/vipcode/compare/v0.4.3...v0.4.4
