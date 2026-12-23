@@ -32,6 +32,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Una respuesta de Claude cortada porque no le cabe más en el contexto** se trata como cortada: sus llamadas a medias no se ejecutan.
 - **Los límites largos dicen lo que son.** OVHcloud contestó que faltaban 888.070 segundos y vipcode decía «límite por minuto → pausa 888070 s». Ahora dice qué límite es según lo que dura (por minuto, por hora, diario, mensual) y en unidades que se entienden («dice que vuelve en 10 días»), también en `/models`. Además, si el proveedor dice que tarda más de una hora sin decir que sea un límite diario, vipcode lo vuelve a probar antes, a los 10 minutos y cada vez más tarde, y ninguna pausa pasa de un día: muchos límites son por IP y se acaban al cambiar de red. Y entiende más formas de decir cuánto falta («try again in 20 seconds», «450ms», «2 hours»), que antes contaban como un minuto.
 - **Vuelven los errores de TypeScript y JavaScript después de cada edición.** Desde el 17 de diciembre, quien instalaba o actualizaba vipcode recibía TypeScript 7.1, que cambió por dentro, y vipcode dejaba de ver los errores sin decir nada. Ahora funciona con esa versión, no se pasa solo a otra sin haberla probado y, si aun así no arranca, `/lsp` dice por qué.
+- **En `/favoritos`, el espacio marca siempre.** Si lo pulsabas enseguida después de escribir el filtro, en un ordenador cargado o por SSH, se tomaba como parte del filtro y no marcaba nada.
 
 ## [0.6.0] - 2026-12-17
 

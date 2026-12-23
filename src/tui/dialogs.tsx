@@ -244,15 +244,26 @@ export function SelectDialog<T>(props: { title: string; items: SelectItem<T>[]; 
       setFilter((value) => value.slice(0, previousBoundary(value, value.length)));
       setSelected(() => 0);
     } else if (input && !key.ctrl && !key.meta) {
-      setFilter((value) =>
-        applyTyped(
-          value,
-          input,
-          (state) => state.slice(0, previousBoundary(state, state.length)),
-          (state, typed) => state + typed,
-        ),
-      );
-      setSelected(() => 0);
+      // Con casillas, un espacio marca aunque haya llegado pegado a otras teclas (el ordenador va cargado, por SSH)
+      const pieces = props.onPick ? input.split(/( )/) : [input];
+      for (const piece of pieces) {
+        if (props.onPick && piece === " ") {
+          const item = current()[position()];
+          if (item) {
+            props.onPick(item.value);
+          }
+        } else if (piece) {
+          setFilter((value) =>
+            applyTyped(
+              value,
+              piece,
+              (state) => state.slice(0, previousBoundary(state, state.length)),
+              (state, typed) => state + typed,
+            ),
+          );
+          setSelected(() => 0);
+        }
+      }
     }
   });
 
