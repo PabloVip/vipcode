@@ -237,6 +237,7 @@ Solo cambia lo que dice vipcode. La IA contesta en el idioma en que le escribas,
 - **Solo lee.** Lo hace un agente que no puede editar, ejecutar comandos ni salir a internet. Lee también el código de alrededor y quién usa lo que has cambiado.
 - **Pocos fallos y concretos**, los más graves primero, cada uno con su fichero y línea, qué pasa y en qué caso falla. vipcode comprueba que lo que cita existe y descarta lo que no. Si no encuentra nada, lo dice. Aun así puede equivocarse o dejarse algo: no sustituye a tus pruebas.
 - **Al acabar te pregunta si quieres que el agente lo arregle** (todo o lo que tú digas), con los permisos de siempre. También puedes pedírselo después: «arregla el 2».
+- **En un proyecto que no es tuyo no empieza** si su configuración de git ejecuta programas: te dice qué ha encontrado, y con `vipcode trust` lo permites.
 - **No manda el contenido de los ficheros que suelen guardar claves**, ni las claves que reconozca escritas en el código (y te avisa de dónde están). Tampoco mira binarios, ficheros generados como `package-lock.json` ni los que pasan por un filtro de git, y dice cuáles.
 - Si los cambios no caben de una vez en el modelo, va por partes (cuatro como mucho, para no gastar tu cupo) y te dice qué se queda sin revisar. Mira solo la carpeta en la que estás.
 
@@ -495,7 +496,7 @@ Un comando aprobado puede hacer lo mismo que tú: borrar tu carpeta personal o l
 | Linux y WSL 2 | [bubblewrap](https://github.com/containers/bubblewrap): `sudo apt install bubblewrap` (o dnf, pacman, apk). Si Ubuntu no le deja funcionar, `vipcode doctor` te dice qué hacer |
 | Windows | No se puede: usa WSL 2 |
 
-**Qué hace.** Los comandos solo escriben en el proyecto, en temporales y en unas cachés aparte (y en el almacén de pnpm, si lo usas). No leen lo que suele guardar secretos en tu carpeta personal (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.vipcode`, los llaveros, los navegadores, el historial de la terminal…), no reciben tus claves del entorno ni ven las de otros programas, y no pueden hablar con docker, el agente de ssh o tmux. Tampoco cambian lo que se ejecutaría después sin aislar: `.git/config`, los hooks de git, `.gitmodules`, `.husky`, `.githooks` y la configuración de vipcode. `npm install`, `npm test`, `git commit`, Python o Cargo funcionan como siempre.
+**Qué hace.** Los comandos solo escriben en el proyecto, en unas cachés aparte y en su propia carpeta de temporales (`$TMPDIR`), que se borra al terminar. No leen lo que suele guardar secretos en tu carpeta personal (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.vipcode`, los llaveros, los navegadores, el historial y los ficheros de arranque de la terminal, como `~/.zshrc`…), no reciben tus claves del entorno ni ven las de otros programas, y no pueden hablar con docker, el agente de ssh o tmux. Tampoco cambian lo que se ejecutaría después sin aislar: `.git/config`, los hooks de git, `.gitmodules`, `.husky`, `.githooks` y la configuración de vipcode. Lo que el sistema no puede impedir (un repositorio ya preparado que aparece de golpe, por ejemplo), vipcode lo mira al terminar cada comando y antes de usar git: lo aparta, con `.vipcode-apartado` al final del nombre, y te lo dice. `npm install`, `npm test`, `git commit`, Python o Cargo funcionan como siempre.
 
 **Ajustes.** En vez de `true`, un objeto:
 
@@ -507,14 +508,15 @@ Un comando aprobado puede hacer lo mismo que tú: borrar tu carpeta personal o l
 - **write**: otras carpetas, que ya existan, en las que se puede escribir. **hide**: otras cosas que no se pueden leer.
 - La configuración de un proyecto puede activarlo o endurecerlo (menos red, más cosas en `hide`), nunca relajar la tuya.
 
-**Si algo no funciona aislado,** el agente lo sabe y puede pedir ejecutarlo fuera: se te pregunta siempre, también con `/yolo`. Pasa con `sudo`, `docker`, `ps`, `git push` con tu llavero o tu clave de ssh, `git config`, `git init`, los commits firmados y los navegadores de las pruebas de principio a fin. Y si has pedido aislar y aquí no se puede, no se ejecuta sin más: se te pregunta antes de cada comando (en `vipcode run` sin terminal, se rechaza). `vipcode doctor`, `/config` y `/yolo` dicen cómo van los comandos.
+**Si algo no funciona aislado,** el agente lo sabe y puede pedir ejecutarlo fuera: se te pregunta siempre, también con `/yolo`. Pasa con `sudo`, `docker`, `ps`, `git push` con tu llavero o tu clave de ssh, `git config`, `git init`, `git clone`, las dependencias de npm, pip o Cargo que vienen de un repositorio de git, `pnpm` en un proyecto que ya tenías instalado (en uno nuevo guarda los paquetes en `.pnpm-store`, dentro del proyecto), los commits firmados y los navegadores de las pruebas de principio a fin. Y si has pedido aislar y aquí no se puede, no se ejecuta sin más: se te pregunta antes de cada comando (en `vipcode run` sin terminal, se rechaza). `vipcode doctor`, `/config` y `/yolo` dicen cómo van los comandos.
 
 **Qué no protege:**
 
 - **El proyecto.** Un comando puede leerlo entero (también su `.env`, si no lo pones en `hide`), cambiarlo y borrarlo. `/undo` recupera lo que no ignore git.
-- **Lo que ejecutes tú después.** Puede dejar algo en `package.json`, en un `Makefile` o en `.vscode`, y se ejecutará sin aislar cuando lo uses. Tampoco impide preparar un repositorio de git nuevo en una subcarpeta (en Linux) o uno sin `.git` («bare»): mira los cambios antes de usarlos.
+- **Lo que ejecutes tú después.** Puede dejar algo en `package.json`, en un `Makefile` o en `.vscode`, y se ejecutará sin aislar cuando lo uses. Lo mismo con los programas del proyecto que ejecute tu configuración de git (un hook que llama a `npm test`) y con lo que leen los servidores de lenguaje y MCP, que van sin aislar. Mira los cambios antes de usarlos.
 - **Tus datos, si hay red.** Con internet, lo que un comando puede leer lo puede enviar, y llega a los servicios de tu ordenador y de tu red (una base de datos sin contraseña, por ejemplo). Los demás ficheros de tu carpeta personal, como tus documentos, se pueden leer: usa `hide`, o `"network": false`.
-- **`/tmp` en macOS**, que comparten todos los programas. En Linux los comandos tienen uno propio.
+- **Repositorios de git escondidos.** vipcode no reconoce uno sin `.git` («bare»), y al buscar los demás no entra en `node_modules`, `dist`, `build`, `target` ni los entornos de Python, ni pasa de 5 carpetas de profundidad o de 3.000 carpetas (los submódulos sí los mira todos). No uses git dentro de una carpeta que haya aparecido ahí.
+- **Mientras un comando sigue en segundo plano,** lo que prepare no se aparta hasta que termina o vipcode va a usar git: antes de usar git tú en otra terminal, páralo. En Linux, si vipcode se cierra de golpe (`kill -9`, un corte de luz) a mitad de un comando, eso ya no se mira.
 - **Lo que no ejecuta el agente con su herramienta de comandos:** lo que escribes tú con `!`, tus hooks, `/commit` y los servidores MCP y de lenguaje van sin aislar.
 - **Fallos del sistema.** No es una máquina virtual: un fallo de macOS o de Linux puede dejar salir. Para código en el que no confías nada, usa una.
 

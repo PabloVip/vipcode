@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isInside } from "./paths.js";
-import { type SandboxPolicy, parentsOf } from "./sandbox-policy.js";
+import type { Scene } from "./sandbox-guard.js";
+import type { SandboxPolicy } from "./sandbox-policy.js";
 import { findProgram } from "./shell.js";
 
 // El aislamiento en Linux: bubblewrap (el de Flatpak), que monta el disco de solo lectura y encima, con permiso para escribir,
@@ -27,69 +28,19 @@ export function findBwrap(root: string): string | null {
 const RUN_NEEDED = ["/run/systemd/resolve", "/run/NetworkManager/resolv.conf", "/run/NetworkManager/no-stub-resolv.conf", "/run/resolvconf", "/run/nscd", "/run/current-system", "/run/opengl-driver"];
 const PRIVATE = ["/tmp", "/var/tmp"];
 
-// Al buscar repositorios dentro del proyecto: hasta dónde y dónde no
-const SCAN_DEPTH = 5;
-const SCAN_DIRS = 3000;
-const SCAN_SKIP = new Set(["node_modules", ".venv", "venv", "target", "dist", "build", "__pycache__", ".next"]);
-
 const isDir = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.isDirectory() ?? false;
 const exists = (file: string) => fs.existsSync(file);
-
-function walk(start: string, visit: (dir: string, names: string[]) => boolean) {
-  let level = [start];
-  let count = 0;
-  for (let depth = 0; depth <= SCAN_DEPTH && level.length > 0; depth++) {
-    const next: string[] = [];
-    for (const dir of level) {
-      if (++count > SCAN_DIRS) {
-        return;
-      }
-      let entries: fs.Dirent[] = [];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        // sin permiso
-      }
-      if (visit(dir, entries.map((entry) => entry.name))) {
-        next.push(...entries.filter((entry) => entry.isDirectory() && entry.name !== ".git" && !SCAN_SKIP.has(entry.name)).map((entry) => path.join(dir, entry.name)));
-      }
-    }
-    level = next;
-  }
-}
-
-// Lo que hay que proteger en una carpeta interna de git: «pins» son carpetas que no se pueden mover (en un punto de montaje no
-// se puede), y «locked», lo que no se puede escribir
-function gitProtection(gitDir: string): { pins: string[]; locked: string[] } {
-  const holders = [gitDir];
-  const modules = path.join(gitDir, "modules");
-  if (exists(modules)) {
-    walk(modules, (dir, names) => {
-      const found = names.includes("HEAD") && names.includes("config");
-      if (found) {
-        holders.push(dir);
-      }
-      return !found || exists(path.join(dir, "modules"));
-    });
-  }
-  const worktrees = path.join(gitDir, "worktrees");
-  const linked = exists(worktrees) ? fs.readdirSync(worktrees).map((name) => path.join(worktrees, name)) : [];
-  const inner = parentsOf([...holders, ...linked].map((dir) => path.join(dir, "x"))).filter((dir) => isInside(dir, gitDir));
-  return {
-    pins: inner.sort((a, b) => a.length - b.length),
-    locked: [...holders.flatMap((dir) => ["config", "config.worktree", "hooks"].map((name) => path.join(dir, name))), ...linked.flatMap((dir) => ["commondir", "gitdir", "config.worktree"].map((name) => path.join(dir, name)))].filter(exists),
-  };
-}
+const isRepo = (file: string) => path.basename(file) === ".git" && isDir(file);
 
 export interface BwrapPlan {
   args: string[];
   // Carpetas vacías que tienen que existir para poder protegerlas: se quitan al terminar
   placeholders: string[];
-  // Lo que no se puede impedir que aparezca y hay que mirar al terminar
-  watch: string[];
 }
 
-export function bwrapPlan(policy: SandboxPolicy, cwd: string, options: { empty: string; disableUserns: boolean }): BwrapPlan {
+// Solo se puede proteger lo que ya existe: lo demás (un repositorio nuevo en una subcarpeta, unos hooks donde no había) lo aparta
+// después sandbox-guard.ts, con la misma «scene» que dice aquí lo que hay
+export function bwrapPlan(policy: SandboxPolicy, cwd: string, options: { empty: string; disableUserns: boolean; scene: Scene }): BwrapPlan {
   const args = ["--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try", "--cap-drop", "ALL"];
   if (options.disableUserns) {
     args.push("--disable-userns");
@@ -114,30 +65,23 @@ export function bwrapPlan(policy: SandboxPolicy, cwd: string, options: { empty: 
     args.push("--bind", dir, dir);
   }
 
-  // Los repositorios del proyecto: el suyo y los que haya dentro (los nuevos que se creen en una subcarpeta no se pueden impedir)
-  const repos = [...policy.gitDirs];
-  const pointers: string[] = [];
-  walk(policy.root, (dir, names) => {
-    if (names.includes(".git")) {
-      const entry = path.join(dir, ".git");
-      if (!isDir(entry)) {
-        pointers.push(entry);
-      } else if (!repos.includes(entry)) {
-        repos.push(entry);
-      }
-    }
-    return true;
-  });
-  const git = repos.filter(isDir).map(gitProtection);
-  // Un repositorio sin su carpeta de hooks, o un proyecto sin repositorio: se podría crear entero con lo que se quisiera
-  const wanted = [...policy.gitDirs.map((dir) => path.join(dir, "hooks")), ...(policy.gitDirs.length === 0 ? [path.join(policy.root, ".git")] : [])];
-  const placeholders = wanted.filter((dir) => !exists(dir) && isDir(path.dirname(dir)));
-  for (const dir of git.flatMap((one) => one.pins)) {
-    args.push("--bind", dir, dir);
-  }
-  const locked = [...new Set([...policy.locked.filter(exists), ...pointers, ...git.flatMap((one) => one.locked), ...placeholders])];
+  // Un repositorio sin su carpeta de hooks, o un proyecto sin repositorio: se podría crear entero con lo que se quisiera. Puede
+  // que esté puesta ya, por otro comando en marcha
+  const wanted = [...policy.gitDirs.map((dir) => path.join(dir, "hooks")), ...(policy.gitDirs.length === 0 ? [path.join(policy.root, ".git")] : [])].filter((dir) => isDir(path.dirname(dir)));
+  const placeholders = wanted.filter((dir) => !exists(dir));
+  // Un punto de montaje no se puede mover ni borrar: así no se cambia una carpeta de git por otra. Primero las de fuera, que cada
+  // montaje tapa lo que tenga debajo. Las carpetas madre no se montan (mover ficheros entre dos montajes falla): si se cambia
+  // una por otra, se ve al terminar
+  const { scene } = options;
+  const real = (file: string) => !fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink();
+  const guards = [...scene.guards].filter(([file, guard]) => !guard.loose && !isRepo(file)).map(([file]) => file);
+  const locked = [...new Set([...policy.locked, ...guards, ...scene.pointers, ...scene.locked, ...wanted])].filter((file) => (exists(file) || placeholders.includes(file)) && real(file));
+  const mounts = new Map(scene.pins.filter(isDir).map((dir) => [dir, "--bind"]));
   for (const file of locked.filter((one) => writable.some((dir) => isInside(one, dir)))) {
-    args.push("--ro-bind", file, file);
+    mounts.set(file, "--ro-bind");
+  }
+  for (const [file, how] of [...mounts].sort(([a], [b]) => a.length - b.length)) {
+    args.push(how, file, file);
   }
 
   // Los secretos: carpetas vacías y ficheros vacíos en su lugar. Lo que ya ha quedado tapado con /tmp o /run no hace falta
@@ -146,5 +90,5 @@ export function bwrapPlan(policy: SandboxPolicy, cwd: string, options: { empty: 
     args.push(...(isDir(file) ? ["--tmpfs", file, "--remount-ro", file] : ["--ro-bind", options.empty, file]));
   }
   args.push("--chdir", cwd, "--");
-  return { args, placeholders, watch: repos.flatMap((dir) => ["commondir", "config.worktree"].map((name) => path.join(dir, name))).filter((file) => !exists(file)) };
+  return { args, placeholders };
 }

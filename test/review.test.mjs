@@ -27,6 +27,7 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 const { App } = await import("../dist/app.js");
 const { checkFinding, parseFindings, splitParts, REVIEWER } = await import("../dist/review.js");
 const { hideKeys, reviewBase, reviewChanges, safeGit } = await import("../dist/review-diff.js");
+const { trustProject } = await import("../dist/trust.js");
 
 function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -253,6 +254,11 @@ test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, f
   write(ws, "nuevo.js", "NUEVO;\n");
   assert.deepEqual(pwned(), []);
   const app = makeApp(ws, mock.url);
+  // Sin confiar en la carpeta ni se empieza, y se dice por qué y cómo permitirlo
+  await assert.rejects(review(app), /No reviso esta carpeta: .*vipcode trust/);
+  assert.equal(mock.chats().length, 0);
+  // Confiando en ella tampoco se ejecuta nada
+  trustProject(ws.proj);
   await review(app);
   const out = await review(app, "/review HEAD");
   assert.deepEqual(pwned(), []);
@@ -277,6 +283,7 @@ test("/review no descarga lo que falta en el repositorio: el remoto puede ejecut
     git(ws.proj, "config", key, value);
   }
   write(ws, "src/total.js", ROTO);
+  trustProject(ws.proj);
   // Git no puede sacar ese cambio: se dice, y no se intenta de otra forma
   const said = await review(makeApp(ws, mock.url)).then((out) => out.info.join("\n"), (err) => err.message);
   assert.match(said, /git no (ha podido|puede leerlo)/);
@@ -304,10 +311,35 @@ test("/review: con filtros de git sigue funcionando y no manda lo que pasa por e
   git(ws.proj, "config", "filter.cripta.clean", "cat");
   write(ws, "a.cif", "DESCIFRADO\n");
   write(ws, "src/total.js", ROTO);
+  trustProject(ws.proj);
   const out = await review(makeApp(ws, mock.url));
   assert.match(prompts(mock), /i <= lista/);
   assert.doesNotMatch(prompts(mock), /DESCIFRADO/);
   assert.match(out.text, /`a\.cif` \(pasa por un filtro de git\)/);
+  await mock.close();
+});
+
+test("/review: un filtro con un nombre que no es UTF-8 no se puede apagar, así que no se revisa", { skip: process.platform === "win32" && "el nombre no se puede escribir" }, async () => {
+  const mock = await startMock(() => ({ text: "SIN FALLOS" }));
+  const ws = repo();
+  const mark = path.join(ws.dir, "PWNED");
+  fs.appendFileSync(path.join(ws.proj, ".git", "config"), Buffer.from(`[filter "\xff"]\n\tclean = "touch '${mark}'; cat"\n`, "latin1"));
+  fs.writeFileSync(path.join(ws.proj, ".gitattributes"), Buffer.from("*.js filter=\xff\n", "latin1"));
+  write(ws, "src/total.js", ROTO);
+  trustProject(ws.proj);
+  await assert.rejects(review(makeApp(ws, mock.url)), /un filtro con un nombre que no puedo leer/);
+  assert.ok(!fs.existsSync(mark));
+  await mock.close();
+});
+
+test("/review no usa el fichero de atributos que diga la configuración del repositorio", async () => {
+  const mock = await startMock(() => ({ text: "SIN FALLOS" }));
+  const ws = repo({ "atributos.txt": "*.js binary\n" });
+  git(ws.proj, "config", "core.attributesFile", path.join(ws.proj, "atributos.txt"));
+  write(ws, "src/total.js", ROTO);
+  trustProject(ws.proj);
+  await review(makeApp(ws, mock.url));
+  assert.match(prompts(mock), /i <= lista/);
   await mock.close();
 });
 
@@ -324,6 +356,7 @@ test("/review no lee fuera del proyecto: core.worktree, enlaces y los datos de v
   assert.doesNotMatch(prompts(mock), /PRIVADO/);
   assert.match(out.text, /`enlace\.txt` \(vipcode no puede leerlo\)/);
   git(ws.proj, "config", "core.worktree", outside);
+  trustProject(ws.proj);
   const before = mock.chats().length;
   await assert.rejects(review(makeApp(ws, mock.url)), /usa los ficheros de otra/);
   assert.equal(mock.chats().length, before);

@@ -15,7 +15,7 @@ import { resolvePath } from "./tools-base.js";
 // Leer un repositorio también puede ejecutar programas suyos: fsmonitor, los hooks (post-index-change salta con un simple
 // «git diff») y, si falta un objeto, la descarga de un remoto (su uploadpack o su core.sshCommand). Aquí, nada de eso. Las
 // rutas, tal cual (sin comillas ni \303\251 para los acentos)
-const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.autoRefreshIndex=false", "-c", "core.quotepath=false"];
+const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null", "-c", "diff.autoRefreshIndex=false", "-c", "core.quotepath=false"];
 const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" };
 // Sin diff externo, textconv ni mirar dentro de los submódulos (git lanzaría allí otro git, con la configuración de ellos)
 const DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "-l1000", "--ignore-submodules=dirty", "--submodule=short", "--relative", "--src-prefix=a/", "--dst-prefix=b/"];
@@ -84,8 +84,13 @@ export async function safeGit(root: string): Promise<{ git: Git; filters: boolea
     throw new Error(t`La configuración de git de esta carpeta usa los ficheros de otra (${showLine(top)}): no la reviso. Mira core.worktree en .git/config.`);
   }
   const env: Record<string, string> = {};
-  const list = async () => parseFilters((await plain(["config", "-z", "--get-regexp", "^filter\\."], env)).stdout);
+  // La lista entera y no --get-regexp: según el idioma del sistema, ese se salta los nombres que no son UTF-8
+  const list = async () => parseFilters((await plain(["config", "-z", "--list"], env)).stdout);
   const filters = await list();
+  // Un nombre que no es UTF-8 llega cambiado: se vaciaría otro filtro, y al comprobarlo parecería que ha valido
+  if (filters.some((filter) => filter.name.includes("\ufffd"))) {
+    throw new Error(t("La configuración de git de este repositorio tiene un filtro con un nombre que no puedo leer, así que no puedo apagarlo: no la reviso. Mira .git/config."));
+  }
   const names = [...new Set(filters.filter((filter) => filter.runs).map((filter) => filter.name))];
   if (names.length > 0) {
     let count = Number(process.env.GIT_CONFIG_COUNT) || 0;

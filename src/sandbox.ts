@@ -8,9 +8,10 @@ import { bwrapPlan, findBwrap } from "./bubblewrap.js";
 import { msg, t } from "./i18n.js";
 import { realPath } from "./permissions.js";
 import { type SandboxSettings, sandboxSettings } from "./sandbox-config.js";
-import { type SandboxPolicy, pnpmDirs, sandboxCacheDir, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
+import { type Scene, type SetAside, asideText, checkIsolated, emptyScene, startWatch } from "./sandbox-guard.js";
+import { type SandboxPolicy, sandboxCacheDir, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
 import { SANDBOX_EXEC, seatbeltArgs } from "./seatbelt.js";
-import { type Shell, findProgram } from "./shell.js";
+import type { Shell } from "./shell.js";
 
 // Los comandos del agente, aislados del resto del ordenador («sandbox» en la configuración): escriben solo en el proyecto y en
 // temporales, no leen tus secretos y tienen la red que digas. Es una segunda barrera, no la única: se siguen pidiendo los
@@ -28,45 +29,60 @@ interface Launch {
 }
 
 interface Wrapped extends Launch {
-  // Carpetas que hay que crear antes y quitar al terminar, y lo que no debería aparecer (solo en Linux)
+  // Sus temporales, que se borran al terminar
+  tmp: string;
+  // Carpetas que hay que crear antes y quitar al terminar (solo en Linux)
   placeholders: string[];
-  watch: string[];
 }
 
 const PROBE_MS = 15000;
 
-let session: { tmp: string; empty: string } | null = null;
+let session: { dir: string; tmp: string; empty: string } | null = null;
+let commands = 0;
 
-// Los temporales de los comandos aislados, una carpeta por sesión: los de siempre los comparten todos los programas, y ahí
-// están también los sockets de tmux o del escritorio y cosas que otros ejecutan
-function sessionDirs(): { tmp: string; empty: string } {
+// Lo de los comandos aislados fuera del proyecto. «tmp» es la carpeta de temporales de la prueba de que se puede aislar; cada
+// comando tiene la suya (newTmp)
+function sessionDirs(): { dir: string; tmp: string; empty: string } {
   if (!session || !fs.existsSync(session.tmp)) {
     const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "vipcode-"));
-    session = { tmp: path.join(dir, "t"), empty: path.join(dir, "vacio") };
+    session = { dir, tmp: path.join(dir, "t"), empty: path.join(dir, "vacio") };
     fs.mkdirSync(session.tmp, { mode: 0o700 });
     fs.writeFileSync(session.empty, "", { mode: 0o400 });
-    process.once("exit", () => {
-      try {
-        fs.rmSync(dir, { recursive: true, force: true });
-      } catch {
-        // lo limpia el sistema
-      }
-    });
+    process.once("exit", () => removeAway(dir, (away) => fs.rmSync(away, { recursive: true, force: true })));
   }
   return session;
 }
 
+// Los temporales de un comando: una carpeta nueva que se borra al terminar. Los de siempre (/tmp) los comparten todos los
+// programas: ahí están los sockets con los que se les manda (tmux, por ejemplo) y cosas que otros ejecutan
+function newTmp(): string {
+  const tmp = path.join(sessionDirs().dir, `c${++commands}`);
+  fs.mkdirSync(tmp, { mode: 0o700 });
+  return tmp;
+}
+
+// Primero se le cambia el nombre: en macOS puede quedar vivo algo que haya soltado el comando, y con el nombre nuevo ya no
+// puede escribir ahí. Si pudiera, cambiaría una carpeta por un enlace a la tuya mientras se borra
+function removeAway(dir: string, remove: (away: string) => void) {
+  try {
+    fs.renameSync(dir, `${dir}-x`);
+    remove(`${dir}-x`);
+  } catch {
+    // ya no está, o la limpia el sistema
+  }
+}
+
 let usernsFlag: boolean | null = null;
 
-function wrap(policy: SandboxPolicy, command: { file: string; args: string[] }, cwd: string, env: Env): Wrapped {
+function wrap(policy: SandboxPolicy, command: { file: string; args: string[] }, cwd: string, env: Env, scene: Scene): Wrapped {
   if (process.platform === "darwin") {
-    return { file: SANDBOX_EXEC, args: [...seatbeltArgs(policy), command.file, ...command.args], env: sandboxEnv(env, policy, policy.tmp), placeholders: [], watch: [] };
+    return { file: SANDBOX_EXEC, args: [...seatbeltArgs(policy), command.file, ...command.args], env: sandboxEnv(env, policy, policy.tmp), tmp: policy.tmp, placeholders: [] };
   }
   const bwrap = findBwrap(policy.root)!;
   // Sin espacios de nombres dentro de este: solo lo saben hacer las versiones nuevas (0.8 o más)
   usernsFlag ??= String(spawnSync(bwrap, ["--help"], { encoding: "utf8", timeout: PROBE_MS }).stdout).includes("--disable-userns");
-  const plan = bwrapPlan(policy, realPath(cwd), { empty: sessionDirs().empty, disableUserns: usernsFlag });
-  return { file: bwrap, args: [...plan.args, command.file, ...command.args], env: sandboxEnv(env, policy, "/tmp"), placeholders: plan.placeholders, watch: plan.watch };
+  const plan = bwrapPlan(policy, realPath(cwd), { empty: sessionDirs().empty, disableUserns: usernsFlag, scene });
+  return { file: bwrap, args: [...plan.args, command.file, ...command.args], env: sandboxEnv(env, policy, "/tmp"), tmp: policy.tmp, placeholders: plan.placeholders };
 }
 
 // Las carpetas vacías que se ponen para protegerlas se comparten entre los comandos que haya a la vez: quitar una deshace la
@@ -82,8 +98,7 @@ function enter(wrapped: Wrapped) {
   }
 }
 
-// Devuelve lo que ha aparecido y no debería (ya quitado)
-function leave(wrapped: Wrapped): string[] {
+function leave() {
   active--;
   if (active === 0) {
     for (const dir of pending) {
@@ -96,14 +111,16 @@ function leave(wrapped: Wrapped): string[] {
     }
     pending.clear();
   }
-  const found = wrapped.watch.filter((file) => fs.existsSync(file));
-  for (const file of found) {
-    fs.rmSync(file, { recursive: true, force: true });
-  }
-  return found;
 }
 
 const APPARMOR = msg("En Ubuntu 24.04: sudo apt install apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict");
+
+// El comando, sin que la terminal lea antes tus ficheros de arranque (.bash_profile, .zshenv…): volverían a poner en el entorno
+// las claves que se han quitado. El PATH es el que ya tiene vipcode
+function quietShell(shell: Shell, command: string): string[] {
+  const options: Record<string, string[]> = { zsh: ["-f"], fish: ["--no-config"] };
+  return [...(options[shell.name] ?? []), "-c", command];
+}
 
 export type SandboxState = { policy: SandboxPolicy } | { problem: string; fix: string };
 
@@ -116,10 +133,6 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
   }
   let policy: SandboxPolicy;
   try {
-    // Solo se deja escribir en lo que existe
-    if (findProgram("pnpm")) {
-      pnpmDirs().forEach((dir) => fs.mkdirSync(dir, { recursive: true }));
-    }
     fs.mkdirSync(sandboxCacheDir(), { recursive: true, mode: 0o700 });
     policy = sandboxPolicy(settings, root, sessionDirs().tmp);
   } catch (err) {
@@ -131,12 +144,12 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
   if (process.platform === "darwin" && !fs.existsSync(SANDBOX_EXEC)) {
     return { problem: t("este macOS no tiene sandbox-exec"), fix: "" };
   }
-  const wrapped = wrap(policy, { file: fs.existsSync("/usr/bin/true") ? "/usr/bin/true" : "/bin/true", args: [] }, policy.root, { PATH: process.env.PATH });
+  const wrapped = wrap(policy, { file: fs.existsSync("/usr/bin/true") ? "/usr/bin/true" : "/bin/true", args: [] }, policy.root, { PATH: process.env.PATH }, emptyScene());
   const key = JSON.stringify([wrapped.file, wrapped.args]);
   if (!probes.has(key)) {
     enter(wrapped);
     const result = spawnSync(wrapped.file, wrapped.args, { env: wrapped.env, encoding: "utf8", timeout: PROBE_MS });
-    leave(wrapped);
+    leave();
     probes.set(key, result.status === 0 ? null : (result.error?.message || result.stderr || t`código ${result.status}`).trim().split("\n").slice(-1)[0].slice(0, 200));
   }
   const failure = probes.get(key);
@@ -168,10 +181,13 @@ export function sandboxStatus(config: unknown, root: string): { state: "off" | "
   return { state: "on", text: t`Los comandos del agente van aislados con ${process.platform === "darwin" ? "sandbox-exec" : "bubblewrap"}: escriben solo en el proyecto y en temporales, no leen tus secretos y van ${networkText(settings)}` };
 }
 
-// Lo que delata que ha fallado por el aislamiento, y no por otra cosa
-const DENIED = /operation not permitted|read-only file system|permission denied|device or resource busy|\bE(PERM|ROFS|ACCES|BUSY)\b|could not read username|gpg failed to sign|host key verification failed/i;
+// Lo que delata que ha fallado por el aislamiento, y no por otra cosa. Lo de pnpm: no usa tu almacén, y con otro no sigue con lo
+// que ya está instalado
+const DENIED = /operation not permitted|read-only file system|permission denied|device or resource busy|\bE(PERM|ROFS|ACCES|BUSY)\b|could not read username|gpg failed to sign|host key verification failed|ERR_PNPM_UNEXPECTED_STORE/i;
 // Con código 0 (un «npm test | tail» siempre lo da) solo vale un error con su forma entera, no que se nombre en un texto
-const DENIED_LINE = /: (operation not permitted|read-only file system)|\b(EPERM|EROFS): /i;
+const DENIED_LINE = /: (operation not permitted|read-only file system)|\b(EPERM|EROFS): |ERR_PNPM_UNEXPECTED_STORE/i;
+// Ha querido usar los temporales de todos (en Linux, /tmp es ya el suyo)
+const SHARED_TMP = /(^|[\s'"`:=(])(\/private)?\/(tmp|var\/tmp|var\/folders)\/|\bmktemp\b/m;
 const DENIED_NETWORK = /could not resolve|name resolution|nodename nor servname|network is unreachable|failed to connect|couldn't connect|connection refused|\bE(NOTFOUND|AI_AGAIN|NETUNREACH|CONNREFUSED)\b/i;
 
 export interface Isolation {
@@ -193,13 +209,17 @@ const PLAIN: Isolation = {
   title: "",
   label: "",
   rejected: "",
-  launch: (shell, command, _cwd, env) => ({ file: shell.file, args: shell.args(command), env }),
+  launch: (shell, command, _cwd, env) => {
+    checkIsolated();
+    return { file: shell.file, args: shell.args(command), env };
+  },
   started: () => {},
   note: () => "",
 };
 
-// Cómo se ejecuta un comando del agente. «outside»: lo ha pedido fuera del aislamiento, y eso lo decides siempre tú
-export function isolate(config: unknown, root: string, outside: boolean): Isolation {
+// Cómo se ejecuta un comando del agente. «outside»: lo ha pedido fuera del aislamiento, y eso lo decides siempre tú. «notice»
+// es para contarte a ti lo que se haya apartado
+export function isolate(config: unknown, root: string, outside: boolean, notice?: (text: string) => void): Isolation {
   const settings = sandboxSettings(config);
   if (!settings.enabled) {
     return PLAIN;
@@ -214,14 +234,22 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
   }
   const { policy } = ready;
   let wrapped: Wrapped | null = null;
-  let appeared: string[] = [];
+  let watch: ReturnType<typeof startWatch> | null = null;
+  let found: SetAside[] = [];
   return {
     ...PLAIN,
     label: t("(aislado) "),
     launch(shell, command, cwd, env) {
-      wrapped = wrap(policy, { file: shell.file, args: shell.args(command) }, cwd, env);
-      enter(wrapped);
-      return wrapped;
+      watch = startWatch(policy, notice);
+      try {
+        const { scene } = watch;
+        wrapped = wrap({ ...policy, tmp: newTmp(), locked: [...new Set([...policy.locked, ...scene.locked])] }, { file: shell.file, args: quietShell(shell, command) }, cwd, env, scene);
+        enter(wrapped);
+        return wrapped;
+      } catch (err) {
+        watch.end();
+        throw err;
+      }
     },
     started(child) {
       const current = wrapped!;
@@ -229,7 +257,9 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
       const done = () => {
         if (!left) {
           left = true;
-          appeared = leave(current);
+          found = watch!.end();
+          leave();
+          removeAway(current.tmp, (away) => fs.rm(away, { recursive: true, force: true }, () => {}));
         }
       };
       child.once("exit", done);
@@ -239,13 +269,16 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
       // Avisos de programas que siguen igual: el «git» de macOS, que no puede guardar una caché suya, y pnpm sin tu .npmrc
       const output = text.replace(/^.*(xcrun_db|\bWARN\b).*$/gm, "");
       const notes: string[] = [];
-      if (appeared.length > 0) {
-        notes.push(t`[Aislamiento] El comando ha creado ${appeared.map((file) => path.relative(policy.root, file)).join(t(" y "))}, con lo que git ejecutaría programas: se ha borrado.`);
+      if (found.length > 0) {
+        notes.push(asideText(found, policy.root));
       }
       if (code === 0 ? DENIED_LINE.test(output) : DENIED.test(output) || (settings.network !== true && DENIED_NETWORK.test(output))) {
         notes.push(
           t`[Aislamiento] Parece que ha fallado porque los comandos van aislados: escriben solo en el proyecto y en temporales, no leen secretos (~/.ssh, ~/.npmrc…), no cambian .git/config ni los hooks y van ${networkText(settings)}. No lo repitas igual: hazlo sin salir de ahí o, si hace falta de verdad, repítelo con sandbox: false y se le preguntará al usuario.`,
         );
+        if (process.platform === "darwin" && SHARED_TMP.test(output)) {
+          notes.push(t("Para ficheros temporales usa $TMPDIR (/tmp no vale): cada comando tiene el suyo y se borra al terminar."));
+        }
       }
       return notes.length > 0 ? `\n\n${notes.join("\n")}` : "";
     },
@@ -265,7 +298,7 @@ export function sandboxedTools<T extends { name: string; description: string; pa
             ...tool.parameters,
             properties: {
               ...(tool.parameters.properties as Record<string, unknown>),
-              sandbox: { type: "boolean", description: t("Los comandos van aislados: solo escriben en el proyecto y en temporales. false: fuera del aislamiento, preguntando al usuario; solo si aislado ha fallado por eso") },
+              sandbox: { type: "boolean", description: t("Los comandos van aislados: solo escriben en el proyecto y en $TMPDIR (nuevo en cada comando). false: fuera del aislamiento, preguntando al usuario; solo si aislado ha fallado por eso") },
             },
           },
         }

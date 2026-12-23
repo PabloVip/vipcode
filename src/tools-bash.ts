@@ -94,7 +94,7 @@ export const bashTool: Tool = {
     if (background && runningJobs().length >= MAX_RUNNING) {
       return t`Error: ya hay ${MAX_RUNNING} comandos en segundo plano. Para alguno con la herramienta background antes de lanzar otro.`;
     }
-    const isolation = isolate(ctx.sandbox, ctx.root, args.sandbox === false || /^(false|0)$/i.test(String(args.sandbox)));
+    const isolation = isolate(ctx.sandbox, ctx.root, args.sandbox === false || /^(false|0)$/i.test(String(args.sandbox)), ctx.notice);
     let title = `${background ? t("Ejecutar en segundo plano") : t("Ejecutar comando")}${isolation.title}`;
     if (args.description) {
       title = `${title}: ${String(args.description).slice(0, 80)}`;

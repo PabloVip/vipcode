@@ -4,7 +4,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { walkFiles } from "./filelist.js";
-import { IgnoreTree, MAX_IGNORE_BYTES } from "./gitignore.js";
+import { type IgnoreBudget, IgnoreTree, MAX_IGNORE_BYTES, spent } from "./gitignore.js";
 import { t } from "./i18n.js";
 import { isInside } from "./paths.js";
 import { readRegular } from "./readfile.js";
@@ -29,6 +29,12 @@ export interface MapLimits {
 
 const DEFAULT_LIMITS: MapLimits = { maxChars: 5000, maxFiles: 3000, maxFileBytes: 512 * 1024, maxTotalBytes: 20 * 1024 * 1024, maxMs: 2500 };
 const WALK_MS = 2500;
+// Lo que se gasta como mucho comparando con los .gitignore, en total y con un solo fichero (un proyecto enorme de verdad no
+// llega a la mitad). Son caracteres mirados: mil millones, más o menos un segundo
+const IGNORE_STEPS = 1_000_000_000;
+const IGNORE_FILE_STEPS = 30_000_000;
+// Cada cuánto se deja respirar a la interfaz
+const BREATH_MS = 25;
 // En un fichero corto no hacen falta los números de línea: se lee entero
 const LONG_FILE = 150;
 
@@ -415,7 +421,8 @@ export async function projectMap(projectRoot: string, target: string, options: M
   let partial = walked.partial;
 
   // Los .gitignore: los de las carpetas de arriba y los que hay dentro
-  const ignore = new IgnoreTree();
+  const compare: IgnoreBudget = { steps: IGNORE_FILE_STEPS };
+  const ignore = new IgnoreTree(compare);
   const addIgnore = (folder: string) => {
     const text = readRegular(path.join(root, folder, ".gitignore"), MAX_IGNORE_BYTES, false);
     if (text !== null) {
@@ -425,7 +432,7 @@ export async function projectMap(projectRoot: string, target: string, options: M
   const parts = base === "" ? [] : base.split("/");
   parts.forEach((_, i) => addIgnore(parts.slice(0, i).join("/")));
   // Si pides una carpeta ignorada, es que la quieres ver
-  const own = base !== "" && ignore.ignores(base, true) ? new IgnoreTree() : ignore;
+  const own = base !== "" && ignore.ignores(base, true) ? new IgnoreTree(compare) : ignore;
   const inside = (file: string) => (base === "" ? file : `${base}/${file}`);
   for (const file of walked.files.filter((name) => name === ".gitignore" || name.endsWith("/.gitignore")).slice(0, 200)) {
     const folder = path.posix.dirname(inside(file));
@@ -439,21 +446,33 @@ export async function projectMap(projectRoot: string, target: string, options: M
   const late = () => Date.now() - started > limits.maxMs;
   const candidates: string[] = [];
   let odd = 0;
+  let left = IGNORE_STEPS;
+  let breathed = started;
   for (let i = 0; i < walked.files.length; i++) {
-    // Deja respirar a la interfaz aunque haya miles de ficheros y de reglas
-    if (i % 200 === 199) {
+    // Deja respirar a la interfaz aunque haya miles de ficheros y de reglas, y se puede parar con Esc
+    if (Date.now() - breathed > BREATH_MS) {
       await new Promise((resolve) => setImmediate(resolve));
-      if (options.signal?.aborted) {
-        return t("Cancelado por el usuario");
-      }
-      if (late()) {
-        partial = true;
-        break;
-      }
+      breathed = Date.now();
     }
+    if (options.signal?.aborted) {
+      return t("Cancelado por el usuario");
+    }
+    if (late() || left <= 0) {
+      partial = true;
+      break;
+    }
+    const turn = Math.min(left, IGNORE_FILE_STEPS);
+    compare.steps = turn;
     const file = inside(walked.files[i]);
     if (!isCodeFile(file) || isSecretPath(file) || /(^|\/)\.[^/]+\//.test(walked.files[i]) || /[.-]min\.[a-z]+$/.test(file) || own.ignores(file)) {
+      left -= turn - compare.steps;
       continue;
+    }
+    left -= turn - compare.steps;
+    // Sin acabar de mirar las reglas no se sabe si está ignorado: no se enseña, y se dice que falta
+    if (spent(compare)) {
+      partial = true;
+      break;
     }
     if (!isPlainPath(file)) {
       odd++;

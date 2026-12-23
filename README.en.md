@@ -239,6 +239,7 @@ Only what vipcode says changes. The AI answers in the language you write in, the
 - **It only reads.** It is done by an agent that cannot edit, run commands or go online. It also reads the surrounding code and whatever uses what you changed.
 - **Few, concrete bugs**, worst first, each with its file and line, what is wrong and a case where it fails. vipcode checks that what it quotes exists and drops what doesn't. If it finds nothing, it says so. It can still be wrong or miss something: it does not replace your tests.
 - **When it finishes, it asks whether you want the agent to fix them** (all of them or the ones you say), with the usual permissions. You can also ask later: "fix number 2".
+- **In a project that isn't yours it doesn't start** if its git configuration runs programs: it tells you what it found, and `vipcode trust` allows it.
 - **It does not send the content of files that usually hold keys**, nor the keys it recognizes in your code (and it tells you where they are). It also skips binaries, generated files such as `package-lock.json` and files that go through a git filter, and tells you which ones.
 - If the changes don't fit in the model at once, it goes part by part (four at most, to save your quota) and tells you what was left out. It only looks at the folder you are in.
 
@@ -498,7 +499,7 @@ An approved command can do whatever you can: delete your home folder or read you
 | Linux and WSL 2 | [bubblewrap](https://github.com/containers/bubblewrap): `sudo apt install bubblewrap` (or dnf, pacman, apk). If Ubuntu doesn't let it work, `vipcode doctor` tells you what to do |
 | Windows | Not possible: use WSL 2 |
 
-**What it does.** Commands can only write to the project, to temporary folders and to separate caches (and to pnpm's store, if you use it). They can't read what usually holds secrets in your home folder (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.vipcode`, keychains, browsers, terminal history…), they don't get the keys in your environment or see those of other programs, and they can't talk to docker, the ssh agent or tmux. They can't change what would later run without isolation either: `.git/config`, git hooks, `.gitmodules`, `.husky`, `.githooks` and vipcode's configuration. `npm install`, `npm test`, `git commit`, Python or Cargo work as usual.
+**What it does.** Commands can only write to the project, to separate caches and to their own temporary folder (`$TMPDIR`), which is deleted when they end. They can't read what usually holds secrets in your home folder (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.vipcode`, keychains, browsers, terminal history and startup files such as `~/.zshrc`…), they don't get the keys in your environment or see those of other programs, and they can't talk to docker, the ssh agent or tmux. They can't change what would later run without isolation either: `.git/config`, git hooks, `.gitmodules`, `.husky`, `.githooks` and vipcode's configuration. What the system can't prevent (a ready-made repository that appears all at once, for instance), vipcode checks when each command ends and before using git: it sets it aside, with `.vipcode-apartado` at the end of the name, and tells you. `npm install`, `npm test`, `git commit`, Python or Cargo work as usual.
 
 **Settings.** Instead of `true`, an object:
 
@@ -510,14 +511,15 @@ An approved command can do whatever you can: delete your home folder or read you
 - **write**: other existing folders that can be written to. **hide**: other things that can't be read.
 - A project's configuration can turn it on or make it stricter (less network, more in `hide`), never relax yours.
 
-**If something doesn't work isolated,** the agent knows and can ask to run it outside: you're always asked, even with `/yolo`. It happens with `sudo`, `docker`, `ps`, `git push` with your keychain or ssh key, `git config`, `git init`, signed commits and the browsers of end-to-end tests. And if you asked for isolation and it isn't possible here, commands don't just run: you're asked before each one (in `vipcode run` without a terminal, it's refused). `vipcode doctor`, `/config` and `/yolo` tell you how commands run.
+**If something doesn't work isolated,** the agent knows and can ask to run it outside: you're always asked, even with `/yolo`. It happens with `sudo`, `docker`, `ps`, `git push` with your keychain or ssh key, `git config`, `git init`, `git clone`, npm, pip or Cargo dependencies that come from a git repository, `pnpm` in a project you had already installed (in a new one it keeps the packages in `.pnpm-store`, inside the project), signed commits and the browsers of end-to-end tests. And if you asked for isolation and it isn't possible here, commands don't just run: you're asked before each one (in `vipcode run` without a terminal, it's refused). `vipcode doctor`, `/config` and `/yolo` tell you how commands run.
 
 **What it doesn't protect:**
 
 - **The project.** A command can read all of it (including its `.env`, unless you put it in `hide`), change it and delete it. `/undo` recovers what git doesn't ignore.
-- **What you run later.** It can leave something in `package.json`, a `Makefile` or `.vscode`, which will run without isolation when you use it. It doesn't prevent preparing a new git repository in a subfolder (on Linux) or a bare one either: look at the changes before using them.
+- **What you run later.** It can leave something in `package.json`, a `Makefile` or `.vscode`, which will run without isolation when you use it. The same goes for the project's programs that your git configuration runs (a hook that calls `npm test`) and for what the language and MCP servers read, since they aren't isolated. Look at the changes before using them.
 - **Your data, if there's network.** With internet, whatever a command can read it can send, and it can reach the services on your computer and network (a database without a password, for instance). The other files in your home folder, such as your documents, can be read: use `hide`, or `"network": false`.
-- **`/tmp` on macOS**, shared by all programs. On Linux commands get their own.
+- **Hidden git repositories.** vipcode doesn't recognise one without `.git` (a bare one), and when looking for the rest it doesn't go into `node_modules`, `dist`, `build`, `target` or Python environments, nor beyond 5 levels deep or 3,000 folders (it does check every submodule). Don't use git inside a folder that has appeared there.
+- **While a command is still running in the background,** what it prepares isn't set aside until it ends or vipcode is about to use git: stop it before using git yourself in another terminal. On Linux, if vipcode is killed (`kill -9`, a power cut) halfway through a command, that is never checked.
 - **What the agent doesn't run with its command tool:** what you type with `!`, your hooks, `/commit` and the MCP and language servers aren't isolated.
 - **System flaws.** It's not a virtual machine: a bug in macOS or Linux may let a command out. For code you don't trust at all, use one.
 

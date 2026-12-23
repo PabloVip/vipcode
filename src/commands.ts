@@ -6,6 +6,7 @@ import { readMarkdownDir } from "./frontmatter.js";
 import { msg, t } from "./i18n.js";
 import { GLOBAL_COMMANDS_DIR } from "./paths.js";
 import { spawnGroup, watchChild } from "./process.js";
+import { checkIsolated } from "./sandbox-guard.js";
 import { commandShell, decodeClixml, splitArgs } from "./shell.js";
 import { truncate } from "./tools-base.js";
 import { isProjectFile, projectTrust } from "./trust.js";
@@ -87,6 +88,7 @@ export function loadCommands(root: string, config: Config, trusted = projectTrus
 
 async function runShell(command: string, cwd: string): Promise<string> {
   const shell = commandShell();
+  checkIsolated();
   // En su propio grupo de procesos: si se pasa de tiempo, se para también todo lo que haya lanzado
   const child = spawnGroup(shell.file, shell.args(command), {
     cwd,

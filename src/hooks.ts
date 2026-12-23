@@ -7,6 +7,7 @@ import { commandGitRisk } from "./git-risk.js";
 import { msg, t } from "./i18n.js";
 import { wildcardMatch } from "./match.js";
 import { spawnGroup, watchChild } from "./process.js";
+import { checkIsolated } from "./sandbox-guard.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { commandShell, decodeClixml, withoutSecrets } from "./shell.js";
 import { truncate } from "./tools-base.js";
@@ -207,6 +208,7 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
     }),
   );
   let child: ReturnType<typeof spawnGroup>;
+  checkIsolated();
   try {
     child = spawnGroup(shell.file, shell.args(hook.command, true), { cwd: run.root, env, windowsHide: true, input });
   } catch (err) {

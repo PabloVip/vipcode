@@ -31,6 +31,8 @@ export interface ToolContext {
   subagent?: (type: string, prompt: string, description: string) => Promise<string>;
   // Salida parcial de un comando largo, para enseñarla mientras se ejecuta
   onProgress?: (text: string) => void;
+  // Un aviso para ti, no para el modelo
+  notice?: (text: string) => void;
 }
 
 export interface ToolOutput {
