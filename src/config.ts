@@ -20,8 +20,9 @@ export interface ModelConfig {
   vision?: boolean;
   // false si no sabe usar herramientas (solo se usa para resúmenes)
   tools?: boolean;
-  // Cuánto piensa antes de contestar (reasoning_effort), en los modelos que lo admiten: menos es empezar antes
-  reasoningEffort?: "minimal" | "low" | "medium" | "high";
+  // Cuánto piensa antes de contestar (reasoning_effort), en los modelos que lo admiten: menos es empezar antes. Los dos
+  // últimos, solo en algunos (Claude)
+  reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   disabled?: boolean;
   // Precio en dólares (USD) por millón de tokens, para los modelos de pago (los Claude de Anthropic ya lo traen)
   price?: ModelPrice;

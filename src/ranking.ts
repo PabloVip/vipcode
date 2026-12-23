@@ -70,6 +70,12 @@ function wordsOf(id: string): string {
     .join(" ");
 }
 
+// La familia y la versión de un Claude ("claude-opus-5-6" o "Claude Opus 5.6" → opus, 5,06), con fecha detrás o sin ella
+function claudeVersion(id: string): { family: string; version: number } | null {
+  const match = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(baseId(id).replace(/[.\s]+/g, "-"));
+  return match ? { family: match[1], version: Number(match[2]) + Number(match[3] || 0) / 100 } : null;
+}
+
 // Lo descargado con la API (null si todavía no hay clave de LLM Stats o nunca se ha descargado)
 export function loadRankingData(): RankingData | null {
   try {
@@ -131,6 +137,18 @@ export class Ranking {
         .sort((a, b) => String(b.released).localeCompare(String(a.released)));
       if (candidates[0]) {
         return candidates[0];
+      }
+    }
+    // Un Claude que acaba de salir y aún no está en LLM Stats: la nota de la versión anterior más cercana. Si no, Opus 5.6 se
+    // quedaría con la de Opus 5 (su nombre empieza igual) y saldría detrás de Opus 5.5
+    const claude = claudeVersion(base);
+    if (claude) {
+      const previous = this.data.models
+        .map((model) => ({ model, found: claudeVersion(model.id) || claudeVersion(model.name) }))
+        .filter(({ found }) => found && found.family === claude.family && found.version < claude.version)
+        .sort((a, b) => b.found!.version - a.found!.version);
+      if (previous[0]) {
+        return previous[0].model;
       }
     }
     // Un nombre más corto que el de LLM Stats ("beam" → "beam-1.0-501b-a23b"), o más largo ("llama-4-scout-17b" → "llama-4-scout")
