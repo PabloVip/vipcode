@@ -6,6 +6,7 @@ import path from "node:path";
 import { type PermissionAction, type PermissionConfig, deepMerge } from "./config.js";
 import { wildcardMatch } from "./match.js";
 import { HOME_DIR, INSTALL_DIR, isInside } from "./paths.js";
+import { readRegular } from "./readfile.js";
 import { mentionsSecret } from "./secrets.js";
 import { splitArgs } from "./shell.js";
 
@@ -329,7 +330,7 @@ export function hooksPaths(repo: string, gitEntry: string): string[] {
     }
     if (gitDir) {
       configs.push(path.join(gitDir, "config"), path.join(gitDir, "config.worktree"));
-      const common = statOf(path.join(gitDir, "commondir")) ? fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim() : "";
+      const common = (readRegular(path.join(gitDir, "commondir")) || "").trim();
       if (common) {
         configs.push(path.join(path.resolve(gitDir, common), "config"));
       }
@@ -342,12 +343,7 @@ export function hooksPaths(repo: string, gitEntry: string): string[] {
   const found: string[] = [];
   for (const config of configs) {
     let section = "";
-    let text = "";
-    try {
-      text = fs.readFileSync(config, "utf8");
-    } catch {
-      continue;
-    }
+    const text = readRegular(config) || "";
     for (const line of text.split(/\r?\n/)) {
       const header = /^\s*\[\s*([^\]\s"]+)/.exec(line);
       if (header) {

@@ -8,14 +8,11 @@ import type { AgentDefinition } from "./agents.js";
 import { BUILTIN_COMMANDS } from "./builtin-commands.js";
 import { REPO_URL, VERSION } from "./meta.js";
 import { GLOBAL_INSTRUCTIONS_PATH, realInside } from "./paths.js";
+import { readRegular } from "./readfile.js";
 import { commandShell } from "./shell.js";
 
 function readLimited(file: string, max = 15000): string {
-  try {
-    return fs.readFileSync(file, "utf8").slice(0, max);
-  } catch {
-    return "";
-  }
+  return (readRegular(file) || "").slice(0, max);
 }
 
 // Instrucciones del proyecto, igual que hace opencode con AGENTS.md

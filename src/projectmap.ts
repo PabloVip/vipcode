@@ -4,8 +4,9 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { walkFiles } from "./filelist.js";
-import { IgnoreTree, readRegular } from "./gitignore.js";
+import { IgnoreTree, MAX_IGNORE_BYTES } from "./gitignore.js";
 import { isInside } from "./paths.js";
+import { readRegular } from "./readfile.js";
 import { isSecretPath } from "./secrets.js";
 import { type CodeFile, type CodeSymbol, isCodeFile, readSymbols } from "./symbols.js";
 
@@ -415,7 +416,7 @@ export async function projectMap(projectRoot: string, target: string, options: M
   // Los .gitignore: los de las carpetas de arriba y los que hay dentro
   const ignore = new IgnoreTree();
   const addIgnore = (folder: string) => {
-    const text = readRegular(path.join(root, folder, ".gitignore"));
+    const text = readRegular(path.join(root, folder, ".gitignore"), MAX_IGNORE_BYTES, false);
     if (text !== null) {
       ignore.add(folder, text);
     }
@@ -427,7 +428,7 @@ export async function projectMap(projectRoot: string, target: string, options: M
   const inside = (file: string) => (base === "" ? file : `${base}/${file}`);
   for (const file of walked.files.filter((name) => name === ".gitignore" || name.endsWith("/.gitignore")).slice(0, 200)) {
     const folder = path.posix.dirname(inside(file));
-    const text = readRegular(path.join(dir, file));
+    const text = readRegular(path.join(dir, file), MAX_IGNORE_BYTES, false);
     if (text !== null) {
       own.add(folder === "." ? "" : folder, text);
     }

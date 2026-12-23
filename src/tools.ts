@@ -424,7 +424,11 @@ export function unifiedDiff(oldText: string, newText: string, context = 3, maxLi
 const MAX_READ_BYTES = 20 * 1024 * 1024;
 
 function readNumbered(file: string, label: string, offset?: number, maxLines?: number): string {
-  if (fs.statSync(file).size > MAX_READ_BYTES) {
+  const stat = fs.statSync(file);
+  if (!stat.isFile()) {
+    return `${label} no es un fichero normal (es una tubería o un dispositivo): no se lee.`;
+  }
+  if (stat.size > MAX_READ_BYTES) {
     return `${label} ocupa más de 20 MB: no se lee entero. Busca lo que necesitas con grep.`;
   }
   const decoded = decodeText(fs.readFileSync(file));
@@ -1482,7 +1486,8 @@ function search() {
     const abs = path.join(dir, file);
     let buffer;
     try {
-      if (fs.statSync(abs).size > 1024 * 1024) {
+      const stat = fs.statSync(abs);
+      if (!stat.isFile() || stat.size > 1024 * 1024) {
         continue;
       }
       buffer = fs.readFileSync(abs);

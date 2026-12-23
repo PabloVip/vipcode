@@ -13,6 +13,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Un proyecto descargado con su propia carpeta `.git` ya no puede ejecutar programas sin que se te pregunte.** `git status`, `git diff`, `git log` y `git show` se aprueban solos porque no cambian nada, pero la configuración y los hooks de un repositorio pueden hacer que ejecuten programas. vipcode solo reconocía algunos casos y solo en la carpeta principal; ahora comprueba el repositorio entero (también sus submódulos, y el de una carpeta superior si es el que se va a usar) y, si no es claramente normal, pregunta antes de cualquier comando con git, también con `/yolo`, y te dice qué ha encontrado. En un repositorio normal no notarás nada: remotos, ramas, firmas, Git LFS, husky, submódulos y clones parciales siguen sin preguntar. `/commit` hace la misma comprobación, y tus hooks de vipcode que usen git esperan en esos repositorios a que confíes en la carpeta (`vipcode trust`). Afecta a la 0.6.0 y anteriores: si abres proyectos que no son tuyos, actualiza.
 - **Las instantáneas de `/undo` ya no lanzan git dentro de los repositorios que haya en el proyecto.** Se hacen solas en cada mensaje, y la configuración de uno de esos repositorios podía ejecutar programas. `/undo` funciona igual que antes.
 - **Las opciones de git que escriben ficheros o ejecutan programas se preguntan se escriban como se escriban.** Con comillas o barras por medio no se reconocían, y el comando se aprobaba solo.
+- **Un proyecto ya no puede dejar tu ordenador sin memoria con solo abrirlo.** Si su `.gitignore` era un enlace a un dispositivo que no se acaba nunca, como `/dev/zero`, vipcode lo leía sin parar. Ahora los ficheros que trae un proyecto solo se leen si son ficheros normales, y una tubería con el nombre de `AGENTS.md` o de un comando tampoco lo deja colgado.
 
 ### Añadido
 
@@ -45,7 +46,6 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Windows: con `VIPCODE_SHELL=cmd`, los comandos con comillas funcionan** y lo que escriben sale con sus tildes.
 - **Los avisos ya se notan en Windows Terminal, en VS Code y en las terminales de GNOME.** En Windows Terminal y en las de GNOME, vipcode pedía una notificación que ignoran sin decir nada, así que no te enterabas ni con un pitido. Ahora ahí suena siempre el pitido y, si tu versión enseña notificaciones (Windows Terminal, desde la 1.26 y activándolas en tu perfil), también sale. En VS Code sale su propia notificación, en Warp la suya, y dentro de zellij el pitido.
 - **En `/favoritos`, el espacio marca siempre.** Si lo pulsabas enseguida después de escribir el filtro, en un ordenador cargado o por SSH, se tomaba como parte del filtro y no marcaba nada.
-- **Un proyecto con un `.gitignore` que no es un fichero normal ya no cuelga vipcode.** Si era un enlace a un dispositivo como `/dev/zero` o una tubería, vipcode se quedaba leyéndolo para siempre al sugerir rutas con `@`, y podía llenar la memoria. Ahora solo lo lee si es un fichero normal y pequeño.
 
 ## [0.6.0] - 2026-12-17
 

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { isInside, realInside } from "./paths.js";
+import { readRegular } from "./readfile.js";
 
 // Separa la cabecera YAML (entre ---) del cuerpo de un .md
 export function parseFrontmatter(text: string): { data: Record<string, unknown>; body: string } {
@@ -39,11 +40,11 @@ export function readMarkdownDir(dirs: string[], root?: string): { name: string; 
       if (root && isInside(path.resolve(file), path.resolve(root)) && !realInside(file, root)) {
         continue;
       }
-      try {
-        const { data, body } = parseFrontmatter(fs.readFileSync(file, "utf8"));
+      const text = readRegular(file);
+      // Si no se puede leer o no es un fichero normal, lo saltamos
+      if (text !== null) {
+        const { data, body } = parseFrontmatter(text);
         result.push({ name: entry.replace(/\.md$/, ""), file, data, body: body.trim() });
-      } catch {
-        // fichero ilegible: lo saltamos
       }
     }
   }

@@ -1,7 +1,5 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import fs from "node:fs";
-
 // Las reglas de los .gitignore, sin ejecutar git ni convertir sus patrones en expresiones regulares: el fichero lo trae el
 // proyecto, y un patrón como *a*a*a*a*b convertido en una dejaría vipcode colgado. Aquí cada comparación tarda, como mucho,
 // lo que mide el texto por lo que mide el patrón
@@ -15,32 +13,10 @@ export interface IgnoreRule {
   segments: string[];
 }
 
-const MAX_BYTES = 64 * 1024;
+// Un .gitignore más grande que esto no se mira
+export const MAX_IGNORE_BYTES = 64 * 1024;
 const MAX_RULES = 500;
 const MAX_PATTERN = 200;
-
-// El texto de un fichero normal y pequeño, o null. Un enlace, una tubería o /dev/zero disfrazados de .gitignore dejarían
-// vipcode leyendo para siempre
-export function readRegular(file: string, max = MAX_BYTES): string | null {
-  let fd: number | null = null;
-  try {
-    if (!fs.lstatSync(file).isFile()) {
-      return null;
-    }
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > max) {
-      return null;
-    }
-    return fs.readFileSync(fd, "utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      fs.closeSync(fd);
-    }
-  }
-}
 
 export function parseIgnore(text: string): IgnoreRule[] {
   const rules: IgnoreRule[] = [];
