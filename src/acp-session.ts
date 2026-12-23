@@ -17,7 +17,8 @@ import {
 } from "./acp-content.js";
 import type { AgentEvents, ToolEndEvent, ToolEvent } from "./agent.js";
 import { agentName } from "./agents.js";
-import { App, type RunOptions, type UiAdapter } from "./app.js";
+import { App } from "./app.js";
+import type { RunOptions, UiAdapter } from "./app-types.js";
 import { BUILTIN_COMMANDS } from "./builtin-commands.js";
 import { type McpServerConfig, configNotices } from "./config.js";
 import { type JsonRpcPeer, RPC, RpcError } from "./jsonrpc.js";

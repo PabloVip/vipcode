@@ -6,7 +6,8 @@ import { Box, Text, render, useAnimation, useApp, useInput, usePaste, useWindowS
 import pc from "picocolors";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ToolEvent, UserInput } from "../agent.js";
-import type { App, Progress, RunOptions, SelectItem, UiAdapter } from "../app.js";
+import type { App } from "../app.js";
+import type { Progress, RunOptions, SelectItem, UiAdapter } from "../app-types.js";
 import { runningJobs } from "../background.js";
 import { configNotices } from "../config.js";
 import { formatUSD } from "../cost.js";

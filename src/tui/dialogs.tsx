@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Box, Text, useInput, usePaste } from "ink";
 import React, { useMemo, useRef, useState } from "react";
-import type { SelectItem } from "../app.js";
+import type { SelectItem } from "../app-types.js";
 import { type PermissionReply, type PermissionRequest, suggestPattern } from "../permissions.js";
 import { showControl, stripControl } from "../sanitize.js";
 import { colorPreview } from "../ui.js";

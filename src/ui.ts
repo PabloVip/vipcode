@@ -3,7 +3,7 @@
 import type { Interface } from "node:readline/promises";
 import pc from "picocolors";
 import type { AgentEvents } from "./agent.js";
-import type { Progress, UiAdapter } from "./app.js";
+import type { Progress, UiAdapter } from "./app-types.js";
 import { toolLabel } from "./labels.js";
 import { renderMarkdown } from "./markdown.js";
 import { type PermissionReply, type PermissionRequest, type SessionGrants, suggestPattern } from "./permissions.js";

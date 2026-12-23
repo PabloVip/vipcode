@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import type { Agent, UserInput } from "./agent.js";
 import { type AgentDefinition, MAIN_AGENT } from "./agents.js";
-import type { UiAdapter } from "./app.js";
+import type { UiAdapter } from "./app-types.js";
 import type { Config } from "./config.js";
 import { type ChangedFile, type DiffLine, changesOutside, hideKeys, reviewBase, reviewChanges, safeGit } from "./review-diff.js";
 import type { Router } from "./router.js";

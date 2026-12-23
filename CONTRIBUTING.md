@@ -28,7 +28,8 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 | Fichero | Qué hace |
 |---|---|
 | `src/index.ts` | La línea de comandos: `vipcode`, `vipcode run`, `auth`, `skills`, `doctor`… |
-| `src/app.ts` | La aplicación: configuración, proveedores, comandos con `/` y sesiones |
+| `src/app.ts`, `src/app-types.ts` | La aplicación: configuración, proveedores, permisos y sesiones; y lo que tiene que saber hacer una interfaz (`UiAdapter`) |
+| `src/app-commands.ts`, `src/app-commit.ts`, `src/app-connect.ts`, `src/app-models.ts`, `src/app-usage.ts`, `src/app-notices.ts` | Los comandos con `/`: todos en el primero, menos los largos (`/commit`, `/connect` y `/providers`, `/models` y `/favoritos`, `/usage`); y los avisos al abrir |
 | `src/agent.ts` | El agente: el bucle de pedir al modelo, ejecutar herramientas y seguir, y los subagentes |
 | `src/router.ts`, `src/router-types.ts` | Elige el modelo y cambia de uno a otro (límites, pausas, saturados, lentos, proveedores caídos y gasto), y los tipos de lo que se le pide y lo que devuelve |
 | `src/router-messages.ts`, `src/router-replies.ts` | Los mensajes que se mandan a cada proveedor (con el cálculo de tokens), y qué significan sus errores y sus cabeceras de límites |
