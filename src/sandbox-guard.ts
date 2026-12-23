@@ -148,8 +148,9 @@ export function scanScene(policy: SandboxPolicy, before?: Scene): Scene {
   try {
     fill(scene, policy, before);
   } catch {
-    // Algo que ha cambiado mientras se miraba, por ejemplo
+    // Algo que ha cambiado mientras se miraba, por ejemplo: a medias no se sabe qué proteger, así que todo
     scene.blind.add(policy.root);
+    scene.locked.push(policy.root);
   }
   return scene;
 }
@@ -470,12 +471,16 @@ function accept(list = [...watches.values()]) {
   }
 }
 
+function doubtful(folder: string): string[] {
+  const dir = realPath(folder);
+  return [...doubts].filter(([, root]) => isInside(root, dir) || isInside(dir, root)).map(([file]) => file);
+}
+
 // Lo de «doubts» que sigue ahí y es de esta carpeta, para preguntar antes de usar git en ella, o null
 export function doubtsIn(folder: string): string | null {
   checkIsolated();
-  const dir = realPath(folder);
-  const found = [...doubts].filter(([file, root]) => (isInside(root, dir) || isInside(dir, root)) && remains(file)).map(([file]) => file);
-  return found.length > 0 ? t`${names(found, dir)} ha aparecido o cambiado con un comando aislado en marcha` : null;
+  const found = doubtful(folder).filter(remains);
+  return found.length > 0 ? t`${names(found, realPath(folder))} ha aparecido o cambiado con un comando aislado en marcha` : null;
 }
 
 function remains(file: string): boolean {
@@ -489,10 +494,5 @@ function remains(file: string): boolean {
 
 // Has dicho que sigas: no se vuelve a preguntar por lo mismo
 export function settleDoubts(folder: string) {
-  const dir = realPath(folder);
-  for (const [file, root] of doubts) {
-    if (isInside(root, dir) || isInside(dir, root)) {
-      doubts.delete(file);
-    }
-  }
+  doubtful(folder).forEach((file) => doubts.delete(file));
 }
