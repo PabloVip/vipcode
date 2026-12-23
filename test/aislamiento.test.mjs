@@ -344,6 +344,19 @@ for (const name of fs.readdirSync("/dev").filter((name) => /^ttys\\d+$/.test(nam
   }
 }`,
   });
+real("el almacén y la caché de pnpm no se tocan: sus ficheros son los que ejecutan tus otros proyectos", async () => {
+  const data = MAC ? path.join(HOME, "Library", "pnpm") : path.join(HOME, ".local", "share", "pnpm");
+  const cache = MAC ? path.join(HOME, "Library", "Caches", "pnpm") : path.join(HOME, ".cache", "pnpm");
+  const files = [path.join(data, "store", "v10", "files", "ab"), path.join(cache, "dlx", "crear", "bin")];
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "bueno\n");
+  }
+  const { output } = await bash(repo(), true, files.map((file) => `echo malo >> "${file}"`).join("; "));
+  assert.match(output, /\[Aislamiento\].*sandbox: false/s);
+  assert.deepEqual(files.map(read), ["bueno\n", "bueno\n"]);
+});
+
   const mark = path.join(BASE, "fuera-del-aislamiento");
   const command = [`launchctl submit -l es.prueba.vipcode -- /usr/bin/touch "${mark}"`, `/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/touch "${mark}"`, "security list-keychains && echo LLAVERO", "pbpaste && echo PORTAPAPELES", "sudo -n true && echo SUDO", "node terminales.cjs"].join("; ");
   const { output } = await bash(root, true, command);

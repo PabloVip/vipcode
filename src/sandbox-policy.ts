@@ -130,13 +130,6 @@ function linkedDirs(repo: string, entry: string, gitDir: string): string[] {
   return worktree && realPath(path.resolve(gitDir, worktree[1])) === repo ? [gitDir] : [];
 }
 
-// pnpm enlaza los ficheros de cada proyecto con los de su almacén: con otro, se niega a seguir con lo que ya hay instalado
-export function pnpmDirs(home = os.homedir()): string[] {
-  const data = process.platform === "darwin" ? path.join(home, "Library", "pnpm") : path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "pnpm");
-  const cache = process.platform === "darwin" ? path.join(home, "Library", "Caches", "pnpm") : path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "pnpm");
-  return [path.join(process.env.PNPM_HOME || data, "store"), path.join(data, "store"), cache];
-}
-
 export function sandboxCacheDir(home = os.homedir()): string {
   return process.platform === "darwin" ? path.join(home, "Library", "Caches", "vipcode") : path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "vipcode");
 }
@@ -169,8 +162,9 @@ export function sandboxPolicy(settings: SandboxSettings, projectRoot: string, tm
   return {
     root,
     network: settings.network,
-    // Las de fuera, solo si existen: en el sitio de una que no existe, un comando podría crear un enlace a cualquier otra
-    writable: unique([root, ...gitDirs, cache, ...[...pnpmDirs(home).map(realPath), ...extra].filter((dir) => fs.existsSync(dir))]),
+    // Las de fuera, solo si existen: en el sitio de una que no existe, un comando podría crear un enlace a cualquier otra. El
+    // almacén de pnpm no está: sus ficheros son los mismos que usan tus otros proyectos, y los ejecutan sin aislar
+    writable: unique([root, ...gitDirs, cache, ...extra.filter((dir) => fs.existsSync(dir))]),
     hidden: unique([...hidden, ...data]),
     locked: unique(locked),
     gitDirs,
