@@ -466,7 +466,8 @@ export class Agent {
       bashTimeoutMs: this.deps.config.bashTimeoutMs,
       signal,
       ask: (request) => this.deps.ask(request, agent),
-      readTimes: this.readTimes,
+      // Lo ya leído no se vuelve a preguntar; a un subagente que no puede leer claves tampoco le valen las que dejaste leer a otro
+      readTimes: depth > 0 && agent.permission?.secrets === "deny" ? new Map() : this.readTimes,
     };
     if (lsp && lsp.enabled()) {
       ctx.diagnostics = (file, all) => lsp.report(file, all);
@@ -1366,9 +1367,10 @@ export class Agent {
     this.events.onNotice?.(parts.join(" "));
   }
 
-  // Un subagente trabaja con su propio historial y devuelve solo su informe final
-  async runSubagent(type: string, prompt: string, description: string, parent: AgentDefinition, signal?: AbortSignal): Promise<string> {
-    let sub = subagents(this.deps.agents).find((agent) => agent.name === agentName(type));
+  // Un subagente trabaja con su propio historial y devuelve solo su informe final. «type»: su nombre, o uno propio de vipcode
+  // que no está entre los que se pueden configurar (el de /review)
+  async runSubagent(type: string | AgentDefinition, prompt: string, description: string, parent: AgentDefinition, signal?: AbortSignal): Promise<string> {
+    let sub = typeof type === "string" ? subagents(this.deps.agents).find((agent) => agent.name === agentName(type)) : type;
     if (!sub) {
       sub = subagents(this.deps.agents).find((agent) => agent.name === "ayudante");
     }
