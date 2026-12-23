@@ -4,6 +4,14 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Un mapa del proyecto para el agente.** Los modelos pequeños gastan muchas peticiones (y cada una cuenta en el cupo gratis) abriendo carpetas y ficheros hasta dar con lo que buscan. Ahora el agente puede pedir un mapa: los ficheros de código más importantes, con sus funciones y clases y en qué línea están, en unos 1.500 tokens como mucho. Vale para todo el proyecto, una carpeta o un solo fichero, y entiende TypeScript, JavaScript, Python, Java, C#, Kotlin, Swift, Go, Rust, PHP, Ruby, C y C++. Se hace en tu ordenador al pedirlo, respeta los `.gitignore`, no sale de la carpeta y no incluye los ficheros que suelen guardar claves.
+
+### Corregido
+
+- **Un proyecto con un `.gitignore` que no es un fichero normal ya no cuelga vipcode.** Si era un enlace a un dispositivo como `/dev/zero` o una tubería, vipcode se quedaba leyéndolo para siempre al sugerir rutas con `@`, y podía llenar la memoria. Ahora solo lo lee si es un fichero normal y pequeño.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad
