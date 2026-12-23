@@ -392,6 +392,13 @@ test("un repositorio normal no pregunta en cada git status", async () => {
   git(parent, "submodule", "--quiet", "add", url, "lib");
   assert.equal(await gitRisk(parent), null);
   assert.equal(await gitRisk(path.join(parent, "lib")), null);
+  // Un worktree del submódulo: git no usa ahí el core.worktree del submódulo, pero sí el que sea solo suyo
+  const branch = path.join(shared.dir, `worktree${++count}`);
+  git(path.join(parent, "lib"), "worktree", "add", "-q", branch);
+  assert.equal(await gitRisk(branch), null);
+  git(branch, "config", "extensions.worktreeConfig", "true");
+  git(branch, "config", "--worktree", "core.worktree", slash(clean));
+  assert.equal(await gitRisk(branch), "core.worktree");
 });
 
 test("seguridad: ni la propia comprobación ni las instantáneas ejecutan hooks o se conectan", async () => {
@@ -442,6 +449,12 @@ test("seguridad: lo que hace que git escriba donde diga el repositorio al conect
 const pipe = (file) => (fs.rmSync(file, { force: true }), execFileSync("mkfifo", [file]));
 const huge = (file) => (fs.closeSync(fs.openSync(file, "a")), fs.truncateSync(file, 17 * 1024 * 1024));
 const link = (target) => (file) => (fs.rmSync(file, { recursive: true, force: true }), fs.symlinkSync(target, file, "junction"));
+
+test("seguridad: una configuración de git enorme se pregunta sin mirarla opción por opción", async () => {
+  const dir = repo();
+  fs.appendFileSync(path.join(dir, ".git", "config"), `[branch "x"]\n${"\tmerge = refs/heads/x\n".repeat(200_000)}`);
+  assert.match(await gitRisk(dir), /config ocupa demasiado/);
+});
 
 test("seguridad: un .git con tuberías, enlaces o ficheros enormes se pregunta sin que git llegue a leerlo", async () => {
   const other = repo();

@@ -104,7 +104,9 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   if (lists.some((list) => list.code !== 0)) {
     return t("no se puede leer su configuración");
   }
-  const entries = lists.flatMap((list) => list.stdout.split("\0").filter(Boolean)).map(parseEntry);
+  // En un worktree, git no hace caso al core.worktree de la configuración común (la del submódulo del que sale, por ejemplo)
+  const linked = fs.existsSync(path.join(gitDir, "commondir"));
+  const entries = lists.flatMap((list) => list.stdout.split("\0").filter(Boolean).map(parseEntry).filter((entry) => !(linked && list === local && entry.text.startsWith("core.worktree="))));
   // Antes que nada que pueda pedir lo que falta (con sparse-checkout, hasta la lista de ficheros)
   if (entries.some((entry) => PARTIAL.test(entry.text))) {
     return t("es un clon parcial, que se conecta al mirarlo");

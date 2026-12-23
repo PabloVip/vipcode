@@ -13,6 +13,8 @@ import { showLine } from "./sanitize.js";
 // Lo que puede ocupar un fichero que git lee entero, y uno que solo dice dónde está otra cosa
 export const MAX_GIT_FILE = 16 * 1024 * 1024;
 const MAX_POINTER = 1024 * 1024;
+// La configuración se mira opción por opción. Una con miles de ramas no llega a 1 MB
+const MAX_CONFIG = 4 * 1024 * 1024;
 const MAX_ENTRIES = 100_000;
 // Objetos sueltos: solo se mira qué son, y en un repositorio sin compactar puede haber muchos
 const MAX_LOOSE = 200_000;
@@ -198,7 +200,7 @@ function oddEntries(dir: string, budget: Budget, options: { big?: RegExp; links?
       if (!entry.isSocket() && !options.links?.test(listed.name)) {
         return said(file, entry.isSymbolicLink() ? t("es un enlace") : t("no es un fichero normal"));
       }
-    } else if (!options.big?.test(listed.name) && (kind(file)?.size ?? 0) > MAX_GIT_FILE) {
+    } else if (!options.big?.test(listed.name) && (kind(file)?.size ?? 0) > (/^config(\.worktree)?$/i.test(listed.name) ? MAX_CONFIG : MAX_GIT_FILE)) {
       return said(file, t("ocupa demasiado"));
     }
   }
