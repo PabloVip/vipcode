@@ -152,15 +152,28 @@ export function isInternalAddress(address: string): boolean {
     return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
   }
   if (net.isIPv6(ip)) {
-    if (ip === "::1" || ip === "::") {
-      return true;
+    const words = ipv6Words(ip);
+    // Una IPv4 metida en una IPv6 lleva al mismo sitio: ::ffff:127.0.0.1 (que también se escribe ::ffff:7f00:1), ::127.0.0.1,
+    // la de NAT64 (64:ff9b::) y la de 6to4 (2002:). Con :: y ::1 sale 0.0.0.x, que también es este ordenador
+    const start = words.slice(0, 5).every((word) => word === 0) && (words[5] === 0 || words[5] === 0xffff);
+    const nat64 = words[0] === 0x64 && words[1] === 0xff9b;
+    if (start || nat64 || words[0] === 0x2002) {
+      const [high, low] = words[0] === 0x2002 ? words.slice(1, 3) : words.slice(6);
+      return isInternalAddress([high >> 8, high & 255, low >> 8, low & 255].join("."));
     }
-    if (ip.startsWith("::ffff:")) {
-      return isInternalAddress(ip.slice(7));
-    }
-    return /^(fc|fd|fe[89ab])/.test(ip);
+    // fc00::/7 (redes privadas), fe80::/10 (la red de al lado) y fec0::/10 (privadas, de las antiguas)
+    return (words[0] & 0xfe00) === 0xfc00 || (words[0] & 0xff80) === 0xfe80;
   }
   return false;
+}
+
+// Los ocho números de una IPv6, la escriban como la escriban
+function ipv6Words(ip: string): number[] {
+  const [head, tail] = new URL(`http://[${ip.replace(/%.*$/, "")}]/`).hostname.slice(1, -1).split("::");
+  const numbers = (text = "") => (text === "" ? [] : text.split(":").map((word) => Number.parseInt(word, 16)));
+  const first = numbers(head);
+  const last = numbers(tail);
+  return [...first, ...new Array(8 - first.length - last.length).fill(0), ...last];
 }
 
 // ¿Esta dirección lleva a tu ordenador o a tu red? (también si es un nombre que apunta a una IP interna)

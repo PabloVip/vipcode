@@ -14,6 +14,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Las instantáneas de `/undo` ya no lanzan git dentro de los repositorios que haya en el proyecto.** Se hacen solas en cada mensaje, y la configuración de uno de esos repositorios podía ejecutar programas. `/undo` funciona igual que antes.
 - **Las opciones de git que escriben ficheros o ejecutan programas se preguntan se escriban como se escriban.** Con comillas o barras por medio no se reconocían, y el comando se aprobaba solo.
 - **Un proyecto ya no puede dejar tu ordenador sin memoria con solo abrirlo.** Si su `.gitignore` era un enlace a un dispositivo que no se acaba nunca, como `/dev/zero`, vipcode lo leía sin parar. Ahora los ficheros que trae un proyecto solo se leen si son ficheros normales, y una tubería con el nombre de `AGENTS.md` o de un comando tampoco lo deja colgado.
+- **Un proyecto ya no puede dejar tu ordenador sin memoria con solo abrirlo.** Si su `.gitignore` era un enlace a un dispositivo que no se acaba nunca, como `/dev/zero`, vipcode lo leía sin parar. Ahora los ficheros que trae un proyecto solo se leen si son ficheros normales, y una tubería con el nombre de `AGENTS.md`, de un comando o de un fichero que lea o escriba el agente tampoco lo deja colgado.
+- **`webfetch` reconoce tu ordenador y tu red también en las direcciones IPv6 que llevan dentro una IPv4.** Una como `http://[::ffff:127.0.0.1]/` se preguntaba como si fuera de internet, y con `webfetch` en `allow` no se preguntaba.
 
 ### Añadido
 
@@ -45,6 +47,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Windows sin Git Bash: los hooks reciben lo que les toca.** En PowerShell, `"$VIPCODE_FILE"` (como en los ejemplos del README) llegaba vacío, `$input` no traía nada y las tildes de la entrada podían llegar estropeadas. Los errores de PowerShell se leen bien también cuando se mezclan con los de otro programa, o en `!comando`.
 - **Windows: con `VIPCODE_SHELL=cmd`, los comandos con comillas funcionan** y lo que escriben sale con sus tildes.
 - **Los avisos ya se notan en Windows Terminal, en VS Code y en las terminales de GNOME.** En Windows Terminal y en las de GNOME, vipcode pedía una notificación que ignoran sin decir nada, así que no te enterabas ni con un pitido. Ahora ahí suena siempre el pitido y, si tu versión enseña notificaciones (Windows Terminal, desde la 1.26 y activándolas en tu perfil), también sale. En VS Code sale su propia notificación, en Warp la suya, y dentro de zellij el pitido.
+- **Cancelar justo cuando vipcode iba a esperar a un modelo en pausa funciona a la primera.** Antes podía quedarse esperando a que volviera.
 - **En `/favoritos`, el espacio marca siempre.** Si lo pulsabas enseguida después de escribir el filtro, en un ordenador cargado o por SSH, se tomaba como parte del filtro y no marcaba nada.
 
 ## [0.6.0] - 2026-12-17

@@ -148,6 +148,9 @@ export const writeFile: Tool = {
       return { output: pdfError, isError: true };
     }
     const exists = fs.existsSync(file);
+    if (exists && !fs.statSync(file).isFile()) {
+      return notRegular(args.path);
+    }
     const before = exists ? fs.readFileSync(file) : null;
     // Un binario se sustituye entero (old es null)
     const old = before ? decodeText(before) : null;
@@ -438,12 +441,20 @@ interface TextEdit {
   replace_all?: unknown;
 }
 
+// Leer una tubería o un dispositivo antes de escribir dejaría vipcode esperando para siempre
+function notRegular(name: unknown): ToolOutput {
+  return { output: `Error: ${name} no es un fichero normal (es una carpeta, una tubería o un dispositivo): no se puede escribir en él.`, isError: true };
+}
+
 // Lo común de edit_file y multi_edit: aplica los cambios en orden, cada uno sobre el resultado del anterior, y escribe el
 // fichero con una sola pregunta. Si uno no encaja no se escribe nada («multi»: el error dice qué cambio de la lista falló)
 async function applyEdits(ctx: ToolContext, pathArg: unknown, edits: TextEdit[], multi: boolean): Promise<ToolOutput> {
   const file = resolvePath(ctx.root, pathArg as string | undefined, { write: true });
   if (!fs.existsSync(file)) {
     return { output: `Error: ${pathArg} no existe. Para crear un fichero usa write_file.`, isError: true };
+  }
+  if (!fs.statSync(file).isFile()) {
+    return notRegular(pathArg);
   }
   const pdfError = pdfWriteError(file, rel(ctx.root, file));
   if (pdfError) {

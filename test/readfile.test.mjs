@@ -56,6 +56,10 @@ test("ficheros del proyecto: un .gitignore que es un enlace no se lee", { skip: 
 
 // Leer una tubería para el hilo entero, así que cada cosa va en su proceso, con un tiempo máximo
 const dist = (name) => JSON.stringify(pathToFileURL(path.resolve("dist", name)).href);
+const tool = (root, name, args) =>
+  `const { CORE_TOOLS, runTool } = await import(${dist("tools.js")});
+  const result = await runTool(CORE_TOOLS, "${name}", ${JSON.stringify(JSON.stringify(args))}, { root: ${root}, readTimes: new Map(), ask: async () => ({ allow: true }) }, false);
+  if (!/no es un fichero normal/.test(result.output)) throw new Error(result.output)`;
 const cases = {
   "el .gitignore": { pipe: ".gitignore", code: (root) => `await (await import(${dist("filelist.js")})).scanFiles(${root})` },
   "un comando .md": { pipe: "ordenes/a.md", code: (root) => `(await import(${dist("frontmatter.js")})).readMarkdownDir([${root} + "/ordenes"], ${root})` },
@@ -65,10 +69,10 @@ const cases = {
     files: { "sub/.git": "gitdir: ../fuera\n" },
     code: (root) => `(await import(${dist("sandbox-policy.js")})).gitDirsOf(${root} + "/sub")`,
   },
-  "un fichero que pide el modelo": {
-    pipe: "a.txt",
-    code: (root) => `await (await import(${dist("tools.js")})).CORE_TOOLS.find((tool) => tool.name === "read_file").run({ path: "a.txt" }, { root: ${root}, ask: async () => ({ allow: true }), readFiles: new Map() })`,
-  },
+  "un fichero que lee el modelo": { pipe: "a.txt", code: (root) => tool(root, "read_file", { path: "a.txt" }) },
+  "una imagen que lee el modelo": { pipe: "a.png", code: (root) => tool(root, "read_file", { path: "a.png" }) },
+  "un fichero que escribe el modelo": { pipe: "a.txt", code: (root) => tool(root, "write_file", { path: "a.txt", content: "x" }) },
+  "un fichero que edita el modelo": { pipe: "a.txt", code: (root) => tool(root, "edit_file", { path: "a.txt", old_string: "a", new_string: "b" }) },
 };
 for (const [name, { pipe, files = {}, code }] of Object.entries(cases)) {
   test(`ficheros del proyecto: una tubería en lugar de ${name} no deja vipcode colgado`, { skip: windows }, () => {

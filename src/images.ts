@@ -28,6 +28,9 @@ export function imageMime(file: string): string {
 // Convierte un fichero de imagen en data URL (data:image/png;base64,...)
 export function toDataUrl(file: string): string {
   const stat = fs.statSync(file);
+  if (!stat.isFile()) {
+    throw new Error(`${path.basename(file)} no es un fichero normal: no se lee`);
+  }
   if (stat.size > MAX_IMAGE_BYTES) {
     throw new Error(`La imagen ${path.basename(file)} ocupa más de 8 MB`);
   }

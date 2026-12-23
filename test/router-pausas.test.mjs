@@ -400,3 +400,13 @@ test("cupo: un modelo que siempre falla no se come el de su proveedor (simulaci�
   assert.ok(odd <= 8, `fallos: ${odd}`);
   assert.equal(changed, 0);
 });
+
+test("pausas: si ya se había cancelado, no espera a que vuelva ningún modelo", async () => {
+  const provider = { name: "p", baseURL: "http://127.0.0.1:9/v1", apiKey: "x", models: [{ id: "m", context: 100000 }] };
+  const router = new Router({ firstResponseMs: 1000, maxWaitMs: 90000, providers: [provider] }, [provider]);
+  router.cooldowns["p/m"] = Date.now() + 5000;
+  const cancelled = AbortSignal.abort();
+  const started = Date.now();
+  await assert.rejects(router.chat({ messages: [{ role: "user", content: "hola" }] }, cancelled, {}), /aborted/);
+  assert.ok(Date.now() - started < 2000, `ha esperado ${Date.now() - started} ms`);
+});

@@ -72,13 +72,20 @@ function nextUtcMidnight(): number {
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    if (signal) {
-      signal.addEventListener("abort", () => {
-        clearTimeout(timer);
-        reject(new Error("aborted"));
-      });
+    // El aviso de «abort» solo llega una vez: si ya se había cancelado, no volvería a llegar
+    if (signal?.aborted) {
+      reject(new Error("aborted"));
+      return;
     }
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", cancel, { once: true });
   });
 }
 
