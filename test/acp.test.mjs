@@ -1,5 +1,6 @@
 // vipcode acp: un editor de mentira (test/helpers/acp-client.mjs) contra el servidor de IA de mentira
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, test } from "node:test";
@@ -536,6 +537,24 @@ test("acp: agentes, modelos y comandos / desde el editor", async (t) => {
   await ed.prompt(sessionId, "/usr/bin no es un comando");
   assert.equal(lastUserText(mock.chats().at(-1).body), "/usr/bin no es un comando");
   assert.doesNotMatch(ed.said(sessionId), /\x1b/);
+});
+
+test("acp: /review revisa los cambios desde el editor, sin tocar nada, y luego se puede pedir que los arregle", { skip: spawnSync("git", ["--version"]).status !== 0 && "sin git" }, async (t) => {
+  const finding = "### GRAVE suma.js:1\nCódigo: export const suma = (a, b) => a - b;\nQué pasa: Resta en vez de sumar.\nFalla con: suma(1, 1) devuelve 0.";
+  const { ws, mock, ed } = await scene(t, { files: { "suma.js": "export const suma = (a, b) => a + b;\n" }, replies: [{ text: finding }] });
+  const git = (...args) => assert.equal(spawnSync("git", ["-c", "user.name=Pruebas", "-c", "user.email=pruebas@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: ws.proj }).status, 0);
+  git("init", "-q");
+  git("add", "suma.js");
+  git("commit", "-q", "-m", "Primero");
+  const broken = "export const suma = (a, b) => a - b;\n";
+  fs.writeFileSync(path.join(ws.proj, "suma.js"), broken);
+  const { sessionId } = await ed.open();
+  assert.deepEqual(await ed.prompt(sessionId, "/review"), { stopReason: "end_turn" });
+  assert.match(ed.said(sessionId), /suma\.js:1[\s\S]*Resta en vez de sumar/);
+  assert.ok(!mock.chats()[0].body.tools.some((tool) => /write|edit|bash/.test(tool.function.name)), "el revisor solo lee");
+  assert.equal(fs.readFileSync(path.join(ws.proj, "suma.js"), "utf8"), broken);
+  await ed.prompt(sessionId, "arregla el 1");
+  assert.match(JSON.stringify(mock.chats().at(-1).body.messages), /Resta en vez de sumar/, "el agente sabe qué se encontró");
 });
 
 test("acp: los avisos y las tareas van como los entienda el editor, y se dice por qué se ha quedado a medias", async (t) => {

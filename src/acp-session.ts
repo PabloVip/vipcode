@@ -61,7 +61,7 @@ const TRUST_NOTICE = "No estoy usando la configuración que trae esta carpeta";
 // los hace el propio editor (empezar, abrir y borrar conversaciones)
 const EDITOR_COMMANDS = new Set([
   "models", "model", "favoritos", "providers", "agents", "agent", "planear", "programar", "profe", "limites", "procesos", "doctor", "undo", "redo", "diff",
-  "todos", "skills", "compact", "usage", "mcp", "lsp", "reset-limits", "config", "hooks",
+  "todos", "skills", "review", "compact", "usage", "mcp", "lsp", "reset-limits", "config", "hooks",
 ]);
 const TERMINAL_COMMANDS = new Set([
   ...BUILTIN_COMMANDS.map((command) => command.name).filter((name) => !EDITOR_COMMANDS.has(name)),
