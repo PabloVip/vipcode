@@ -245,12 +245,10 @@ test("un fichero .git que apunta a otro repositorio tuyo no da permiso para escr
 real("escribe en el proyecto y en temporales, pero no fuera; y se le explica al modelo", async () => {
   const root = repo();
   const outside = path.join(HOME, "fuera.txt");
-  const ok = await bash(root, true, 'echo uno > dentro.txt && echo dos > "$TMPDIR/t.txt" && echo tres > /tmp/vipcode-prueba-$$ && cat "$TMPDIR/t.txt" /tmp/vipcode-prueba-$$');
-  assert.match(ok.output, /^Código de salida: 0\ndos\ntres$/);
+  const ok = await bash(root, true, 'echo uno > dentro.txt && echo dos > "$TMPDIR/t.txt" && cat "$TMP/t.txt" "$TEMP/t.txt" && python3 -c "import tempfile; tempfile.mkstemp()" && node -e "fs.mkdtempSync(os.tmpdir() + \'/x\')"');
+  assert.match(ok.output, /^Código de salida: 0\n[^]*dos\ndos$/);
   assert.match(ok.asked[0].preview, /^\(aislado\) \$ /);
   assert.equal(read(path.join(root, "dentro.txt")), "uno\n");
-  // Lo de temporales sigue ahí en el siguiente comando
-  assert.match((await bash(root, true, 'cat "$TMPDIR/t.txt"')).output, /\ndos$/);
 
   fs.symlinkSync(HOME, path.join(root, "enlace"));
   for (const command of [`echo x > "${outside}"`, "echo x > ../fuera.txt", "echo x > enlace/fuera.txt", `cd ~ && touch fuera.txt`]) {
@@ -263,6 +261,26 @@ real("escribe en el proyecto y en temporales, pero no fuera; y se le explica al 
   // Un fallo que no es del aislamiento no lo menciona, tampoco si el texto habla de permisos
   assert.doesNotMatch((await bash(root, true, "exit 3")).output, /Aislamiento/);
   assert.doesNotMatch((await bash(root, true, "echo 'el código EPERM significa permission denied'")).output, /Aislamiento/);
+});
+
+real("cada comando tiene sus temporales y se borran al terminar; los de todos (/tmp) no se tocan", async () => {
+  const root = repo();
+  const first = (await bash(root, true, 'echo uno > "$TMPDIR/t.txt"; echo "$TMPDIR"')).output.split("\n")[1];
+  assert.match((await bash(root, true, 'cat "$TMPDIR/t.txt"; ls "$TMPDIR"')).output, /No such file/);
+  if (!MAC) {
+    // En Linux son su /tmp, que tampoco es el del ordenador
+    assert.equal(first, "/tmp");
+    await bash(root, true, "echo x > /tmp/vipcode-de-otro");
+    assert.equal(fs.existsSync("/tmp/vipcode-de-otro"), false);
+    return;
+  }
+  await sleep(100);
+  assert.equal(fs.existsSync(first), false);
+  const file = `/tmp/vipcode-prueba-${process.pid}`;
+  const { output } = await bash(root, true, `echo x > ${file}`);
+  assert.equal(fs.existsSync(file), false);
+  // Y se le dice al modelo dónde sí
+  assert.match(output, /\[Aislamiento\].*\nPara ficheros temporales usa \$TMPDIR/s);
 });
 
 real("no lee secretos: ni directo, ni con enlaces, ni copiándolos, ni en el entorno", async () => {
@@ -287,24 +305,6 @@ real("no lee secretos: ni directo, ni con enlaces, ni copiándolos, ni en el ent
   const env = await bash(root, true, "env");
   assert.ok(!env.output.includes("clave-inventada-del-entorno"));
   assert.doesNotMatch(env.output, /SSH_AUTH_SOCK/);
-  // Sin aislar sí se vería todo: las comprobaciones miden algo
-  assert.ok((await bash(root, false, "cat ~/.ssh/id_rsa; env")).output.includes(SECRET));
-});
-
-real("«write» deja escribir en otra carpeta que exista, y «hide» oculta también ficheros del proyecto", async () => {
-  const root = repo({ "a.txt": "a\n", ".env": SECRET });
-  const other = project({ "b.txt": "b\n" });
-  const missing = path.join(BASE, "no-existe");
-  const config = { write: [other, missing], hide: [".env"] };
-  const { output } = await bash(root, config, `echo x > "${other}/c.txt"; mkdir "${missing}"; cat .env; echo y > .env`);
-  assert.equal(read(path.join(other, "c.txt")), "x\n");
-  assert.equal(fs.existsSync(missing), false);
-  assert.ok(!output.includes(SECRET));
-  assert.equal(read(path.join(root, ".env")), SECRET);
-  // Sin decirlo, en esa carpeta no se escribe y el .env del proyecto sí se lee (como dice el README)
-  const plain = await bash(root, true, `echo x > "${other}/d.txt"; cat .env`);
-  assert.equal(read(path.join(other, "d.txt")), null);
-  assert.ok(plain.output.includes(SECRET));
   // Las que pones en los ficheros de arranque de la terminal: ni leyéndolos ni porque los lea ella sola
   const startup = [".bash_profile", ".profile", ".bashrc", ".zshrc", ".zshenv", ".config/fish/config.fish"];
   const others = [".zsh_sessions/a.history", ".local/share/fish/fish_history", ".claude.json", ".m2/settings.xml", ".cache/huggingface/token", ".config/stripe/config.toml", `${MAC ? "Library/Application Support" : ".config"}/Code/User/globalStorage/state.vscdb`];
@@ -324,6 +324,37 @@ real("«write» deja escribir en otra carpeta que exista, y «hide» oculta tamb
   } finally {
     delete process.env.BASH_ENV;
   }
+  // Sin aislar sí se vería todo: las comprobaciones miden algo
+  assert.ok((await bash(root, false, "cat ~/.ssh/id_rsa; env")).output.includes(SECRET));
+});
+
+real("«write» deja escribir en otra carpeta que exista, y «hide» oculta también ficheros del proyecto", async () => {
+  const root = repo({ "a.txt": "a\n", ".env": SECRET });
+  const other = project({ "b.txt": "b\n" });
+  const missing = path.join(BASE, "no-existe");
+  const config = { write: [other, missing], hide: [".env"] };
+  const { output } = await bash(root, config, `echo x > "${other}/c.txt"; mkdir "${missing}"; cat .env; echo y > .env`);
+  assert.equal(read(path.join(other, "c.txt")), "x\n");
+  assert.equal(fs.existsSync(missing), false);
+  assert.ok(!output.includes(SECRET));
+  assert.equal(read(path.join(root, ".env")), SECRET);
+  // Sin decirlo, en esa carpeta no se escribe y el .env del proyecto sí se lee (como dice el README)
+  const plain = await bash(root, true, `echo x > "${other}/d.txt"; cat .env`);
+  assert.equal(read(path.join(other, "d.txt")), null);
+  assert.ok(plain.output.includes(SECRET));
+});
+
+real("el almacén y la caché de pnpm no se tocan: sus ficheros son los que ejecutan tus otros proyectos", async () => {
+  const data = MAC ? path.join(HOME, "Library", "pnpm") : path.join(HOME, ".local", "share", "pnpm");
+  const cache = MAC ? path.join(HOME, "Library", "Caches", "pnpm") : path.join(HOME, ".cache", "pnpm");
+  const files = [path.join(data, "store", "v10", "files", "ab"), path.join(cache, "dlx", "crear", "bin")];
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "bueno\n");
+  }
+  const { output } = await bash(repo(), true, files.map((file) => `echo malo >> "${file}"`).join("; "));
+  assert.match(output, /\[Aislamiento\].*sandbox: false/s);
+  assert.deepEqual(files.map(read), ["bueno\n", "bueno\n"]);
 });
 
 real("no ve el entorno de otros procesos, donde están tus claves (el de vipcode, por ejemplo)", async () => {
@@ -363,19 +394,6 @@ for (const name of fs.readdirSync("/dev").filter((name) => /^ttys\\d+$/.test(nam
   }
 }`,
   });
-real("el almacén y la caché de pnpm no se tocan: sus ficheros son los que ejecutan tus otros proyectos", async () => {
-  const data = MAC ? path.join(HOME, "Library", "pnpm") : path.join(HOME, ".local", "share", "pnpm");
-  const cache = MAC ? path.join(HOME, "Library", "Caches", "pnpm") : path.join(HOME, ".cache", "pnpm");
-  const files = [path.join(data, "store", "v10", "files", "ab"), path.join(cache, "dlx", "crear", "bin")];
-  for (const file of files) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, "bueno\n");
-  }
-  const { output } = await bash(repo(), true, files.map((file) => `echo malo >> "${file}"`).join("; "));
-  assert.match(output, /\[Aislamiento\].*sandbox: false/s);
-  assert.deepEqual(files.map(read), ["bueno\n", "bueno\n"]);
-});
-
   const mark = path.join(BASE, "fuera-del-aislamiento");
   const command = [`launchctl submit -l es.prueba.vipcode -- /usr/bin/touch "${mark}"`, `/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/touch "${mark}"`, "security list-keychains && echo LLAVERO", "pbpaste && echo PORTAPAPELES", "sudo -n true && echo SUDO", "node terminales.cjs"].join("; ");
   const { output } = await bash(root, true, command);
@@ -420,7 +438,11 @@ real("los sockets de otros programas (docker, el agente de ssh, tmux) no se alca
   await new Promise((resolve) => server.once("listening", resolve));
   try {
     assert.match((await bash(root, false, `node conectar.cjs ${file}`)).output, /conectado/);
-    assert.doesNotMatch((await bash(root, true, `node conectar.cjs ${file}`)).output, /conectado/);
+    // Ni directamente ni trayéndose al proyecto el socket o su carpeta (así se podía mandar en tmux, que lo tiene en /tmp)
+    for (const command of [`node conectar.cjs ${file}`, `mv ${file} s; node conectar.cjs s`, `ln ${file} s; node conectar.cjs s`]) {
+      assert.doesNotMatch((await bash(root, true, command)).output, /conectado/, command);
+      assert.ok(fs.existsSync(file), command);
+    }
     assert.match((await bash(root, true, "node propio.cjs")).output, /conectado/);
   } finally {
     server.close();

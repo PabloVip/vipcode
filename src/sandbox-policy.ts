@@ -24,7 +24,7 @@ export interface SandboxPolicy {
   locked: string[];
   // Las carpetas internas de git en las que se puede escribir (para git commit)
   gitDirs: string[];
-  // Carpeta de temporales de esta sesión, solo para los comandos aislados
+  // Carpeta de temporales de este comando
   tmp: string;
   // Caché de npm, pip, cargo… de los comandos aislados
   cache: string;
@@ -73,14 +73,14 @@ const SECRETS = [
   ".cache/huggingface/stored_tokens",
   // Lo que has escrito en las terminales
   ".bash_history",
+  ".bash_sessions",
   ".zsh_history",
-  ".python_history",
   ".zsh_sessions",
   ".local/share/fish",
+  ".python_history",
   ".node_repl_history",
   ".psql_history",
   ".mysql_history",
-  // Las cuentas de otros agentes
   ".sqlite_history",
   ".rediscli_history",
   ".irb_history",
@@ -95,8 +95,9 @@ const SECRETS = [
   ".zshrc",
   ".zlogin",
   ".config/fish",
-  ".claude/.credentials.json",
+  // Las cuentas de otros agentes
   ".claude.json",
+  ".claude/.credentials.json",
   ".codex/auth.json",
   ".gemini/oauth_creds.json",
   ".local/share/opencode/auth.json",
@@ -186,10 +187,10 @@ export function sandboxPolicy(settings: SandboxSettings, projectRoot: string, tm
   const extra = settings.write.map((entry) => realPath(expand(entry, root)));
   const secrets = [...SECRETS, ...(process.platform === "darwin" ? SECRETS_MAC : SECRETS_LINUX)].map((name) => path.join(home, name));
   const variables = SECRET_VARS.flatMap((name) => (process.env[name] || "").split(path.delimiter)).filter((value) => path.isAbsolute(value));
-  // Cada una como se escribe y con los enlaces seguidos: ~/.ssh puede ser un enlace a otro disco
   if (process.env.ZDOTDIR && path.isAbsolute(process.env.ZDOTDIR)) {
     variables.push(...[".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zsh_history", ".zsh_sessions"].map((name) => path.join(process.env.ZDOTDIR!, name)));
   }
+  // Cada una como se escribe y con los enlaces seguidos: ~/.ssh puede ser un enlace a otro disco
   const hidden = unique([...secrets, ...variables, ...settings.hide.map((entry) => expand(entry, root))].flatMap((file) => [file, realPath(file)])).filter((file) => !isInside(root, file));
   const data = unique([HOME_DIR, realPath(HOME_DIR)]);
   const locked = [
@@ -228,9 +229,9 @@ export function parentsOf(files: string[]): string[] {
 // Con lo que se habla con programas que están fuera del aislamiento (el agente de ssh, el escritorio, tmux…): sus sockets no
 // se alcanzan, y sin la variable los programas lo dicen claro en vez de intentarlo
 const OUTSIDE_VARS = /^(SSH_AUTH_SOCK|SSH_AGENT_PID|GPG_AGENT_INFO|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|TMUX|TMUX_PANE|STY|DOCKER_HOST|WSL_INTEROP|npm_config_cache)$/i;
-
 // Con estas, una terminal lee un fichero tuyo al arrancar aunque no se le pida
 const STARTUP_VARS = /^(BASH_ENV|ENV|ZDOTDIR)$/;
+
 // El entorno de un comando aislado: sin tus claves, con sus temporales y con cachés aparte. Las cachés de siempre no se
 // comparten porque lo que se guarda en ellas se ejecuta después sin aislar (npx, los crates de cargo…)
 export function sandboxEnv(env: Record<string, string | undefined>, policy: SandboxPolicy, tmp: string): Record<string, string> {
@@ -250,6 +251,8 @@ export function sandboxEnv(env: Record<string, string | undefined>, policy: Sand
   Object.assign(clean, {
     VIPCODE_SANDBOX: "1",
     TMPDIR: tmp,
+    TMP: tmp,
+    TEMP: tmp,
     npm_config_cache: cache("npm"),
     PIP_CACHE_DIR: cache("pip"),
     UV_CACHE_DIR: cache("uv"),

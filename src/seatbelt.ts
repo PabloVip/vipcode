@@ -95,7 +95,7 @@ export function seatbeltArgs(policy: SandboxPolicy): string[] {
     policy.network === true ? NETWORK : policy.network === "local" ? LOCAL_NETWORK : "",
     // Sockets de Unix: solo los que se crean aquí
     `(allow system-socket (socket-domain AF_UNIX))\n(allow network-outbound network-bind network-inbound\n${each("subpath", [policy.root, policy.tmp])})`,
-    `\n; Escribir\n(allow file-write*\n  (subpath "/private/tmp")\n${each("subpath", [...policy.writable, policy.tmp])})`,
+    `\n; Escribir\n(allow file-write*\n${each("subpath", [...policy.writable, policy.tmp])})`,
     // Lo que git ejecuta: los hooks y la configuración de cualquier repositorio del proyecto, los de sus submódulos y worktrees, y
     // el propio .git, que no se puede crear, mover ni cambiar por otro
     `\n; Lo que se ejecutaría después sin aislar\n(deny file-write*\n${each("subpath", policy.locked)}

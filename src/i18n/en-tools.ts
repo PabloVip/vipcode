@@ -222,6 +222,7 @@ export const TOOLS: Record<string, string> = {
   "(aislado) ": "(isolated) ",
   "[Aislamiento] El comando ha creado {0}, con lo que git ejecutaría programas: se ha borrado.": "[Sandbox] The command created {0}, which would make git run programs: it was deleted.",
   " y ": " and ",
+  "Para ficheros temporales usa $TMPDIR (/tmp no vale): cada comando tiene el suyo y se borra al terminar.": "For temporary files use $TMPDIR (/tmp won't work): each command has its own and it's deleted when it ends.",
   "[Aislamiento] Parece que ha fallado porque los comandos van aislados: escriben solo en el proyecto y en temporales, no leen secretos (~/.ssh, ~/.npmrc…), no cambian .git/config ni los hooks y van {0}. No lo repitas igual: hazlo sin salir de ahí o, si hace falta de verdad, repítelo con sandbox: false y se le preguntará al usuario.": "[Sandbox] It seems to have failed because commands run isolated: they only write to the project and temporary folders, can't read secrets (~/.ssh, ~/.npmrc…), can't change .git/config or hooks, and run {0}. Don't repeat it as is: do it without leaving the sandbox or, if really needed, repeat it with sandbox: false and the user will be asked.",
   "Los comandos van aislados: solo escriben en el proyecto y en temporales. false: fuera del aislamiento, preguntando al usuario; solo si aislado ha fallado por eso": "Commands run isolated: they only write to the project and temporary folders. false: outside the sandbox, asking the user; only if it failed isolated because of that",
   // src/shell.ts
