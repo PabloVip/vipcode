@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **vipcode lee PDF.** Enunciados, apuntes, documentación: adjúntalos con `@enunciado.pdf` o deja que el agente los abra. Antes decía que eran ficheros binarios. Recibe el texto por páginas (las que caben de una vez, y sabe pedir las siguientes), con sus tildes también en los PDF de LaTeX que las guardan sueltas y con las tablas separadas por columnas. También lee los de internet, y con `#page=8` al final de la dirección empieza en esa página. Si es un documento escaneado, tiene contraseña o está roto, te lo dice y te cuenta qué hacer. Editarlos sigue sin poder hacerse: si lo intenta, el error le explica la alternativa. Un PDF viene de fuera y puede traer trampas, así que se abre en un proceso aparte que no ve tus claves ni otros ficheros, no puede escribir ni lanzar programas, no ejecuta lo que lleve dentro y se corta si tarda más de 20 s o pasa de 512 MB de memoria.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad
