@@ -141,7 +141,7 @@ const ANNOUNCE_NUDGES = 2;
 // Veces que le puede llegar lo mismo al buscar antes de decirle que está dando vueltas: los modelos flojos siguen buscando
 // con llamadas un poco distintas (list_dir, glob, grep…) y no terminan nunca. «Sin coincidencias» es normal unas cuantas
 // veces, y volver a leer un fichero también: en una conversación resumida el modelo puede haberlo perdido de vista
-const LOOK_TOOLS = new Set(["read_file", "list_dir", "glob", "grep"]);
+const LOOK_TOOLS = new Set(["read_file", "list_dir", "project_map", "glob", "grep"]);
 // Las que cambian ficheros del proyecto
 const WRITE_TOOLS = new Set(["write_file", "edit_file", "multi_edit"]);
 const SAME_RESULT_LIMIT = 3;

@@ -17,6 +17,7 @@ import type { Permission, PermissionReply, PermissionRequest } from "./permissio
 import { stripControl } from "./sanitize.js";
 import { isInside, protectedDirs } from "./paths.js";
 import { listFiles } from "./filelist.js";
+import { projectMap } from "./projectmap.js";
 import { findLongRunning, looksLikeServer } from "./long-running.js";
 import { spawnGroup, watchChild } from "./process.js";
 import { commandShell, decodeClixml, findProgram } from "./shell.js";
@@ -1193,6 +1194,21 @@ const listDir: Tool = {
   },
 };
 
+const mapTool: Tool = {
+  name: "project_map",
+  description: "Mapa del código: los ficheros importantes y sus funciones y clases, para saber dónde está cada cosa.",
+  parameters: {
+    type: "object",
+    properties: { path: { type: "string", description: "Carpeta o fichero (por defecto, todo)" } },
+  },
+  permission: "none",
+  readOnly: true,
+  async run(args, ctx) {
+    const target = resolvePath(ctx.root, args.path);
+    return await projectMap(ctx.root, target, { skip: protectedIgnore(target).map((pattern) => pattern.replace(/\/\*\*$/, "")), signal: ctx.signal });
+  },
+};
+
 const globTool: Tool = {
   name: "glob",
   description: "Busca ficheros por patrón glob, por ejemplo src/**/*.ts",
@@ -2142,6 +2158,7 @@ export const CORE_TOOLS: Tool[] = [
   editFile,
   multiEdit,
   listDir,
+  mapTool,
   globTool,
   grepTool,
   backgroundTool,

@@ -7,6 +7,7 @@ const TOOL_LABEL: Record<string, string> = {
   edit_file: "Edita",
   multi_edit: "Edita",
   list_dir: "Lista",
+  project_map: "Mapa",
   glob: "Busca ficheros",
   grep: "Busca",
   bash: "Ejecuta",
