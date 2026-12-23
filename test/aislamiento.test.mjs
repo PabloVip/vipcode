@@ -218,6 +218,17 @@ test("Linux: disco de solo lectura, /run y /tmp tapados, red aparte y lo protegi
   const second = plan(sandboxPolicy(sandboxSettings(true), plain, path.join(BASE, "t")), plain);
   assert.deepEqual(second.placeholders, []);
   assert.ok(second.args.join("\n").includes(`--ro-bind\n${path.join(plain, ".git")}\n`));
+  // Lo que no se puede mirar también va de solo lectura: si no, otro comando le devolvería los permisos y lo cambiaría
+  if (process.getuid() !== 0) {
+    const closed = repo({ "a.txt": "a\n", ".vipcode/config.json": "{}", "sub/vipcode.json": "{}" });
+    fs.chmodSync(path.join(closed, ".vipcode"), 0);
+    fs.chmodSync(path.join(closed, "sub"), 0o644);
+    const blind = plan(sandboxPolicy(sandboxSettings(true), closed, path.join(BASE, "t")), closed).args.join("\n");
+    for (const name of [".vipcode", "sub"]) {
+      fs.chmodSync(path.join(closed, name), 0o755);
+      assert.ok(blind.includes(`--ro-bind\n${path.join(closed, name)}\n`), name);
+    }
+  }
 });
 
 test("un fichero .git que apunta a otro repositorio tuyo no da permiso para escribir en él; un worktree y un submódulo de verdad, sí", { skip: process.platform === "win32" }, () => {
