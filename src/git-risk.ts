@@ -6,7 +6,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runGit } from "./commit.js";
+import { MAX_GIT_FILE, findGitFolder, oddGitDir, realPath, samePath } from "./git-folder.js";
+import { isInside, realInside } from "./paths.js";
 import { shellWords, splitCommand } from "./permissions.js";
+import { readRegular } from "./readfile.js";
 import { showLine } from "./sanitize.js";
 
 // Lo que puede llevar la configuración de un repositorio, como «sección.nombre=valor» (sin lo que va entre comillas en la
@@ -43,14 +46,26 @@ const PARTIAL = /^(extensions\.partialclone|remote\.(promisor|partialclonefilter
 // Las órdenes de git de aquí: ni hooks ni conexiones
 const QUIET = { args: ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"], env: { GIT_NO_LAZY_FETCH: "1" } };
 
-// Submódulos que se miran como mucho: cada uno son tres órdenes de git
+// Las que dicen qué fichero leer: si no es uno normal de dentro del repositorio, git enseñaría lo de fuera o no acabaría de leerlo
+const FILES = /^(core\.(attributesfile|excludesfile)|diff\.orderfile)=/;
+
+// Submódulos que se miran como mucho, y cuántos a la vez: cada uno son tres órdenes de git
 const MAX_REPOS = 300;
+const AT_ONCE = 8;
 
 // Por qué git ejecutaría programas al mirar el repositorio de esta carpeta (o uno de sus submódulos), en pocas palabras, o null
 // si es normal o no hay ninguno. La configuración la lee el propio git: así no hay forma de escribirla que él entienda y aquí no
 export async function gitRisk(dir: string, seen = new Set<string>()): Promise<string | null> {
-  // Primero lo que no puede llevar saltos de línea: así el nombre de una carpeta no puede hacerse pasar por otra respuesta
-  const found = await runGit(dir, ["rev-parse", "--is-inside-work-tree", "--absolute-git-dir", "--git-path", "hooks/post-index-change", "--show-cdup"], QUIET);
+  // Antes de que git lea nada
+  const folder = findGitFolder(dir);
+  if (folder?.odd) {
+    return folder.odd;
+  }
+  const [found, local] = await Promise.all([
+    // Primero lo que no puede llevar saltos de línea: así el nombre de una carpeta no puede hacerse pasar por otra respuesta
+    runGit(dir, ["rev-parse", "--is-inside-work-tree", "--absolute-git-dir", "--git-path", "hooks/post-index-change", "--show-cdup"], QUIET),
+    runGit(dir, ["config", "--local", "--includes", "-z", "--list"], QUIET),
+  ]);
   if (found.code !== 0) {
     // Si git no lo puede abrir, el comando tampoco debería poder; pero la shell puede usar otro git
     return hasGitEntry(dir) ? "git no puede abrir el repositorio" : null;
@@ -66,11 +81,16 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   if (seen.size > MAX_REPOS) {
     return "tiene demasiados submódulos para mirarlos";
   }
+  // El que ha elegido git es otro (GIT_DIR, o un .git que no le vale)
+  const odd = folder && samePath(realPath(gitDir), folder.dir) ? null : oddGitDir(realPath(gitDir));
+  if (odd) {
+    return odd;
+  }
   // El hook que git ejecuta al refrescar el índice, también con un «git status» (en Windows puede ser un .exe)
   if ([hook, `${hook}.exe`].some((file) => fs.existsSync(path.resolve(dir, file)))) {
     return "hook post-index-change";
   }
-  const lists = [await runGit(dir, ["config", "--local", "--includes", "-z", "--list"], QUIET)];
+  const lists = [local];
   // La de cada carpeta de trabajo, si la hay
   const own = path.join(gitDir, "config.worktree");
   if (fs.existsSync(own)) {
@@ -84,6 +104,15 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   if (entries.some((entry) => PARTIAL.test(entry.text))) {
     return "es un clon parcial, que se conecta al mirarlo";
   }
+  if (folder?.linked && !isInside(folder.dir, folder.top)) {
+    // Un .git que lleva fuera: vale si el otro lado dice que es este, como en un worktree (gitdir) o un submódulo (core.worktree)
+    const back = readRegular(path.join(folder.dir, "gitdir"), MAX_GIT_FILE, false)?.trim();
+    const worktrees = entries.filter((entry) => entry.text.startsWith("core.worktree="));
+    if (!(back && samePath(realPath(path.resolve(folder.dir, back)), path.join(folder.top, ".git"))) && !worktrees.some((entry) => samePath(realPath(path.resolve(folder.dir, entry.value)), folder.top))) {
+      return ".git lleva a otro repositorio";
+    }
+  }
+  const top = path.resolve(dir, up);
   for (const { key, text, value } of entries) {
     if (text.startsWith("core.worktree=")) {
       // Los ficheros están en otra carpeta: normal en un submódulo, y solo si esa carpeta es de este repositorio. Si no, un
@@ -92,7 +121,7 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
       if (other.code !== 0 || other.stdout.trim() !== gitDir) {
         return "core.worktree";
       }
-    } else if (!NORMAL.some((pattern) => pattern.test(text))) {
+    } else if (!NORMAL.some((pattern) => pattern.test(text)) || (FILES.test(text) && !ownFile(top, value))) {
       return showLine(key).slice(0, 80);
     }
   }
@@ -100,25 +129,39 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
     return null;
   }
   // git status y git diff lanzan otro git en cada submódulo, con la configuración que tenga allí
-  const top = path.resolve(dir, up);
   const files = await runGit(top, [...QUIET.args, "ls-files", "--stage", "-z"], QUIET);
   if (files.code !== 0) {
     return "no se puede leer su índice";
   }
-  for (const entry of files.stdout.split("\0")) {
-    const module = entry.startsWith("160000 ") ? entry.slice(entry.indexOf("\t") + 1) : "";
-    // Un nombre que no es UTF-8 no se puede comprobar
-    if (module.includes("\ufffd")) {
-      return `${showLine(module).slice(0, 80)}: nombre de submódulo raro`;
-    }
-    if (module && fs.existsSync(path.join(top, module, ".git"))) {
-      const risk = await gitRisk(path.join(top, module), seen);
-      if (risk) {
-        return `${showLine(module).slice(0, 80)}: ${risk}`;
-      }
+  const modules = files.stdout.split("\0").filter((entry) => entry.startsWith("160000 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1));
+  // Un nombre que no es UTF-8 no se puede comprobar
+  const strange = modules.find((module) => module.includes("\ufffd"));
+  if (strange) {
+    return `${showLine(strange).slice(0, 80)}: nombre de submódulo raro`;
+  }
+  const present = modules.filter((module) => fs.lstatSync(path.join(top, module, ".git"), { throwIfNoEntry: false }));
+  for (let i = 0; i < present.length; i += AT_ONCE) {
+    const batch = present.slice(i, i + AT_ONCE);
+    const risks = await Promise.all(batch.map((module) => gitRisk(path.join(top, module), seen)));
+    const at = risks.findIndex(Boolean);
+    if (at >= 0) {
+      return `${showLine(batch[at]).slice(0, 80)}: ${risks[at]}`;
     }
   }
   return null;
+}
+
+// Un fichero normal de dentro del repositorio, o uno que no existe. Lo que empieza por ~, % o : lo cambia git por otra cosa
+function ownFile(top: string, value: string): boolean {
+  if (/^[~%:]/.test(value)) {
+    return false;
+  }
+  const file = path.resolve(top, value);
+  if (value === "" || !fs.existsSync(file)) {
+    return true;
+  }
+  const stat = fs.statSync(file);
+  return stat.isFile() && stat.size <= MAX_GIT_FILE && realInside(file, top);
 }
 
 // «filter.lfs.clean\ngit-lfs clean» → filter.clean=git-lfs clean. Una opción sin valor es «true»

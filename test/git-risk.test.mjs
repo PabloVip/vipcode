@@ -424,6 +424,121 @@ test("seguridad: lo que hace que git escriba donde diga el repositorio al conect
   assert.equal(await gitRisk(dir), null);
 });
 
+// Una tubería no se lee ni se espera. Lo que ocupa mucho es un fichero con hueco: no gasta disco, y tampoco se lee
+const pipe = (file) => (fs.rmSync(file, { force: true }), execFileSync("mkfifo", [file]));
+const huge = (file) => (fs.closeSync(fs.openSync(file, "a")), fs.truncateSync(file, 17 * 1024 * 1024));
+const link = (target) => (file) => (fs.rmSync(file, { recursive: true, force: true }), fs.symlinkSync(target, file, "junction"));
+
+test("seguridad: un .git con tuberías, enlaces o ficheros enormes se pregunta sin que git llegue a leerlo", async () => {
+  const other = repo();
+  const cases = [
+    ["HEAD", huge],
+    ["packed-refs", huge],
+    ["refs/heads/main", huge],
+    ["info/attributes", huge],
+    ["objects/info/alternates", huge],
+    ["objects", link(path.join(other, ".git", "objects"))],
+    ["refs", link(path.join(other, ".git", "refs"))],
+    ["info", link(path.join(other, ".git", "info"))],
+  ];
+  if (process.platform !== "win32") {
+    cases.push(...["HEAD", "config", "packed-refs", "refs/heads/main", "info/exclude", "info/grafts", "shallow", "logs/HEAD", "objects/info/alternates", "commondir"].map((name) => [name, pipe]));
+    cases.push(["refs/heads/main", link("/dev/null")], ["config", link("/dev/null")]);
+  }
+  for (const [name, make] of cases) {
+    const dir = repo();
+    const file = path.join(dir, ".git", name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    make(file);
+    const started = Date.now();
+    assert.match((await gitRisk(dir)) || "", /enlace|no es un fichero normal|ocupa demasiado|commondir/, name);
+    assert.ok(Date.now() - started < 5000, `${name}: no se espera a nada`);
+  }
+  // Lo que se lee de otra carpeta de objetos, también
+  if (process.platform !== "win32") {
+    const dir = repo();
+    const extra = path.join(shared.dir, `objetos${++count}`);
+    fs.mkdirSync(path.join(extra, "info"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), `${extra}\n`);
+    assert.equal(await gitRisk(dir), null);
+    pipe(path.join(extra, "info", "alternates"));
+    assert.match(await gitRisk(dir), /alternates no es un fichero normal/);
+  }
+});
+
+test("seguridad: un .git que lleva a un repositorio de fuera del proyecto se pregunta (git show enseñaría lo que hay allí)", async () => {
+  const other = repo();
+  fs.writeFileSync(path.join(other, "b.txt"), "cosas de fuera\n");
+  git(other, "add", ".");
+  git(other, "commit", "-qm", "dos");
+  git(other, "worktree", "add", "-q", path.join(shared.dir, `worktree${++count}`));
+  const [worktree] = fs.readdirSync(path.join(other, ".git", "worktrees"));
+  const target = path.join(other, ".git");
+  const ways = {
+    "un fichero": (dir) => fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${slash(path.relative(dir, target))}\n`),
+    "un fichero, a un worktree de allí": (dir) => fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${slash(path.join(target, "worktrees", worktree))}\n`),
+    "un enlace": (dir) => fs.symlinkSync(target, path.join(dir, ".git"), "junction"),
+    commondir: (dir) => {
+      fs.mkdirSync(path.join(dir, ".git"));
+      fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+      fs.writeFileSync(path.join(dir, ".git", "commondir"), `${slash(path.relative(path.join(dir, ".git"), target))}\n`);
+    },
+  };
+  for (const [name, make] of Object.entries(ways)) {
+    const dir = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+    make(dir);
+    assert.match(git(dir, "show"), /cosas de fuera/, name);
+    assert.ok(await gitRisk(dir), name);
+  }
+});
+
+test("seguridad: los ficheros que nombra la configuración tienen que ser normales y del repositorio", async () => {
+  const outside = path.join(shared.dir, "secreto.txt");
+  fs.writeFileSync(outside, "una clave\n");
+  for (const [section, key] of [["core", "attributesFile"], ["core", "excludesFile"], ["diff", "orderFile"]]) {
+    const dir = repo();
+    const set = (value) => git(dir, "config", `${section}.${key}`, value);
+    for (const value of ["reglas.txt", "no-existe"]) {
+      fs.writeFileSync(path.join(dir, "reglas.txt"), "*.log\n");
+      set(value);
+      assert.equal(await gitRisk(dir), null, `${key} ${value}`);
+    }
+    const bad = [slash(outside), "~/.gitignore", "."];
+    if (process.platform !== "win32") {
+      pipe(path.join(dir, "tuberia"));
+      fs.symlinkSync(outside, path.join(dir, "enlace"));
+      bad.push("tuberia", "enlace", "/dev/null");
+    }
+    for (const value of bad) {
+      set(value);
+      assert.equal(await gitRisk(dir), `${section}.${key.toLowerCase()}`, value);
+    }
+  }
+});
+
+test("un .git poco corriente pero normal no pregunta", async () => {
+  // El repositorio al lado de sus worktrees (.bare), con todo dentro de la carpeta
+  const top = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  git(shared.dir, "clone", "-q", "--bare", repo(), path.join(top, ".bare"));
+  fs.writeFileSync(path.join(top, ".git"), "gitdir: ./.bare\n");
+  git(top, "worktree", "add", "-q", path.join(top, "rama"));
+  assert.equal(await gitRisk(top), null);
+  assert.equal(await gitRisk(path.join(top, "rama")), null);
+  // Uno que comparte los objetos de otro, con la carpeta de hooks enlazada y el fichero que deja Emacs
+  const dir = path.join(shared.dir, `compartido${++count}`);
+  git(shared.dir, "clone", "-q", "--shared", repo(), dir);
+  const hooks = fs.mkdtempSync(path.join(shared.dir, "ganchos-"));
+  link(hooks)(path.join(dir, ".git", "hooks"));
+  if (process.platform !== "win32") {
+    fs.symlinkSync("ana@portatil.123", path.join(dir, ".git", ".#COMMIT_EDITMSG"));
+  }
+  assert.equal(await gitRisk(dir), null);
+  // Con el repositorio en otra parte no hay forma de saber de quién es: se pregunta, y vipcode trust lo quita
+  const apart = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  git(apart, "init", "-q", `--separate-git-dir=${path.join(shared.dir, `aparte${++count}`)}`);
+  assert.equal(await gitRisk(apart), ".git lleva a otro repositorio");
+});
+
 test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar git", async () => {
   const mark = marker();
   const dir = repo();

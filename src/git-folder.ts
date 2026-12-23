@@ -1,0 +1,162 @@
+// Copyright (C) 2026 Pablo Vicente Juan
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// ¿Tiene la carpeta .git de un repositorio la forma de siempre? La de un proyecto descargado la ha preparado otro, y git lee casi
+// todo lo que hay en ella entero y sin mirar qué es: un enlace a /dev/zero le agota la memoria, una tubería lo deja esperando y un
+// .git que lleva a otro repositorio enseña lo que hay en él. Aquí no se lee nada de eso: solo qué es cada cosa y cuánto ocupa
+import fs from "node:fs";
+import path from "node:path";
+import { isInside } from "./paths.js";
+import { readRegular } from "./readfile.js";
+import { showLine } from "./sanitize.js";
+
+// Lo que puede ocupar un fichero que git lee entero, y uno que solo dice dónde está otra cosa
+export const MAX_GIT_FILE = 16 * 1024 * 1024;
+const MAX_POINTER = 1024 * 1024;
+const MAX_ENTRIES = 100_000;
+// Los que no lee enteros, o no lee (.git/tags es de ctags)
+const BIG = /^(index|tags|sharedindex\..*)$/;
+const TREES = ["refs", "logs", "info", "reftable", "rebase-merge", "rebase-apply", "sequencer"];
+
+export interface GitFolder {
+  // La carpeta en la que está .git, y la que tiene el repositorio
+  top: string;
+  dir: string;
+  // .git es un fichero que dice dónde está, como en los submódulos y en los worktrees
+  linked: boolean;
+  // Qué tiene de raro, o null
+  odd: string | null;
+}
+
+export function realPath(file: string): string {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
+export function samePath(a: string, b: string): boolean {
+  return isInside(a, b) && isInside(b, a);
+}
+
+function kind(file: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(file, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
+}
+
+function names(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+// El repositorio que hay justo en esta carpeta, o null
+export function gitFolder(top: string): GitFolder | null {
+  const entry = path.join(top, ".git");
+  const stat = kind(entry);
+  if (stat?.isFile()) {
+    const target = /^gitdir: ([^]*?)[\r\n]*$/.exec(readRegular(entry, MAX_POINTER, false) || "")?.[1];
+    const dir = target ? realPath(path.resolve(top, target)) : "";
+    return dir && kind(path.join(dir, "HEAD")) ? { top, dir, linked: true, odd: oddGitDir(dir) } : null;
+  }
+  if (stat && !stat.isDirectory()) {
+    return { top, dir: entry, linked: false, odd: `.git ${stat.isSymbolicLink() ? "es un enlace" : "no es una carpeta"}` };
+  }
+  // Sin .git también puede serlo la propia carpeta (git clone --bare)
+  const dir = [entry, top].find((folder) => ["HEAD", "objects", "refs"].every((name) => kind(path.join(folder, name))) || ["HEAD", "commondir"].every((name) => kind(path.join(folder, name))));
+  return dir ? { top, dir, linked: false, odd: oddGitDir(dir) } : null;
+}
+
+// El que usaría git en esta carpeta: el suyo o el de la más cercana hacia arriba
+export function findGitFolder(from: string): GitFolder | null {
+  for (let current = realPath(from); ; current = path.dirname(current)) {
+    const found = gitFolder(current);
+    if (found || path.dirname(current) === current) {
+      return found;
+    }
+  }
+}
+
+export function oddGitDir(dir: string): string | null {
+  const budget = { left: MAX_ENTRIES };
+  if (!kind(path.join(dir, "commondir"))) {
+    return oddRepo(dir, budget);
+  }
+  // Un worktree: está en repositorio/.git/worktrees/nombre, y lo demás, en repositorio/.git
+  const text = readRegular(path.join(dir, "commondir"), MAX_POINTER, false);
+  const common = path.dirname(path.dirname(dir));
+  if (text === null || path.basename(path.dirname(dir)) !== "worktrees" || !samePath(realPath(path.resolve(dir, text.trim())), common)) {
+    return "commondir lleva a otro repositorio";
+  }
+  return oddRepo(common, budget);
+}
+
+function oddRepo(dir: string, budget: { left: number }): string | null {
+  const worktrees = names(path.join(dir, "worktrees")).map((name) => path.join(dir, "worktrees", name));
+  for (const folder of [dir, ...worktrees]) {
+    let odd = oddEntries(folder, budget, { big: BIG, links: /^(hooks$|\.#)/ });
+    for (const tree of TREES) {
+      odd ??= oddEntries(path.join(folder, tree), budget, { deep: true });
+    }
+    if (odd) {
+      return odd;
+    }
+  }
+  return oddObjects(path.join(dir, "objects"), budget, 0);
+}
+
+// Los objetos no se recorren: qué es cada carpeta, y la que dice en qué otras hay más (git clone --shared o --reference)
+function oddObjects(dir: string, budget: { left: number }, depth: number): string | null {
+  const odd = oddEntries(dir, budget, {}) ?? oddEntries(path.join(dir, "pack"), budget, { big: /./ }) ?? oddEntries(path.join(dir, "info"), budget, { big: /^commit-graph/, deep: true });
+  // git tampoco sigue más allá de cinco
+  if (odd || depth > 5) {
+    return odd;
+  }
+  for (const line of (readRegular(path.join(dir, "info", "alternates"), MAX_GIT_FILE, false) || "").split("\n")) {
+    if (line.startsWith('"')) {
+      return "objects/info/alternates no se entiende";
+    }
+    const other = line && !line.startsWith("#") ? oddObjects(path.resolve(dir, line), budget, depth + 1) : null;
+    if (other) {
+      return other;
+    }
+  }
+  return null;
+}
+
+// Lo primero de esta carpeta que no sea una carpeta o un fichero normal, o que ocupe demasiado. «links»: los nombres que pueden
+// ser un enlace (hay quien enlaza la carpeta de hooks, y Emacs deja uno mientras escribes el mensaje de un commit)
+function oddEntries(dir: string, budget: { left: number }, options: { big?: RegExp; links?: RegExp; deep?: boolean }): string | null {
+  const said = (file: string, why: string) => `${showLine(path.join(path.basename(path.dirname(file)), path.basename(file))).slice(0, 80)} ${why}`;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    return ["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code || "") ? null : said(dir, "no se puede leer");
+  }
+  for (const entry of entries) {
+    const file = path.join(dir, entry.name);
+    if (--budget.left < 0) {
+      return "tiene demasiados ficheros para mirarlos";
+    }
+    if (entry.isDirectory()) {
+      const odd = options.deep ? oddEntries(file, budget, options) : null;
+      if (odd) {
+        return odd;
+      }
+    } else if (!entry.isFile()) {
+      // Un socket no se puede leer como un fichero: el vigilante de git deja ahí el suyo
+      if (!entry.isSocket() && !options.links?.test(entry.name)) {
+        return said(file, entry.isSymbolicLink() ? "es un enlace" : "no es un fichero normal");
+      }
+    } else if (!options.big?.test(entry.name) && (kind(file)?.size ?? 0) > MAX_GIT_FILE) {
+      return said(file, "ocupa demasiado");
+    }
+  }
+  return null;
+}
