@@ -102,6 +102,52 @@ export async function conReintentos(intento, veces) {
 }
 `;
 
+// Un proyecto con bastantes carpetas y ficheros, para una tarea en la que lo difícil es encontrar dónde está el fallo: los
+// módulos de relleno son funciones normales de una tienda, que no tienen nada que ver
+const SHOP_MODULES = {
+  "catalogo/productos": "listarProductos productoPorCodigo productosRebajados ordenarPorPrecio",
+  "catalogo/categorias": "categoriasPrincipales subcategorias productosDeCategoria",
+  "catalogo/busqueda": "buscarProductos sugerencias resaltarCoincidencias",
+  "catalogo/opiniones": "opinionesDeProducto mediaDeOpiniones opinionesPendientes",
+  "carrito/carrito": "anadirAlCarrito quitarDelCarrito vaciarCarrito unidadesTotales",
+  "carrito/cupones": "aplicarCupon cuponCaducado cuponesDelCliente",
+  "carrito/guardado": "guardarCarrito recuperarCarrito carritosAbandonados",
+  "clientes/altas": "altaDeCliente correoRepetido confirmarCorreo",
+  "clientes/direcciones": "direccionPrincipal cambiarDireccion codigoPostalValido",
+  "clientes/puntos": "puntosDelCliente canjearPuntos puntosCaducados",
+  "cobros/tarjetas": "cobrarTarjeta tarjetaCaducada ocultarNumero",
+  "cobros/facturas": "crearFactura numeroDeFactura facturasPendientes",
+  "cobros/devoluciones": "devolverImporte devolucionPermitida devolucionesAbiertas",
+  "logistica/almacenes": "almacenMasCercano existenciasEnAlmacen reservarExistencias",
+  "logistica/tarifas": "tarifaPorPeso tarifaPorZona recargoPorVolumen",
+  "logistica/seguimiento": "estadoDelPaquete ultimaPosicion avisarRetraso",
+  "avisos/correos": "correoDeBienvenida correoDePedido correoDeRetraso",
+  "avisos/moviles": "avisoAlMovil avisosSilenciados agruparAvisos",
+  "informes/ventas": "ventasPorDia ventasPorCategoria mejorDia",
+  "informes/existencias": "existenciasBajas rotacionDeProductos previsionDeCompra",
+  "comun/dinero": "redondearImporte formatearImporte sumarImportes",
+  "comun/textos": "quitarTildes recortarTexto primeraMayuscula",
+};
+const shopModule = (names) =>
+  `${names
+    .split(" ")
+    .map((name, i) => `// ${name}: ${["los que cumplen la condición", "ordenados y sin repetir", "agrupados por su clave", "los primeros de la lista"][i]}
+export function ${name}(lista, clave = "id") {
+  const vistos = new Set();
+  const resultado = [];
+  for (const elemento of lista) {
+    const valor = elemento[clave];
+    if (valor === undefined || vistos.has(valor)) {
+      continue;
+    }
+    vistos.add(valor);
+    resultado.push(elemento);
+  }
+  return ${["resultado", "resultado.sort((a, b) => (a[clave] > b[clave] ? 1 : -1))", "Object.fromEntries(resultado.map((elemento) => [elemento[clave], elemento]))", "resultado.slice(0, 10)"][i]};
+}
+`)
+    .join("\n")}`;
+
 // Cada tarea: los ficheros de partida, lo que se le pide, las pruebas (nunca cambian: las pone este script), una comprobación
 // extra de lo que no se puede ver ejecutando y una solución buena, que sirve para probar el banco y nunca se le enseña a nadie
 export const TASKS = [
@@ -697,6 +743,69 @@ console.log("${PASSED}");
     },
     solve: (dir) => {
       fs.writeFileSync(path.join(dir, "config.json"), `${JSON.stringify({ nombre: "tienda", red: { puerto: 8080, seguro: true, reintentos: 3 }, avisos: ["correo", "sms"] }, null, 2)}\n`);
+    },
+  },
+  {
+    id: "encontrar",
+    title: "Encontrar el fallo en un proyecto con muchas carpetas",
+    prompt:
+      "prepararPedido, que se exporta en src/index.mjs, a veces promete la entrega para un sábado, y solo se reparte de lunes a viernes. Encuentra de dónde viene y arréglalo ahí, cambiando solo lo necesario.",
+    files: {
+      ...Object.fromEntries(Object.entries(SHOP_MODULES).map(([name, functions]) => [`src/${name}.mjs`, shopModule(functions)])),
+      "src/index.mjs": `// Lo que usa la web de la tienda
+export { listarProductos, productoPorCodigo } from "./catalogo/productos.mjs";
+export { anadirAlCarrito, vaciarCarrito } from "./carrito/carrito.mjs";
+export { crearFactura } from "./cobros/facturas.mjs";
+export { prepararPedido } from "./pedidos/preparacion.mjs";
+`,
+      "src/pedidos/preparacion.mjs": `import { redondearImporte } from "../comun/dinero.mjs";
+import { compromisoDeEntrega } from "./compromisos.mjs";
+
+// Un pedido listo para enseñárselo al cliente. salida: el día que sale del almacén (AAAA-MM-DD)
+export function prepararPedido({ lineas, salida, urgente = false }) {
+  const total = lineas.reduce((suma, linea) => suma + linea.precio * linea.unidades, 0);
+  return { total: Math.round(total * 100) / 100, articulos: redondearImporte(lineas, "codigo").length, entrega: compromisoDeEntrega(salida, urgente) };
+}
+`,
+      "src/pedidos/compromisos.mjs": `import { avanzarJornadas } from "../comun/calendario.mjs";
+
+const JORNADAS = { normal: 3, urgente: 1 };
+
+export function compromisoDeEntrega(salida, urgente) {
+  return avanzarJornadas(salida, urgente ? JORNADAS.urgente : JORNADAS.normal);
+}
+`,
+      "src/comun/calendario.mjs": `const DIA = 24 * 60 * 60 * 1000;
+
+export function esFestivoSemanal(fecha) {
+  return fecha.getUTCDay() === 0;
+}
+
+// El día que es después de tantas jornadas de reparto
+export function avanzarJornadas(desde, jornadas) {
+  let fecha = new Date(\`\${desde}T00:00:00Z\`);
+  for (let quedan = jornadas; quedan > 0; ) {
+    fecha = new Date(fecha.getTime() + DIA);
+    if (!esFestivoSemanal(fecha)) {
+      quedan--;
+    }
+  }
+  return fecha.toISOString().slice(0, 10);
+}
+`,
+    },
+    tests: `import assert from "node:assert/strict";
+import { prepararPedido } from "./src/index.mjs";
+const lineas = [{ codigo: "A", precio: 10.5, unidades: 2 }, { codigo: "B", precio: 1, unidades: 1 }];
+assert.deepEqual(prepararPedido({ lineas, salida: "2026-03-02" }), { total: 22, articulos: 2, entrega: "2026-03-05" });
+assert.equal(prepararPedido({ lineas, salida: "2026-03-06", urgente: true }).entrega, "2026-03-09");
+assert.equal(prepararPedido({ lineas, salida: "2026-03-05" }).entrega, "2026-03-10");
+assert.equal(prepararPedido({ lineas, salida: "2026-03-07", urgente: true }).entrega, "2026-03-09");
+console.log("${PASSED}");
+`,
+    solve: (dir) => {
+      const file = path.join(dir, "src", "comun", "calendario.mjs");
+      fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("return fecha.getUTCDay() === 0;", "return fecha.getUTCDay() === 0 || fecha.getUTCDay() === 6;"));
     },
   },
 ];

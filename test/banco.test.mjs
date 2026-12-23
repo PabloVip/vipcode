@@ -14,7 +14,7 @@ const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-banco-prueb
 const remove = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
 test("banco: cada tarea está mal planteada si de partida ya está bien o su solución no vale", { skip: noSandbox }, () => {
-  assert.ok(banco.TASKS.length >= 13);
+  assert.ok(banco.TASKS.length >= 14);
   assert.equal(new Set(banco.TASKS.map((task) => task.id)).size, banco.TASKS.length);
   for (const task of banco.TASKS) {
     const dir = tempDir();
