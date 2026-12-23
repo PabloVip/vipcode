@@ -9,8 +9,13 @@ const enabled = process.env.VIPCODE_DEBUG === "1" || process.env.VIPCODE_DEBUG =
 // Lo que tenga pinta de clave no se apunta: el registro se puede adjuntar a un issue
 const SECRET = /\b(sk-[\w-]{8,}|gsk_\w{8,}|AIza[\w-]{20,}|nvapi-[\w-]{8,}|hf_\w{8,}|gh[pousr]_\w{8,}|github_pat_\w{8,}|xox[abp]-[\w-]{8,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})/g;
 
+// Solo lo que tiene la forma de una clave conocida
+export function redactKeys(text: string): string {
+  return text.replace(SECRET, "[clave oculta]");
+}
+
 export function redactSecrets(text: string): string {
-  return text.replace(SECRET, "[clave oculta]").replace(/(authorization|api[-_]?key|token)(["':=\s]+)(bearer\s+)?[^\s"',}]{8,}/gi, "$1$2$3[clave oculta]");
+  return redactKeys(text).replace(/(authorization|api[-_]?key|token)(["':=\s]+)(bearer\s+)?[^\s"',}]{8,}/gi, "$1$2$3[clave oculta]");
 }
 
 export function debugLog(...parts: unknown[]) {

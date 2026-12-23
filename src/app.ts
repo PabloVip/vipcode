@@ -22,6 +22,7 @@ import { LEGAL_NOTICE, VERSION } from "./meta.js";
 import { AUTH_PATH, HOME_DIR, NOTICES_PATH, STATE_PATH, ensureHomeDir } from "./paths.js";
 import { type PermissionReply, type PermissionRequest, SessionGrants, createAsker, permissionsFor, riskyGitConfig } from "./permissions.js";
 import { Ranking, loadRankingData, rankingKey, refreshRanking } from "./ranking.js";
+import { runReview } from "./review.js";
 import { Router } from "./router.js";
 import { type SkillDefinition, loadSkills, skillContent } from "./skills.js";
 import { hasSecurity, localChangelog, sectionsBetween } from "./changelog.js";
@@ -39,7 +40,7 @@ import { formatTodos, resolvePath, truncate } from "./tools.js";
 import { wildcardMatch } from "./match.js";
 import { showControl, showLine, stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
-import { type ProjectTrust, projectTrust } from "./trust.js";
+import { type ProjectTrust, isProjectFile, projectTrust } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
 export interface SelectItem<T> {
@@ -80,6 +81,9 @@ export interface RunOptions {
   agent?: string;
   model?: string;
   subtask?: boolean;
+  // Un trabajo de vipcode en vez de un mensaje al agente (/review): la interfaz lo espera y lo cancela igual. Si devuelve algo,
+  // es lo que se le pide después al agente
+  task?: (signal?: AbortSignal) => Promise<{ input: UserInput; agent?: string } | null>;
 }
 
 export interface CommandResult {
@@ -624,7 +628,11 @@ export class App {
   }
 
   // Ejecuta un mensaje con el agente (y opciones de un comando personalizado)
-  async runPrompt(input: UserInput, options: RunOptions, signal?: AbortSignal) {
+  async runPrompt(input: UserInput, options: RunOptions, signal?: AbortSignal): Promise<void> {
+    if (options.task) {
+      const next = await options.task(signal);
+      return next && !signal?.aborted ? this.runPrompt(next.input, { agent: next.agent }, signal) : undefined;
+    }
     const previousAgent = this.agent.agent.name;
     const previousPin = this.router.pinned;
     try {
@@ -651,12 +659,17 @@ export class App {
     }
   }
 
+  // Un /review tuyo (en ~/.vipcode/commands, el proyecto o la configuración) manda sobre el de vipcode
+  private ownReview(): CommandDefinition | undefined {
+    return this.commands.find((command) => command.name === "review");
+  }
+
   // «mouse»: en la interfaz de pantalla completa el ratón lo maneja vipcode (con --plain, la terminal)
   helpText(mouse: boolean): string {
     const title = (text: string) => pc.bold(pc.magenta(text));
     const row = (name: string, description: string) => `  ${pc.cyan(name.padEnd(24))} ${description}`;
     const lines = [title("Comandos")];
-    for (const command of BUILTIN_COMMANDS) {
+    for (const command of BUILTIN_COMMANDS.filter((item) => item.name !== "review" || !this.ownReview())) {
       lines.push(row(`/${command.name}${command.args ? ` ${command.args}` : ""}`, command.description));
     }
     if (this.commands.length > 0) {
@@ -1324,6 +1337,16 @@ export class App {
         // El mensaje tal cual lo escribes, con sus saltos de línea
         await this.commit(text.trim().slice(command.length).trim(), ui);
         return {};
+      case "/review": {
+        const own = this.ownReview();
+        if (own) {
+          if (isProjectFile(this.root, own.source)) {
+            ui.notice(`Uso el /review que trae este proyecto (${showLine(path.relative(this.root, own.source!))}), no el de vipcode.`);
+          }
+          break;
+        }
+        return { run: { input: { text: text.trim() }, options: { task: (signal) => runReview({ root: this.root, agent: this.agent, router: this.router, config: this.config, ui }, arg, signal) } } };
+      }
       case "/todos":
         ui.block(formatTodos(this.agent.session.todos));
         return {};
@@ -1678,7 +1701,7 @@ export class App {
 
   // Sugerencias para el autocompletado de /comandos
   commandSuggestions(): { name: string; description: string; needsArgs: boolean }[] {
-    const list = BUILTIN_COMMANDS.map((command) => ({
+    const list = BUILTIN_COMMANDS.filter((item) => item.name !== "review" || !this.ownReview()).map((command) => ({
       name: command.name,
       description: command.description,
       needsArgs: Boolean(command.args && command.args.startsWith("<")),

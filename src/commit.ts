@@ -29,7 +29,7 @@ const MAX_LOG = 8;
 const MAX_LOG_MESSAGE = 600;
 
 // git sin shell: los argumentos van tal cual y el mensaje, por la entrada estándar
-export function runGit(cwd: string, args: string[], options: { input?: string; timeoutMs?: number } = {}): Promise<GitResult> {
+export function runGit(cwd: string, args: string[], options: { input?: string; timeoutMs?: number; env?: Record<string, string>; maxBytes?: number } = {}): Promise<GitResult> {
   return new Promise((resolve) => {
     const child = execFile(
       findProgram("git") || "git",
@@ -37,9 +37,9 @@ export function runGit(cwd: string, args: string[], options: { input?: string; t
       {
         cwd,
         timeout: options.timeoutMs ?? 30000,
-        maxBuffer: 64 * 1024 * 1024,
+        maxBuffer: options.maxBytes ?? 64 * 1024 * 1024,
         windowsHide: true,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", ...options.env },
       },
       (err, stdout, stderr) => {
         let code = 0;

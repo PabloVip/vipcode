@@ -37,15 +37,8 @@ Si ya hay reglas en CLAUDE.md, .cursorrules, .cursor/rules o .github/copilot-ins
 Escribe AGENTS.md en el idioma principal del proyecto (si dudas, en español), conciso: unas 20-60 líneas.
 $ARGUMENTS`;
 
-const REVIEW_TEMPLATE = `Revisa los cambios sin confirmar de este repositorio (usa \`git status\`, \`git diff\` y \`git diff --staged\`; si no hay cambios, revisa el último commit con \`git show\`).
-
-Busca, por orden de importancia: errores que romperían algo, casos límite no tratados, problemas de seguridad, código que no sigue el estilo del proyecto y cosas que se podrían simplificar.
-Para cada problema di el fichero y la línea, por qué es un problema y cómo lo arreglarías. No cambies nada: solo informa.
-$ARGUMENTS`;
-
 const BUILTIN: CommandDefinition[] = [
   { name: "init", description: "Crea o mejora AGENTS.md con las instrucciones del proyecto", template: INIT_TEMPLATE, subtask: false, builtIn: true },
-  { name: "review", description: "Revisa los cambios sin confirmar (no modifica nada)", template: REVIEW_TEMPLATE, agent: "planear", subtask: false, builtIn: true },
 ];
 
 // Comandos integrados + ~/.vipcode/commands + .vipcode/commands y .opencode/command(s) del proyecto + "commands" del config

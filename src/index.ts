@@ -96,7 +96,6 @@ function helpText(): string {
   }
   lines.push(
     "  /init                    crea o mejora AGENTS.md",
-    "  /review                  revisa los cambios sin confirmar",
     "",
     "Atajos: Enter envía · Alt+Enter o \\ al final = nueva línea · Tab cambia de agente · Esc interrumpe",
     "        Ctrl+C dos veces sale · @ruta adjunta ficheros e imágenes · Ctrl+V pega una imagen",

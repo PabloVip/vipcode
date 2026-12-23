@@ -201,6 +201,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/connect`, `/disconnect`, `/providers` | Add, remove and see provider keys |
 | `/agents`, `/agent <name>`, `/planear`, `/programar`, `/profe` | Switch agents |
 | `/undo`, `/redo`, `/diff [all]` | Undo and redo the last message (files and conversation; only what that message changed, without overwriting what you did afterwards); see the changes |
+| `/review [branch or commit]` | Looks for bugs in your changes before you commit, without touching anything: see [Review before committing](#review-before-committing) |
 | `/commit [message]` | Commits what you have staged in git (if nothing is staged, it offers to stage all changes). The AI suggests the message in the style of your latest commits and you confirm, edit or cancel it; `/commit <message>` uses yours. It does not send the content of files that usually hold keys (`.env`, `*.pem`…), it respects your git hooks and it never pushes. `/undo` does not undo a commit |
 | `/todos` | The agent's task list |
 | `/skills` | Installed skills; pick one to use it (or type `/skill-name task`) |
@@ -220,9 +221,20 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/reset-limits` | Forget the saved pauses (limits and models that keep failing) |
 | `/update` | Update vipcode |
 | `/init` | Creates or improves `AGENTS.md` with the project's instructions |
-| `/review` | Reviews uncommitted changes (without touching anything) |
 | `/hooks` | The configured [hooks](#hooks): commands that run by themselves |
 | `/config`, `/help`, `/exit` | Configuration paths, help and exit |
+
+### Review before committing
+
+`/review` looks for bugs in your uncommitted changes: staged, unstaged and new files that are not ignored. `/review main` (or any branch or commit) covers everything that changed since you branched off from there, uncommitted work included. You can add what to focus on: `/review main permissions`.
+
+- **It only reads.** It is done by an agent that cannot edit, run commands or go online. It also reads the surrounding code and whatever uses what you changed.
+- **Few, concrete bugs**, worst first, each with its file and line, what is wrong and a case where it fails. vipcode checks that what it quotes exists and drops what doesn't. If it finds nothing, it says so. It can still be wrong or miss something: it does not replace your tests.
+- **When it finishes, it asks whether you want the agent to fix them** (all of them or the ones you say), with the usual permissions. You can also ask later: "fix number 2".
+- **It does not send the content of files that usually hold keys**, nor the keys it recognizes in your code (and it tells you where they are). It also skips binaries, generated files such as `package-lock.json` and files that go through a git filter, and tells you which ones.
+- If the changes don't fit in the model at once, it goes part by part (four at most, to save your quota) and tells you what was left out. It only looks at the folder you are in.
+
+In a script: `vipcode run "/review"` or `vipcode run --json "/review main"` (it exits with code 1 if it could not do the review, not if it finds bugs). If you prefer your own review, create a custom command called `review` and yours is used.
 
 ### Agents
 
