@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { type ProviderConfig, configNotices, jsonProblem } from "./config.js";
 import { t } from "./i18n.js";
 import { AUTH_PATH, ensureHomeDir, writeFileAtomic } from "./paths.js";
+import { parseJson } from "./readfile.js";
 
 // Lo que guarda "vipcode auth login" para cada proveedor
 export interface AuthEntry {
@@ -31,7 +32,7 @@ function loadAuth(): { data: AuthFile; broken: string | null } {
     return { data: {}, broken: null };
   }
   try {
-    const data = JSON.parse(text);
+    const data = parseJson(text);
     if (data && typeof data === "object" && !Array.isArray(data)) {
       return { data: data as AuthFile, broken: null };
     }

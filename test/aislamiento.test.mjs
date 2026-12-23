@@ -7,7 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { ROOT, lastMessage, provider, runVip, startMock } from "./helpers/mock-llm.mjs";
+import { CLI, ROOT, lastMessage, provider, runVip, startMock, systemEnv } from "./helpers/mock-llm.mjs";
 
 const MAC = process.platform === "darwin";
 // En Linux el /tmp de los comandos aislados es otro: para probar que lo de fuera se protege hay que estar en otro sitio
@@ -589,6 +589,29 @@ real("un comando que quita permisos no cierra vipcode ni sirve para que no se ve
     fs.chmodSync(path.join(root, "sub"), 0o755);
   }
   assert.equal(read(path.join(root, ".vipcode", "config.json")), "{}");
+});
+
+real("si una señal para vipcode a mitad de un comando, no quedan ni sus temporales ni lo que puso en el proyecto", async () => {
+  const mock = await startMock(({ body }) => (lastMessage(body).role === "tool" ? { text: "hecho" } : { tools: [{ name: "bash", args: { command: "echo x > listo; sleep 30" } }] }));
+  const home = path.join(BASE, `casa-${++count}`);
+  fs.mkdirSync(path.join(home, "v"), { recursive: true });
+  fs.writeFileSync(path.join(home, "v", "config.json"), JSON.stringify({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], keyless: false, autoUpdateModels: false, sandbox: true }));
+  for (const signal of ["SIGTERM", "SIGHUP"]) {
+    // Sin repositorio: en Linux se pone un .git vacío para que no se pueda crear otro
+    const root = project();
+    const tmp = path.join(BASE, `tmp-${++count}`);
+    fs.mkdirSync(tmp);
+    const vip = spawn(process.execPath, [CLI, "run", "--yolo", "espera"], { cwd: root, env: { ...systemEnv(home), VIPCODE_HOME: path.join(home, "v"), TMPDIR: tmp }, stdio: "ignore" });
+    const exited = new Promise((resolve) => vip.once("exit", (code, by) => resolve(by ?? code)));
+    for (let i = 0; i < 200 && !read(path.join(root, "listo")); i++) {
+      await sleep(50);
+    }
+    assert.equal(fs.readdirSync(tmp).length, 1, signal);
+    vip.kill(signal);
+    assert.equal(await exited, signal);
+    assert.deepEqual([fs.readdirSync(tmp), fs.readdirSync(root)], [[], ["listo"]], signal);
+  }
+  await mock.close();
 });
 
 real("un proceso que se suelta y sigue vivo al terminar el comando no puede preparar nada después", async () => {

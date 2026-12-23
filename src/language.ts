@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { type Language, language, msg, setLanguage, t } from "./i18n.js";
 import { CONFIG_PATH, NOTICES_PATH, ensureHomeDir } from "./paths.js";
+import { parseJson } from "./readfile.js";
 
 // Qué idioma toca: el de VIPCODE_LANG, el de «language» en tu configuración o, en "auto", el del sistema. La configuración
 // de un proyecto no puede cambiarlo (config.ts)
@@ -64,7 +65,7 @@ export function initLanguage() {
   let chosen = setting !== "auto";
   if (!chosen) {
     try {
-      setting = languageSetting(JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")).language);
+      setting = languageSetting((parseJson(fs.readFileSync(CONFIG_PATH, "utf8")) as { language?: unknown }).language);
       chosen = setting !== "auto";
     } catch {
       // primera vez, o un JSON que no vale

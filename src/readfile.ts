@@ -5,6 +5,11 @@ import fs from "node:fs";
 // Ningún fichero de texto que se escriba a mano llega a esto
 const MAX_PROJECT_FILE = 1024 * 1024;
 
+// Los editores de Windows ponen a veces una marca delante de los ficheros en UTF-8, y JSON.parse no la admite
+export function parseJson(text: string): unknown {
+  return JSON.parse(text.replace(/^\uFEFF/, ""));
+}
+
 // El texto de un fichero que puede venir con el proyecto, o null si no es un fichero normal o pasa de «max» bytes. Un enlace a
 // /dev/zero o una tubería con el nombre de un fichero de siempre dejarían vipcode leyendo hasta agotar la memoria, o esperando
 // para siempre. Con «links» en false, tampoco se siguen los enlaces

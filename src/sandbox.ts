@@ -8,6 +8,7 @@ import { bwrapPlan, findBwrap } from "./bubblewrap.js";
 import { debugLog } from "./debug.js";
 import { msg, t } from "./i18n.js";
 import { realPath } from "./permissions.js";
+import { atExit } from "./process.js";
 import { type SandboxSettings, sandboxSettings } from "./sandbox-config.js";
 import { type Scene, approvedChild, checkIsolated, emptyScene, startWatch } from "./sandbox-guard.js";
 import { type SandboxPolicy, sandboxCacheDir, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
@@ -49,7 +50,10 @@ function sessionDirs(): { dir: string; tmp: string; empty: string } {
     session = { dir, tmp: path.join(dir, "t"), empty: path.join(dir, "vacio") };
     fs.mkdirSync(session.tmp, { mode: 0o700 });
     fs.writeFileSync(session.empty, "", { mode: 0o400 });
-    process.once("exit", () => removeAway(dir, (away) => fs.rmSync(away, { recursive: true, force: true })));
+    atExit(() => {
+      removePlaceholders();
+      removeAway(dir, (away) => fs.rmSync(away, { recursive: true, force: true }));
+    });
   }
   return session;
 }
@@ -102,16 +106,20 @@ function enter(wrapped: Wrapped) {
 function leave() {
   active--;
   if (active === 0) {
-    for (const dir of pending) {
-      try {
-        // Solo si sigue vacía: rmdir no borra nada más
-        fs.rmdirSync(dir);
-      } catch {
-        // ya no está, o tiene algo
-      }
-    }
-    pending.clear();
+    removePlaceholders();
   }
+}
+
+function removePlaceholders() {
+  for (const dir of pending) {
+    try {
+      // Solo si sigue vacía: rmdir no borra nada más
+      fs.rmdirSync(dir);
+    } catch {
+      // ya no está, o tiene algo
+    }
+  }
+  pending.clear();
 }
 
 const APPARMOR = msg("En Ubuntu 24.04: sudo apt install apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict");
