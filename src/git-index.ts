@@ -13,7 +13,8 @@ export interface GitLink {
 
 // El de un proyecto con medio millón de ficheros ocupa unos 60 MB
 const MAX_INDEX = 128 * 1024 * 1024;
-const MAX_LINKS = 2000;
+// Con menos, bastaría con apuntar muchos de mentira delante para que no se mirara el que importa
+const MAX_LINKS = 100000;
 const GITLINK = 0o160000;
 const cache = new Map<string, { stamp: string; links: GitLink[] }>();
 

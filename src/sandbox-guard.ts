@@ -387,7 +387,7 @@ export function scanScene(policy: SandboxPolicy, before?: Scene): Scene {
           const folder = path.join(work, link.name);
           if (link.raw) {
             addRaw(Buffer.concat([Buffer.from(`${work}/`), link.raw, Buffer.from("/.git")]), path.join(folder, ".git"));
-          } else if (writable(folder) && realPath(folder) === folder) {
+          } else if (lstat(path.join(folder, ".git")) && writable(folder) && realPath(folder) === folder) {
             look(folder);
           }
         }

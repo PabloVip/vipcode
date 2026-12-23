@@ -118,6 +118,9 @@ test("un submódulo apuntado en el índice se mira aunque esté muy hondo o en u
   const mark = path.join(BASE, `testigo-${++count}`);
   for (const where of ["1/2/3/4/5/6/7/8/x", "node_modules/x"]) {
     const root = repo();
+    // Con muchos de mentira delante, para que no llegue a mirar el que importa
+    const head = git(root, "rev-parse", "HEAD").trim();
+    execFileSync("git", ["update-index", "--index-info"], { cwd: root, input: Array.from({ length: 5000 }, (_, i) => `160000 ${head} 0\t0/${i}\n`).join("") });
     const add = () => git(root, "update-index", "--add", "--cacheinfo", `160000,${git(root, "rev-parse", "HEAD").trim()},${where}`);
     assert.deepEqual(rel(root, during(root, () => (evil(path.join(root, where), mark), add()))), [`${where}/.git`]);
   }

@@ -16,7 +16,6 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Un proyecto ya no puede dejar tu ordenador sin memoria con solo abrirlo.** Si su `.gitignore` era un enlace a un dispositivo que no se acaba nunca, como `/dev/zero`, vipcode lo leía sin parar. Ahora los ficheros que trae un proyecto solo se leen si son ficheros normales, y una tubería con el nombre de `AGENTS.md` o de un comando tampoco lo deja colgado.
 - **Un proyecto ya no puede dejar tu ordenador sin memoria con solo abrirlo.** Si su `.gitignore` era un enlace a un dispositivo que no se acaba nunca, como `/dev/zero`, vipcode lo leía sin parar. Ahora los ficheros que trae un proyecto solo se leen si son ficheros normales, y una tubería con el nombre de `AGENTS.md`, de un comando o de un fichero que lea o escriba el agente tampoco lo deja colgado.
 - **`webfetch` reconoce tu ordenador y tu red también en las direcciones IPv6 que llevan dentro una IPv4.** Una como `http://[::ffff:127.0.0.1]/` se preguntaba como si fuera de internet, y con `webfetch` en `allow` no se preguntaba.
-
 - **En macOS, escribir en `vipcode.json` se pregunta siempre, también con letras raras.** El disco de los Mac da por iguales algunas letras: `vipcode.jſon`, con una «ſ», es el mismo fichero. vipcode no lo reconocía, y si las ediciones se aprobaban solas, el modelo podía cambiar la configuración del proyecto sin que se te preguntara.
 
 ### Añadido
