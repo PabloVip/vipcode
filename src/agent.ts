@@ -53,8 +53,12 @@ export type Mode = "build" | "plan";
 
 export interface ToolEvent {
   id: string;
+  // Los modelos repiten «id» de una respuesta a otra (y cada subagente empieza de nuevo): este no se repite
+  uid?: number;
   name: string;
   summary: string;
+  // Los argumentos tal como los ha escrito el modelo (puede no ser un JSON válido)
+  args?: string;
   // 0 = agente principal, 1 = subagente
   depth: number;
   agent: string;
@@ -122,6 +126,9 @@ Do not continue the conversation and do not call tools: answer only with the sum
 const COMPACT_SUMMARY_TOKENS = 1200;
 
 type Message = ChatCompletionMessageParam;
+
+// Para numerar las llamadas a herramientas (ToolEvent.uid)
+let callCount = 0;
 
 // Lo que pasó con cada herramienta de un paso (para detectar atascos y para la nota de relevo)
 interface CallOutcome {
@@ -912,11 +919,13 @@ export class Agent {
     const runOne = async (call: ChatCompletionMessageFunctionToolCall) => {
       const name = call.function.name;
       const args = call.function.arguments;
-      const event: ToolEvent = { id: call.id, name, summary: describeCall(name, args), depth, agent: agent.name };
+      const uid = ++callCount;
+      const event: ToolEvent = { id: call.id, uid, name, summary: describeCall(name, args), args, depth, agent: agent.name };
       this.events.onToolStart?.(event);
       let result = await this.beforeToolHooks(tools, name, args, signal);
       if (!result) {
-        result = await runTool(tools, name, args, { ...ctx, onProgress: (text) => this.events.onToolProgress?.(event, text) }, agent.readOnly);
+        const own = { ...ctx, ask: (request: PermissionRequest) => ctx.ask({ ...request, call: uid }), onProgress: (text: string) => this.events.onToolProgress?.(event, text) };
+        result = await runTool(tools, name, args, own, agent.readOnly);
         if (!result.isError && !result.output.startsWith(REJECTED)) {
           result = await this.afterToolHooks(name, args, result, signal);
         }

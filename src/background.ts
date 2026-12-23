@@ -5,6 +5,7 @@ import os from "node:os";
 import type { Readable } from "node:stream";
 import { killTree, spawnGroup } from "./process.js";
 import { showLine, stripControl } from "./sanitize.js";
+import { currentScope, inMyScope } from "./scope.js";
 import { decodeClixml } from "./shell.js";
 
 // Comandos que siguen en marcha mientras el agente hace otras cosas (unas pruebas largas, un build grande). Se
@@ -43,6 +44,8 @@ export interface BackgroundJob {
   quiet: boolean;
   // Cuántas herramientas lo están esperando ahora mismo: si termina entonces, el agente lo ve en su resultado
   attended: number;
+  // La conversación que lo lanzó, si el proceso lleva varias (vipcode acp)
+  owner: object | undefined;
   child: ChildProcessByStdio<null, Readable, Readable>;
   // Lo último que ha escrito, cuánto se ha perdido por delante y hasta dónde lo ha leído ya el agente
   buffer: string;
@@ -65,25 +68,26 @@ export interface StartOptions {
 const jobs = new Map<string, BackgroundJob>();
 let counter = 0;
 // Quien quiere enterarse de que uno ha terminado (la interfaz, para avisarte)
-const finishListeners = new Set<(job: BackgroundJob) => void>();
+const finishListeners = new Map<(job: BackgroundJob) => void, object | undefined>();
 
 // Avisa cuando uno termina, salvo si lo estaba esperando el agente (ya lo ve) o se para al cerrar vipcode. Devuelve cómo dejar
 // de escuchar
 export function onJobFinished(listener: (job: BackgroundJob) => void): () => void {
-  finishListeners.add(listener);
+  finishListeners.set(listener, currentScope());
   return () => finishListeners.delete(listener);
 }
 
 export function runningJobs(): BackgroundJob[] {
-  return [...jobs.values()].filter((job) => job.finished === null);
+  return allJobs().filter((job) => job.finished === null);
 }
 
 export function allJobs(): BackgroundJob[] {
-  return [...jobs.values()];
+  return [...jobs.values()].filter((job) => inMyScope(job.owner));
 }
 
 export function findJob(id: string): BackgroundJob | undefined {
-  return jobs.get(id);
+  const job = jobs.get(id);
+  return job && inMyScope(job.owner) ? job : undefined;
 }
 
 function wake(job: BackgroundJob) {
@@ -116,6 +120,7 @@ export function startJob(options: StartOptions): BackgroundJob {
     reported: false,
     quiet: false,
     attended: 0,
+    owner: currentScope(),
     child,
     buffer: "",
     dropped: 0,
@@ -175,7 +180,10 @@ function finished(job: BackgroundJob) {
     job.reported = true;
     return;
   }
-  for (const listener of finishListeners) {
+  for (const [listener, owner] of finishListeners) {
+    if (owner !== job.owner) {
+      continue;
+    }
     try {
       listener(job);
     } catch {

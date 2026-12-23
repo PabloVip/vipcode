@@ -23,6 +23,10 @@ export interface PermissionRequest {
   // Solo bash: la carpeta donde se ejecuta, si no es la raíz. Lo aprobado para la raíz no vale aquí: «npm test» en otra
   // carpeta ejecuta otro programa
   workdir?: string;
+  // Solo write: el cambio entero, para quien pueda enseñarlo mejor que «preview» (un editor, con vipcode acp)
+  change?: { file: string; before: string | null; after: string };
+  // La llamada a la herramienta que lo pide (ToolEvent.uid)
+  call?: number;
 }
 
 export interface PermissionReply {
