@@ -16,6 +16,8 @@ export interface PriceTable extends ModelPrice {
 // 1 hora, lectura de la caché y salida. Sacados de https://platform.claude.com/docs/en/about-claude/pricing (diciembre
 // de 2026). Si Anthropic los cambia, se cambian aquí (o cada uno en su configuración, con «price» en el modelo)
 export const CLAUDE_PRICES: Record<string, PriceTable> = {
+  "claude-opus-5-6": { input: 4, cacheWrite: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20 },
+  "claude-sonnet-5-6": { input: 2, cacheWrite: 2.5, cacheWrite1h: 4, cacheRead: 0.1, output: 10 },
   "claude-opus-5-5": { input: 4, cacheWrite: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20 },
   "claude-sonnet-5-5": { input: 2, cacheWrite: 2.5, cacheWrite1h: 4, cacheRead: 0.1, output: 10 },
   "claude-haiku-5-5": {
@@ -31,6 +33,8 @@ export const CLAUDE_PRICES: Record<string, PriceTable> = {
   "claude-fable-5-2": { input: 8, cacheWrite: 10, cacheWrite1h: 16, cacheRead: 0.2, output: 40 },
   "claude-fable-5-1": { input: 10, cacheWrite: 12.5, cacheWrite1h: 20, cacheRead: 0.25, output: 50 },
   "claude-fable-5": { input: 10, cacheWrite: 12.5, cacheWrite1h: 20, cacheRead: 1, output: 50 },
+  "claude-mythos-5-2": { input: 8, cacheWrite: 10, cacheWrite1h: 16, cacheRead: 0.2, output: 40 },
+  "claude-mythos-5-1": { input: 10, cacheWrite: 12.5, cacheWrite1h: 20, cacheRead: 0.25, output: 50 },
   "claude-opus-5": { input: 5, cacheWrite: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25 },
   "claude-opus-4-8": { input: 5, cacheWrite: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25 },
   "claude-opus-4-7": { input: 5, cacheWrite: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25 },
@@ -51,6 +55,8 @@ export interface CostUsage {
   cacheRead?: number;
   // El modelo que contestó de verdad (con el relevo del servidor de Anthropic puede ser otro Claude)
   model?: string;
+  // Con ese relevo, lo que gastaron antes los que rechazaron la petición (lo que se cobra de ello)
+  declined?: CostUsage[];
 }
 
 function validNumber(value: unknown): value is number {
@@ -121,7 +127,9 @@ export function priceFor(provider: ProviderConfig, model: ModelConfig, served?: 
   if (!officialAnthropic(provider)) {
     return null;
   }
-  return (served && CLAUDE_PRICES[served]) || CLAUDE_PRICES[model.id] || null;
+  // Algunos llevan la fecha detrás (claude-haiku-4-5-20251001): cuestan lo mismo
+  const official = (id: string) => CLAUDE_PRICES[id.replace(/-\d{8}$/, "")];
+  return (served && official(served)) || official(model.id) || null;
 }
 
 // Lo que cuesta una llamada en dólares. Sin desglose (proveedores compatibles con OpenAI), toda la entrada al precio normal
@@ -144,6 +152,11 @@ export function costOf(price: PriceTable, usage: CostUsage): number {
     cacheRead * perToken(rate.cacheRead, rate.input * 0.1) +
     usage.completion * perToken(rate.output, 0)
   );
+}
+
+// Lo que cuesta una llamada con lo que gastaron antes los Claude que la rechazaron, cada uno a su precio
+export function totalCost(provider: ProviderConfig, model: ModelConfig, price: PriceTable, usage: CostUsage): number {
+  return (usage.declined || []).reduce((sum, one) => sum + costOf(priceFor(provider, model, one.model) || price, one), costOf(price, usage));
 }
 
 // Un tope de la configuración en dólares: un número mayor que 0, o nada (0 = sin tope)

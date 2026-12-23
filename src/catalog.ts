@@ -454,9 +454,14 @@ export const CATALOG: ProviderConfig[] = [
     paid: true,
     apiKeyEnv: "ANTHROPIC_API_KEY",
     signup: "https://platform.claude.com/settings/keys",
-    freeInfo: "De pago, sin plan gratis: pagas lo que uses con tu clave. Opus 5.5 es el mejor, Sonnet 5.5 cuesta la mitad y Haiku 5.5 muy poco.",
+    freeInfo: "De pago, sin plan gratis: pagas lo que uses con tu clave. Opus 5.6 es el mejor, Sonnet 5.6 cuesta la mitad y Haiku 5.5 muy poco.",
     models: [
+      // El esfuerzo medio es el que recomienda Anthropic para empezar con los 5.6; en tu configuración puedes poner otro
+      m("claude-opus-5-6", 1000000, { vision: true, reasoningEffort: "medium" }),
+      // Los 5.5 cuestan lo mismo. Se quedan para quien los tenga en sus favoritos y porque el 5.6 de Opus no funciona en las
+      // organizaciones sin retención de datos: ahí sigue el 5.5
       m("claude-opus-5-5", 1000000, { vision: true, reasoningEffort: "high" }),
+      m("claude-sonnet-5-6", 1000000, { vision: true, reasoningEffort: "medium" }),
       m("claude-sonnet-5-5", 1000000, V),
       m("claude-haiku-5-5", 1000000, V),
     ],

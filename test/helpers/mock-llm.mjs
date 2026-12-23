@@ -116,11 +116,13 @@ export async function startMock(handler) {
   };
 }
 
-// Una respuesta en el formato de la API de Anthropic: { text, tools, reasoning (con firma), usage, stopReason }
+// Una respuesta en el formato de la API de Anthropic: { text, tools, reasoning (con firma), usage, stopReason, stopDetails,
+// model }. Con «blocks», los bloques tal cual y en ese orden, para lo que no cabe en lo anterior (razonamiento entre llamadas,
+// relevos); en uno de razonamiento, «silentMs» es cuánto piensa mandando solo trozos vacíos, como los Claude 5.6
 async function sendClaude(res, reply) {
   const send = (o) => res.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`);
   const usage = reply.usage || { input_tokens: 10, output_tokens: 5 };
-  send({ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: usage.input_tokens || 0, cache_read_input_tokens: usage.cache_read_input_tokens || 0, cache_creation_input_tokens: usage.cache_creation_input_tokens || 0, output_tokens: 1 } } });
+  send({ type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: reply.model || "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: usage.input_tokens || 0, cache_read_input_tokens: usage.cache_read_input_tokens || 0, cache_creation_input_tokens: usage.cache_creation_input_tokens || 0, output_tokens: 1 } } });
   let index = 0;
   if (reply.reasoning) {
     send({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "", signature: "" } });
@@ -145,8 +147,27 @@ async function sendClaude(res, reply) {
     send({ type: "content_block_stop", index });
     index++;
   });
-  const stop = reply.stopReason || ((reply.tools || []).length > 0 ? "tool_use" : "end_turn");
-  send({ type: "message_delta", delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: usage.output_tokens || 0 } });
+  for (const { silentMs = 0, ...block } of reply.blocks || []) {
+    const start = { thinking: { thinking: "", signature: "" }, text: { text: "" }, tool_use: { input: {} } }[block.type] || {};
+    send({ type: "content_block_start", index, content_block: { ...block, ...start } });
+    const delta = (one) => send({ type: "content_block_delta", index, delta: one });
+    if (block.type === "thinking") {
+      for (let waited = 0; waited < silentMs; waited += 200) {
+        delta({ type: "thinking_delta", thinking: "" });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      delta({ type: "thinking_delta", thinking: block.thinking });
+      delta({ type: "signature_delta", signature: block.signature });
+    } else if (block.type === "text") {
+      delta({ type: "text_delta", text: block.text });
+    } else if (block.type === "tool_use") {
+      delta({ type: "input_json_delta", partial_json: JSON.stringify(block.input) });
+    }
+    send({ type: "content_block_stop", index });
+    index++;
+  }
+  const stop = reply.stopReason || ((reply.tools || []).length > 0 || (reply.blocks || []).at(-1)?.type === "tool_use" ? "tool_use" : "end_turn");
+  send({ type: "message_delta", delta: { stop_reason: stop, stop_sequence: null, ...(reply.stopDetails ? { stop_details: reply.stopDetails } : {}) }, usage: { output_tokens: usage.output_tokens || 0, ...(usage.iterations ? { iterations: usage.iterations } : {}) } });
   send({ type: "message_stop" });
   res.end();
 }

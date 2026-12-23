@@ -32,7 +32,7 @@ test("anthropic: una tarea con herramientas, con la clave, caché y el razonamie
     return { text: "Hecho: ya pone Murcia.", usage: { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 20 } };
   });
   const ws = tempWorkspace({ "hola.txt": "hola mundo\n" });
-  ws.writeConfig({ providers: [claude(mock.url, [{ id: "claude-opus-5-5", context: 200000, reasoningEffort: "high" }])], enabledProviders: ["claude"] });
+  ws.writeConfig({ providers: [claude(mock.url, [{ id: "claude-opus-5-6", context: 200000, reasoningEffort: "high" }])], enabledProviders: ["claude"] });
   const result = await runVip(["run", "cambia mundo por Murcia", "--yolo"], { cwd: ws.proj, home: ws.home });
   assert.match(result.output, /ya pone Murcia/);
   assert.equal(ws.read("hola.txt"), "hola Murcia\n");
@@ -216,7 +216,7 @@ test("anthropic: está en el catálogo como de pago y /connect comprueba la clav
   const entry = CATALOG.find((one) => one.name === "anthropic");
   assert.equal(entry.api, "anthropic");
   assert.equal(entry.paid, true);
-  assert.ok(entry.models.some((model) => model.id === "claude-opus-5-5"));
+  assert.ok(entry.models.some((model) => model.id === "claude-opus-5-6"));
   const mock = await startMock(({ path: url, headers }) => {
     if (url.endsWith("/v1/models")) {
       return headers["x-api-key"] === "sk-ant-buena" && headers["anthropic-version"] ? { json: { data: [] } } : { status: 401, json: { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } } };
