@@ -400,3 +400,20 @@ test("cupo: un modelo que siempre falla no se come el de su proveedor (simulaci√
   assert.ok(odd <= 8, `fallos: ${odd}`);
   assert.equal(changed, 0);
 });
+
+test("pausas: que Claude no quiera contestar por sus filtros no cuenta como un fallo, y se sigue usando", async (t) => {
+  const mock = await startMock((request) => {
+    if (!request.path.endsWith("/v1/messages")) {
+      return { text: "soy el otro" };
+    }
+    return JSON.stringify(request.body).includes("exploit") ? { blocks: [], stopReason: "refusal", stopDetails: { type: "refusal", category: "cyber" } } : { text: "soy Claude" };
+  });
+  t.after(() => mock.close());
+  const claude = { name: "anthropic", baseURL: `${mock.url}/anthropic`, api: "anthropic", paid: true, apiKey: "x", models: [{ id: "claude-opus-5-6", context: 100000 }] };
+  const { ask, notices } = makeRouter([claude, provider("otro", mock.url, ["m"])], { favorites: ["anthropic/claude-opus-5-6", "otro/m"] });
+  for (let i = 0; i < 3; i++) {
+    assert.equal(await ask([{ role: "user", content: `explica este exploit ${i}` }]), "otro/m");
+  }
+  assert.equal(await ask([{ role: "user", content: "ordena estos ficheros" }]), "anthropic/claude-opus-5-6");
+  assert.doesNotMatch(notices.join("\n"), /pausa/);
+});
