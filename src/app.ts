@@ -11,7 +11,7 @@ import { CATALOG } from "./catalog.js";
 import { type CommandDefinition, expandCommand, loadCommands } from "./commands.js";
 import { cleanCommitMessage, commitContext, commitMessages, gitCommit, gitRoot, pendingFiles, runGit, stagedFiles } from "./commit.js";
 import { formatUSD } from "./cost.js";
-import { CONFIG_PATH, type Config, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, loadConfig, setGlobalConfigValue } from "./config.js";
+import { CONFIG_PATH, type Config, type McpServerConfig, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, loadConfig, setGlobalConfigValue } from "./config.js";
 import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from "./discovery.js";
 import { describeHooks, hookCount } from "./hooks.js";
 import { isRemoteSession, loginOpenRouter, openBrowser } from "./login.js";
@@ -203,7 +203,8 @@ export class App {
 
   constructor(
     readonly root: string,
-    options: { session?: Session; agentName?: string; trusted?: boolean } = {},
+    // «mcp»: los servidores que manda el editor (vipcode acp). Si hay uno con el mismo nombre en tu configuración, vale el tuyo
+    options: { session?: Session; agentName?: string; trusted?: boolean; mcp?: Record<string, McpServerConfig> } = {},
   ) {
     this.trust = projectTrust(root);
     this.trusted = options.trusted ?? this.trust.trusted;
@@ -233,8 +234,10 @@ export class App {
       this.lsp = null;
     }
     this.mcp = null;
-    if (Object.keys(this.config.mcp || {}).length > 0) {
-      this.mcp = new McpManager(this.config.mcp, root);
+    const mine = this.config.mcp || {};
+    const servers = { ...options.mcp, ...mine };
+    if (Object.keys(servers).length > 0) {
+      this.mcp = new McpManager(servers, root, new Set(Object.keys(servers).filter((name) => !Object.hasOwn(mine, name))));
     }
     this.snapshots = new Snapshots(root, this.config.snapshot !== false);
     this.agent = new Agent(

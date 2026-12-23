@@ -35,6 +35,7 @@ Uso:
   vipcode [mensaje]                abre la interfaz en la carpeta actual
   vipcode run "tarea"              hace la tarea y termina (sin interfaz)
   vipcode run --json "tarea"       igual, pero en stdout solo JSON (una línea por evento y el resultado al final)
+  vipcode acp                      para usarlo dentro de un editor (Zed, JetBrains, Neovim…): lo abre el editor
   vipcode auth login [proveedor]   guarda la clave de un proveedor gratuito (en OpenRouter, iniciando sesión)
   vipcode auth list                proveedores, claves configuradas y dónde conseguirlas
   vipcode auth logout <proveedor>  borra una clave guardada
@@ -123,7 +124,7 @@ function parseArgs(argv: string[]): Options {
     force: false,
     tutorial: false,
   };
-  const commands = ["run", "auth", "models", "limites", "limits", "doctor", "bug", "tutorial", "skills", "sessions", "export", "update", "trust", "untrust", "help"];
+  const commands = ["run", "acp", "auth", "models", "limites", "limits", "doctor", "bug", "tutorial", "skills", "sessions", "export", "update", "trust", "untrust", "help"];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "-c" || arg === "--continue") {
@@ -622,6 +623,12 @@ async function main() {
       jsonRun?.error(message);
       showError(message);
     };
+  }
+  // Dentro de un editor: la carpeta de cada conversación la dice él
+  if (options.command === "acp") {
+    const { runAcp } = await import("./acp-process.js");
+    process.exitCode = await runAcp({ model: options.model, agent: options.agent, yolo: options.yolo });
+    return;
   }
   // El tutorial va en su carpeta de prácticas, para no tocar tus ficheros
   if (options.command === "tutorial") {

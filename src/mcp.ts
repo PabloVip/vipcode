@@ -26,7 +26,7 @@ const EXTRA_INHERITED = ["LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP", 
 
 // Variables de un servidor MCP local. No hereda tu entorno entero: si el paquete del servidor estuviera comprometido
 // (como pasa a veces con paquetes de npm), se llevaría tus claves y todo lo demás. Lo que necesite, en "environment"
-export function serverEnvironment(environment: Record<string, string> = {}): Record<string, string> {
+export function serverEnvironment(environment: Record<string, string> = {}, expand: (text: string) => string = expandEnv): Record<string, string> {
   const env: Record<string, string> = getDefaultEnvironment();
   for (const name of EXTRA_INHERITED) {
     const value = process.env[name];
@@ -35,7 +35,7 @@ export function serverEnvironment(environment: Record<string, string> = {}): Rec
     }
   }
   for (const [name, value] of Object.entries(environment)) {
-    env[name] = expandEnv(String(value));
+    env[name] = expand(String(value));
   }
   return env;
 }
@@ -172,6 +172,9 @@ export class McpManager {
   constructor(
     private configs: Record<string, McpServerConfig>,
     private root: string,
+    // Los que manda el editor (vipcode acp): sus {env:NOMBRE} no se cambian por nada. Ahí ya vienen los valores de verdad, y si
+    // no, un servidor puesto en el editor podría pedir las claves que tiene vipcode en su entorno
+    private literal: ReadonlySet<string> = new Set(),
   ) {
     for (const [name, config] of Object.entries(configs || {})) {
       this.servers.set(name, { name, state: config?.enabled === false ? "desactivado" : "conectando", tools: [] });
@@ -206,6 +209,7 @@ export class McpManager {
     const timeout = config.timeoutMs || 30000;
     const client = new Client({ name: "vipcode", version: VERSION });
     const isRemote = isRemoteConfig(config);
+    const expand = this.literal.has(server.name) ? String : expandEnv;
     const withTimeout = <T>(promise: Promise<T>, what: string): Promise<T> => limited(promise, what, timeout);
 
     if (isRemote) {
@@ -213,7 +217,7 @@ export class McpManager {
         throw new Error("falta la url del servidor remoto");
       }
       const url = new URL(config.url);
-      const headers = Object.fromEntries(Object.entries(config.headers || {}).map(([name, value]) => [name, expandEnv(String(value))]));
+      const headers = Object.fromEntries(Object.entries(config.headers || {}).map(([name, value]) => [name, expand(String(value))]));
       const requestInit = { headers };
       // Solo con una sesión ya iniciada. Sin ella se conecta como siempre, y si el servidor la pide se dice cómo iniciarla: ni
       // se registra nada en el servidor ni se abre el navegador sin que lo pidas
@@ -252,7 +256,7 @@ export class McpManager {
         // Por su ruta completa: en Windows, «npx» buscaría primero un npx.cmd en la carpeta del proyecto
         command: findProgram(command[0]) || command[0],
         args: command.slice(1),
-        env: serverEnvironment(config.environment),
+        env: serverEnvironment(config.environment, expand),
         cwd: config.cwd || this.root,
         // Su salida de errores no debe ensuciar la pantalla
         stderr: "pipe",

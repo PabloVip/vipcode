@@ -3,6 +3,7 @@
 import { type ChildProcess, type ChildProcessByStdio, type SpawnOptions, spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import type { Readable } from "node:stream";
+import { currentScope, inMyScope } from "./scope.js";
 import { system32 } from "./shell.js";
 
 // Los comandos que lanza vipcode: cómo se paran con todo lo que hayan lanzado, cómo se espera a que terminen sin quedarse
@@ -19,7 +20,8 @@ const started = new WeakMap<ChildProcess, number>();
 
 const exited = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null;
 
-const alive = new Set<ChildProcess>();
+// Cada uno, con la conversación que lo lanzó si el proceso lleva varias (vipcode acp)
+const alive = new Map<ChildProcess, object | undefined>();
 const stopping = new Map<ChildProcess, Promise<void>>();
 let hooked = false;
 let onInterrupt: (() => void) | null = null;
@@ -120,13 +122,14 @@ export function killTreeNow(child: ChildProcess) {
   }
 }
 
-// Para todos los que siguen vivos, por las buenas (/exit, Ctrl+C dos veces)
+// Para todos los que siguen vivos (los de esta conversación, si hay varias), por las buenas (/exit, Ctrl+C dos veces)
 export async function stopAllProcesses(): Promise<void> {
-  await Promise.allSettled([...alive].map((child) => killTree(child)));
+  const mine = [...alive].filter(([, owner]) => inMyScope(owner));
+  await Promise.allSettled(mine.map(([child]) => killTree(child)));
 }
 
 function killAllNow() {
-  for (const child of alive) {
+  for (const child of alive.keys()) {
     killTreeNow(child);
   }
   alive.clear();
@@ -191,7 +194,7 @@ export function spawnGroup(
   }
   hookExit();
   started.set(child, Date.now());
-  alive.add(child);
+  alive.set(child, currentScope());
   const forget = () => {
     // Si se está parando, sigue en el registro hasta que lo hayan parado del todo: su salida puede cerrarse antes
     if (!stopping.has(child)) {

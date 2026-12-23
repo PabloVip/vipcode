@@ -15,6 +15,7 @@ import { isSecretPath } from "./secrets.js";
 import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, runningJobs, startJob, stopJob, waitForJob } from "./background.js";
 import type { Permission, PermissionReply, PermissionRequest } from "./permissions.js";
 import { stripControl } from "./sanitize.js";
+import { perScope } from "./scope.js";
 import { isInside, protectedDirs } from "./paths.js";
 import { listFiles } from "./filelist.js";
 import { findLongRunning, looksLikeServer } from "./long-running.js";
@@ -210,17 +211,18 @@ interface Change {
   // Lo último que escribió el agente: si el fichero ya no está así, alguien lo ha cambiado después y /undo no lo toca
   written: Buffer;
 }
-const undoStack: Change[][] = [];
+const undoStack = perScope<Change[][]>(() => []);
 
 export function beginTurn() {
-  undoStack.push([]);
+  undoStack().push([]);
 }
 
 function recordChange(file: string, previous: Buffer | null, written: Buffer) {
-  if (undoStack.length === 0) {
-    undoStack.push([]);
+  const stack = undoStack();
+  if (stack.length === 0) {
+    stack.push([]);
   }
-  const group = undoStack[undoStack.length - 1];
+  const group = stack[stack.length - 1];
   // Solo guardamos el estado anterior al turno (las siguientes ediciones del mismo fichero no lo cambian) y lo último escrito
   const existing = group.find((change) => change.file === file);
   if (existing) {
@@ -233,8 +235,9 @@ function recordChange(file: string, previous: Buffer | null, written: Buffer) {
 // Restaura los ficheros del último turno que cambió algo, salvo los que han cambiado después (esos se dejan como están y se
 // devuelven en «kept»: deshacerlos borraría tu trabajo)
 export function undoLastTurn(root: string): { files: string[]; kept: string[] } {
-  while (undoStack.length > 0) {
-    const group = undoStack.pop()!;
+  const stack = undoStack();
+  while (stack.length > 0) {
+    const group = stack.pop()!;
     if (group.length === 0) {
       continue;
     }
@@ -758,7 +761,7 @@ const writeFile: Tool = {
       preview = unifiedDiff(previous, content);
       stats = diffCounts(previous, content);
     }
-    const reply = await ctx.ask({ kind: "write", title, preview, subject: rel(ctx.root, file) });
+    const reply = await ctx.ask({ kind: "write", title, preview, subject: rel(ctx.root, file), change: { file, before: exists ? previous : null, after: content } });
     if (!reply.allow) {
       return rejected(reply, "escribir el fichero");
     }
@@ -1088,7 +1091,7 @@ async function applyEdits(ctx: ToolContext, pathArg: unknown, edits: TextEdit[],
   }
   const diff = unifiedDiff(original, updated);
   const changes = multi ? ` (${edits.length} cambios)` : "";
-  const reply = await ctx.ask({ kind: "write", title: `Editar ${rel(ctx.root, file)}${changes}`, preview: diff, subject: rel(ctx.root, file) });
+  const reply = await ctx.ask({ kind: "write", title: `Editar ${rel(ctx.root, file)}${changes}`, preview: diff, subject: rel(ctx.root, file), change: { file, before: original, after: updated } });
   if (!reply.allow) {
     return { output: rejected(reply, "la edición") };
   }
