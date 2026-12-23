@@ -5,22 +5,25 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import pc from "picocolors";
-import { agentName } from "./agents.js";
+import { agentLabel, findAgent } from "./agents.js";
 import { App } from "./app.js";
 import type { RunOptions, UiAdapter } from "./app-types.js";
-import { BUILTIN_COMMANDS } from "./builtin-commands.js";
+import { BUILTIN_COMMANDS, commandName } from "./builtin-commands.js";
 import { jobSummary, runningJobs } from "./background.js";
+import { dateLocale, t } from "./i18n.js";
+import { initLanguage, languageNotice } from "./language.js";
+import { saysYes } from "./permission-keys.js";
 import { setInterruptHandler } from "./process.js";
 import { removeAuth } from "./auth.js";
 import { configNotices, loadConfig } from "./config.js";
 import { isImagePath, toDataUrl } from "./images.js";
 import { doctorReport } from "./doctor.js";
 import { limitsReport } from "./limits.js";
-import { LEGAL_NOTICE, REPO_URL, VERSION } from "./meta.js";
+import { legalNotice, REPO_URL, VERSION } from "./meta.js";
 import { createNotifier } from "./notify.js";
 import { NoSlotError } from "./router.js";
 import { JsonRun } from "./runjson.js";
-import { appendHistory, exportMarkdown, listSessions, loadSession, resolveSession, saveExport } from "./session.js";
+import { appendHistory, exportMarkdown, listSessions, loadSession, resolveSession, saveExport, sessionTitle } from "./session.js";
 import { showLine } from "./sanitize.js";
 import { createSkill, installSkills, loadSkills, removeSkill } from "./skills.js";
 import { type ProjectTrust, projectTrust, trustProject, untrustProject } from "./trust.js";
@@ -30,8 +33,8 @@ import { restartVipcode, updateVipcode } from "./update.js";
 import { completeMention } from "./mentions.js";
 import { plainAdapter, plainEvents, plainPermissionPrompt, printLog, progressLine, ui } from "./ui.js";
 
-
-const USAGE = `vipcode ${VERSION} · agente de programación para la terminal con IAs gratuitas
+function usage(): string {
+  return t`vipcode ${VERSION} · agente de programación para la terminal con IAs gratuitas
 
 Uso:
   vipcode [mensaje]                abre la interfaz en la carpeta actual
@@ -71,6 +74,7 @@ Opciones:
 
 Código, dudas y errores: ${REPO_URL}
 `;
+}
 
 interface Options {
   command: string;
@@ -92,18 +96,18 @@ interface Options {
 }
 
 function helpText(): string {
-  const lines = [USAGE, "Comandos dentro de la interfaz:"];
+  const lines = [usage(), t("Comandos dentro de la interfaz:")];
   for (const command of BUILTIN_COMMANDS) {
-    const name = `/${command.name}${command.args ? ` ${command.args}` : ""}`;
-    lines.push(`  ${name.padEnd(24)} ${command.description}`);
+    const name = `/${commandName(command)}${command.args ? ` ${t(command.args)}` : ""}`;
+    lines.push(`  ${name.padEnd(24)} ${t(command.description)}`);
   }
   lines.push(
-    "  /init                    crea o mejora AGENTS.md",
+    t("  /init                    crea o mejora AGENTS.md"),
     "",
-    "Atajos: Enter envía · Alt+Enter o \\ al final = nueva línea · Tab cambia de agente · Esc interrumpe",
-    "        Ctrl+C dos veces sale · @ruta adjunta ficheros e imágenes · Ctrl+V pega una imagen",
+    t("Atajos: Enter envía · Alt+Enter o \\ al final = nueva línea · Tab cambia de agente · Esc interrumpe"),
+    t("        Ctrl+C dos veces sale · @ruta adjunta ficheros e imágenes · Ctrl+V pega una imagen"),
     "",
-    LEGAL_NOTICE,
+    legalNotice(),
   );
   return lines.join("\n");
 }
@@ -179,7 +183,7 @@ function loadImages(files: string[], root: string): string[] {
   for (const file of files) {
     const abs = path.resolve(root, file);
     if (!fs.existsSync(abs) || !isImagePath(abs)) {
-      ui.error(`No encuentro la imagen ${file}`);
+      ui.error(t`No encuentro la imagen ${file}`);
       process.exit(1);
     }
     images.push(toDataUrl(abs));
@@ -216,7 +220,7 @@ function cliAdapter(rl: readline.Interface): UiAdapter {
       items.forEach((item, index) => {
         console.log(`  ${pc.bold(String(index + 1).padStart(2))}. ${item.label}${item.description ? pc.dim(` — ${item.description}`) : ""}`);
       });
-      const answer = (await rl.question("Número (Enter para cancelar): ")).trim();
+      const answer = (await rl.question(t("Número (Enter para cancelar): "))).trim();
       const index = Number(answer) - 1;
       if (!answer || Number.isNaN(index) || !items[index]) {
         return null;
@@ -238,17 +242,17 @@ async function runAuth(options: Options, root: string) {
   await app.detectLocalModels();
   if (!sub || sub === "list") {
     console.log(app.providersTable());
-    console.log(pc.dim("\nAñade una clave con: vipcode auth login <proveedor>"));
+    console.log(pc.dim(t("\nAñade una clave con: vipcode auth login <proveedor>")));
     return;
   }
   if (sub === "logout") {
     if (!name) {
-      ui.error("Uso: vipcode auth logout <proveedor>");
+      ui.error(t("Uso: vipcode auth logout <proveedor>"));
       process.exitCode = 1;
     } else if (removeAuth(name)) {
-      ui.info(`Clave de ${name} borrada.`);
+      ui.info(t`Clave de ${name} borrada.`);
     } else {
-      ui.error(`No había ninguna clave guardada para ${name}.`);
+      ui.error(t`No había ninguna clave guardada para ${name}.`);
       process.exitCode = 1;
     }
     return;
@@ -262,7 +266,7 @@ async function runAuth(options: Options, root: string) {
     }
     return;
   }
-  ui.error(`Subcomando desconocido: ${sub}. Usa login, list o logout.`);
+  ui.error(t`Subcomando desconocido: ${sub}. Usa login, list o logout.`);
   process.exitCode = 1;
 }
 
@@ -273,32 +277,32 @@ function runSkills(options: Options, root: string) {
   if (!sub || sub === "list") {
     const skills = loadSkills(root, config);
     if (skills.length === 0) {
-      ui.info("Todavía no tienes skills.");
+      ui.info(t("Todavía no tienes skills."));
     }
     for (const skill of skills) {
       const description = skill.description.length > 90 ? `${skill.description.slice(0, 89)}…` : skill.description;
       console.log(`  ${pc.bold(skill.name.padEnd(24))} ${description}`);
-      console.log(pc.dim(`  ${"".padEnd(24)} ${skill.where}${skill.userInvocable ? ` · /${skill.name}` : " · solo la usa el agente"}`));
+      console.log(pc.dim(`  ${"".padEnd(24)} ${skill.where}${skill.userInvocable ? ` · /${skill.name}` : t(" · solo la usa el agente")}`));
     }
-    console.log(pc.dim("\nInstala más con «vipcode skills add <carpeta o repositorio git>» o crea una con «vipcode skills new <nombre>»."));
+    console.log(pc.dim(t("\nInstala más con «vipcode skills add <carpeta o repositorio git>» o crea una con «vipcode skills new <nombre>».")));
     return;
   }
   try {
     if (sub === "add") {
       if (!target) {
-        ui.error("Uso: vipcode skills add <carpeta | https://github.com/usuario/repo[/tree/rama/carpeta] | usuario/repo> [--project] [--force]");
+        ui.error(t("Uso: vipcode skills add <carpeta | https://github.com/usuario/repo[/tree/rama/carpeta] | usuario/repo> [--project] [--force]"));
         process.exitCode = 1;
         return;
       }
       const result = installSkills(target, root, { project: options.project, force: options.force });
       for (const item of result.installed) {
-        ui.info(`Instalada ${pc.bold(item.name)} en ${item.dir}`);
+        ui.info(t`Instalada ${pc.bold(item.name)} en ${item.dir}`);
       }
       for (const item of result.skipped) {
         ui.notice(`${item.name}: ${item.reason}`);
       }
       if (result.installed.length > 0) {
-        ui.info(pc.dim("Las skills pueden traer scripts: si no conoces su origen, revísalas. vipcode pide permiso antes de ejecutar cualquier comando."));
+        ui.info(pc.dim(t("Las skills pueden traer scripts: si no conoces su origen, revísalas. vipcode pide permiso antes de ejecutar cualquier comando.")));
       } else {
         process.exitCode = 1;
       }
@@ -306,21 +310,21 @@ function runSkills(options: Options, root: string) {
     }
     if (sub === "new") {
       if (!target) {
-        ui.error("Uso: vipcode skills new <nombre> [--project]");
+        ui.error(t("Uso: vipcode skills new <nombre> [--project]"));
         process.exitCode = 1;
         return;
       }
       const dir = createSkill(target, root, options.project);
-      ui.info(`Creada ${path.join(dir, "SKILL.md")}. Edítala: en «description» pon cuándo debe usarse y debajo, las instrucciones.`);
+      ui.info(t`Creada ${path.join(dir, "SKILL.md")}. Edítala: en «description» pon cuándo debe usarse y debajo, las instrucciones.`);
       return;
     }
     if (sub === "remove" || sub === "rm" || sub === "delete") {
       if (!target) {
-        ui.error("Uso: vipcode skills remove <nombre>");
+        ui.error(t("Uso: vipcode skills remove <nombre>"));
         process.exitCode = 1;
         return;
       }
-      ui.info(`Borrada ${removeSkill(target, root, config)}`);
+      ui.info(t`Borrada ${removeSkill(target, root, config)}`);
       return;
     }
   } catch (err) {
@@ -328,7 +332,7 @@ function runSkills(options: Options, root: string) {
     process.exitCode = 1;
     return;
   }
-  ui.error(`Subcomando desconocido: ${sub}. Usa list, add, new o remove.`);
+  ui.error(t`Subcomando desconocido: ${sub}. Usa list, add, new o remove.`);
   process.exitCode = 1;
 }
 
@@ -336,20 +340,20 @@ function runSkills(options: Options, root: string) {
 // si hay algo de eso
 function showTrust(trust: ProjectTrust): boolean {
   const { changes, settings } = describeTrust(trust);
-  const title = showLine(`Esta carpeta trae su propia configuración de vipcode (${joinList(trust.files, Infinity)}).`);
+  const title = showLine(t`Esta carpeta trae su propia configuración de vipcode (${joinList(trust.files, Infinity)}).`);
   const rest = joinList(settings, 8);
   if (changes.length === 0) {
     console.log(title);
-    console.log(settings.length > 0 ? `  Solo cambia ajustes sin riesgo: ${rest}.` : "  No cambia nada de lo que tienes.");
+    console.log(settings.length > 0 ? t`  Solo cambia ajustes sin riesgo: ${rest}.` : t("  No cambia nada de lo que tienes."));
     return false;
   }
   console.log(pc.yellow(`⚠ ${title}`));
-  console.log("  Si la usas, vipcode:");
+  console.log(t("  Si la usas, vipcode:"));
   for (const change of changes) {
     console.log(`  · ${change}`);
   }
   if (settings.length > 0) {
-    console.log(`  · y cambiará ajustes sin riesgo: ${rest}`);
+    console.log(t`  · y cambiará ajustes sin riesgo: ${rest}`);
   }
   return true;
 }
@@ -357,12 +361,12 @@ function showTrust(trust: ProjectTrust): boolean {
 // Antes de abrir la interfaz: ¿usamos la configuración del proyecto?
 async function askTrust(trust: ProjectTrust): Promise<boolean> {
   if (showTrust(trust)) {
-    console.log(pc.dim("  Si la carpeta es tuya o de alguien de confianza, puedes decir que sí. Si la has descargado y no sabes qué trae, mejor di que no: vipcode funcionará igual, con tu configuración de siempre."));
+    console.log(pc.dim(t("  Si la carpeta es tuya o de alguien de confianza, puedes decir que sí. Si la has descargado y no sabes qué trae, mejor di que no: vipcode funcionará igual, con tu configuración de siempre.")));
   }
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = (await rl.question("¿Usar la configuración de esta carpeta? (s/N) ")).trim().toLowerCase();
-    return ["s", "si", "sí", "y", "yes"].includes(answer);
+    const answer = await rl.question(t("¿Usar la configuración de esta carpeta? (s/N) "));
+    return saysYes(answer);
   } catch {
     return false;
   } finally {
@@ -371,17 +375,17 @@ async function askTrust(trust: ProjectTrust): Promise<boolean> {
 }
 
 function noModelsHelp() {
-  ui.error('No hay ningún modelo disponible (los proveedores sin clave se desactivan con "keyless": false o al limitar enabledProviders).');
-  console.log(`Añade una clave gratuita con:   vipcode auth login
+  ui.error(t('No hay ningún modelo disponible (los proveedores sin clave se desactivan con "keyless": false o al limitar enabledProviders).'));
+  console.log(t(`Añade una clave gratuita con:   vipcode auth login
 O exporta una variable, p. ej.:  export GEMINI_API_KEY="..."
-Proveedores y enlaces:           vipcode auth list`);
+Proveedores y enlaces:           vipcode auth list`));
 }
 
 // vipcode run "tarea": hace la tarea con texto normal y termina. Con --json («json»), en stdout solo eventos JSON
 async function runOnce(app: App, options: Options, root: string, json: JsonRun | null) {
   const text = options.args.join(" ").trim();
   if (text === "") {
-    ui.error(`Uso: vipcode run${json ? " --json" : ""} "tarea"`);
+    ui.error(t`Uso: vipcode run${json ? " --json" : ""} "tarea"`);
     process.exitCode = 1;
     return;
   }
@@ -404,7 +408,7 @@ async function runOnce(app: App, options: Options, root: string, json: JsonRun |
       process.exit(130);
     }
     controller.abort();
-    console.log(pc.dim("\n(cancelando; pulsa Ctrl+C otra vez para salir ya)"));
+    console.log(pc.dim(t("\n(cancelando; pulsa Ctrl+C otra vez para salir ya)")));
   };
   setInterruptHandler(interrupt);
   // En una terminal, Ctrl+C no llega como señal sino como una tecla al readline: sin esto, el primero cerraba la entrada
@@ -427,7 +431,7 @@ async function runOnce(app: App, options: Options, root: string, json: JsonRun |
     }
     await app.runPrompt(input, runOptions, controller.signal);
     if (controller.signal.aborted) {
-      ui.info("(cancelado)");
+      ui.info(t("(cancelado)"));
       process.exitCode = 130;
     } else {
       if (app.agent.cutOff) {
@@ -437,12 +441,12 @@ async function runOnce(app: App, options: Options, root: string, json: JsonRun |
       if (!json && app.agent.session.messages.length > 0) {
         // Para seguir esta conversación más tarde
         const id = app.agent.session.id;
-        ui.info(`Sesión ${id} · para seguir: vipcode run --resume ${id} "…"`);
+        ui.info(t`Sesión ${id} · para seguir: vipcode run --resume ${id} "…"`);
       }
     }
   } catch (err) {
     if (controller.signal.aborted) {
-      ui.info("(cancelado)");
+      ui.info(t("(cancelado)"));
       process.exitCode = 130;
     } else if (err instanceof NoSlotError) {
       ui.error(err.message);
@@ -454,7 +458,7 @@ async function runOnce(app: App, options: Options, root: string, json: JsonRun |
   } finally {
     // Lo que el agente dejó en marcha se para al terminar: que quede dicho (y en la conversación guardada)
     for (const job of runningJobs()) {
-      const text = `Segundo plano: ${jobSummary(job)}; se para porque vipcode run ha terminado`;
+      const text = t`Segundo plano: ${jobSummary(job)}; se para porque vipcode run ha terminado`;
       app.agent.logEntry({ role: "info", text });
       ui.notice(text);
     }
@@ -525,10 +529,10 @@ async function plainLoop(app: App, options: Options, root: string) {
     lastCtrlC = Date.now();
     if (current) {
       current.abort();
-      console.log(pc.dim("\n(cancelado; pulsa Ctrl+C otra vez para salir)"));
+      console.log(pc.dim(t("\n(cancelado; pulsa Ctrl+C otra vez para salir)")));
       return;
     }
-    console.log(pc.dim("\n(pulsa Ctrl+C otra vez para salir)"));
+    console.log(pc.dim(t("\n(pulsa Ctrl+C otra vez para salir)")));
     rl.prompt();
   });
 
@@ -559,8 +563,8 @@ async function plainLoop(app: App, options: Options, root: string) {
     }
   };
 
-  const adapter: UiAdapter = { ...plainAdapter, setInput: (text) => ui.info(`Tu mensaje era: ${text}`) };
-  ui.banner(app.agent.agent.name, app.router.slots.length);
+  const adapter: UiAdapter = { ...plainAdapter, setInput: (text) => ui.info(t`Tu mensaje era: ${text}`) };
+  ui.banner(agentLabel(app.agent.agent), app.router.slots.length);
   printLog(app.agent.session);
   if (options.args.length > 0) {
     await runTask(options.args.join(" "), {}, loadImages(options.images, root));
@@ -569,7 +573,7 @@ async function plainLoop(app: App, options: Options, root: string) {
   while (true) {
     let input = "";
     try {
-      input = await rl.question(ui.prompt(app.agent.agent.name));
+      input = await rl.question(ui.prompt(app.agent.agent));
     } catch {
       break; // stdin cerrado
     }
@@ -586,7 +590,7 @@ async function plainLoop(app: App, options: Options, root: string) {
       const command = text.slice(1).trim();
       if (command) {
         const result = await app.runShell(command, (chunk) => process.stdout.write(chunk));
-        console.log(pc.dim(`(código ${result.code ?? "?"}; el agente verá la salida con tu siguiente mensaje)`));
+        console.log(pc.dim(t`(código ${result.code ?? "?"}; el agente verá la salida con tu siguiente mensaje)`));
       }
       continue;
     }
@@ -616,10 +620,12 @@ async function plainLoop(app: App, options: Options, root: string) {
 let jsonRun: JsonRun | null = null;
 
 async function main() {
+  // Antes que nada: la ayuda y los errores de los argumentos también se traducen
+  initLanguage();
   const options = parseArgs(process.argv.slice(2));
   if (options.json) {
     if (options.command !== "run") {
-      ui.error("--json solo vale con vipcode run (p. ej. vipcode run --json \"tarea\").");
+      ui.error(t("--json solo vale con vipcode run (p. ej. vipcode run --json \"tarea\")."));
       process.exitCode = 1;
       return;
     }
@@ -640,13 +646,13 @@ async function main() {
   // El tutorial va en su carpeta de prácticas, para no tocar tus ficheros
   if (options.command === "tutorial") {
     if (!process.stdin.isTTY || !process.stdout.isTTY || options.plain) {
-      ui.error("El tutorial necesita la interfaz completa: ábrelo en una terminal con «vipcode tutorial».");
+      ui.error(t("El tutorial necesita la interfaz completa: ábrelo en una terminal con «vipcode tutorial»."));
       process.exitCode = 1;
       return;
     }
     const dir = prepareTutorial();
     process.chdir(dir);
-    ui.info(`Carpeta de prácticas: ${dir}`);
+    ui.info(t`Carpeta de prácticas: ${dir}`);
     options.command = "";
     options.tutorial = true;
   }
@@ -669,16 +675,16 @@ async function main() {
     // Sin configuración también vale: es lo que deja arrancar los servidores de lenguaje que ejecutan código de la carpeta
     if (!trust.fingerprint) {
       trustProject(root, trust);
-      ui.info("Hecho: confías en esta carpeta. vipcode arrancará también los servidores de lenguaje que ejecutan código de ella (rust-analyzer, gopls, pyright…).");
+      ui.info(t("Hecho: confías en esta carpeta. vipcode arrancará también los servidores de lenguaje que ejecutan código de ella (rust-analyzer, gopls, pyright…)."));
       return;
     }
     showTrust(trust);
     trustProject(root, trust);
-    ui.info("Hecho: vipcode usará esa configuración en esta carpeta, y los servidores de lenguaje que ejecutan código de ella. Si la configuración cambia, te volverá a preguntar.");
+    ui.info(t("Hecho: vipcode usará esa configuración en esta carpeta, y los servidores de lenguaje que ejecutan código de ella. Si la configuración cambia, te volverá a preguntar."));
     return;
   }
   if (options.command === "untrust") {
-    ui.info(untrustProject(root) ? "Hecho: ya no uso la configuración de esta carpeta ni arranco los servidores de lenguaje que ejecutan su código." : "No confiabas en esta carpeta.");
+    ui.info(untrustProject(root) ? t("Hecho: ya no uso la configuración de esta carpeta ni arranco los servidores de lenguaje que ejecutan su código.") : t("No confiabas en esta carpeta."));
     return;
   }
   if (options.command === "update") {
@@ -697,26 +703,26 @@ async function main() {
   if (options.command === "sessions") {
     const sessions = listSessions(root);
     if (sessions.length === 0) {
-      ui.info("No hay sesiones guardadas en esta carpeta.");
+      ui.info(t("No hay sesiones guardadas en esta carpeta."));
     }
     // El número (1 = la más reciente) y el id valen para «vipcode --resume»
     sessions.slice(0, 50).forEach((session, i) => {
-      console.log(`  ${pc.bold(String(i + 1).padStart(2))}  ${pc.bold(session.id)}  ${showLine(session.title)}  ${pc.dim(new Date(session.updated).toLocaleString())}`);
+      console.log(`  ${pc.bold(String(i + 1).padStart(2))}  ${pc.bold(session.id)}  ${showLine(sessionTitle(session))}  ${pc.dim(new Date(session.updated).toLocaleString(dateLocale()))}`);
     });
     if (sessions.length > 0) {
-      console.log(pc.dim("\nPara retomar una: vipcode --resume <número o id> (o vipcode run --resume <número o id> \"tarea\")"));
+      console.log(pc.dim(t("\nPara retomar una: vipcode --resume <número o id> (o vipcode run --resume <número o id> \"tarea\")")));
     }
     return;
   }
   if (options.command === "export") {
     const session = options.args[0] ? loadSession(options.args[0]) : listSessions(root)[0];
     if (!session) {
-      ui.error("No encuentro esa sesión. Mira «vipcode sessions».");
+      ui.error(t("No encuentro esa sesión. Mira «vipcode sessions»."));
       process.exitCode = 1;
       return;
     }
     if (process.stdout.isTTY) {
-      ui.info(`Guardada en ${saveExport(session)}`);
+      ui.info(t`Guardada en ${saveExport(session)}`);
     } else {
       process.stdout.write(exportMarkdown(session));
     }
@@ -725,7 +731,7 @@ async function main() {
 
   let session;
   if (options.session === null) {
-    ui.error("Falta qué sesión retomar: vipcode --resume <id o número>. Mira «vipcode sessions».");
+    ui.error(t("Falta qué sesión retomar: vipcode --resume <id o número>. Mira «vipcode sessions»."));
     process.exitCode = 1;
     return;
   }
@@ -750,20 +756,24 @@ async function main() {
   }
   const app = new App(root, { session, agentName: options.agent || undefined });
   jsonRun?.setSession(() => (app.agent.session.messages.length > 0 ? app.agent.session.id : null));
-  if (options.agent && !app.agents.some((agent) => agent.name === agentName(options.agent))) {
-    ui.error(`No existe el agente «${options.agent}».`);
+  if (options.agent && !findAgent(app.agents, options.agent)) {
+    ui.error(t`No existe el agente «${options.agent}».`);
     process.exitCode = 1;
     return;
   }
   if (options.model) {
     if (app.router.slotFor(options.model) && !app.router.slots.some((slot) => slot.key === options.model)) {
-      ui.notice(`${options.model} no está en tus favoritos: no se usa. Añádelo con /favoritos o usa /favoritos off.`);
+      ui.notice(t`${options.model} no está en tus favoritos: no se usa. Añádelo con /favoritos o usa /favoritos off.`);
     } else {
       app.router.pinned = options.model;
       app.router.forgive(options.model);
     }
   }
   app.setYolo(options.yolo);
+  const spoken = languageNotice();
+  if (spoken) {
+    configNotices.push(spoken);
+  }
   if (options.yolo && options.command === "") {
     configNotices.push(app.yoloNotice());
   }
@@ -778,17 +788,17 @@ async function main() {
       ui.notice(notice);
     }
     if (session) {
-      ui.info(`Continuando: ${session.title} (${session.id})`);
+      ui.info(t`Continuando: ${sessionTitle(session)} (${session.id})`);
     }
   }
 
   if (options.command === "models") {
     // «vipcode models refresh» igual que «/models refresh» dentro de la interfaz
     if (options.refresh || options.args[0] === "refresh") {
-      ui.info("Buscando modelos gratis nuevos…");
+      ui.info(t("Buscando modelos gratis nuevos…"));
       const summary = await app.refreshModels();
       for (const entry of summary.updated) {
-        ui.info(`  ${entry.name}: ${entry.count} modelos${entry.added.length ? ` (${entry.added.length} nuevos)` : ""}`);
+        ui.info(t`  ${entry.name}: ${entry.count} modelos${entry.added.length ? t` (${entry.added.length} nuevos)` : ""}`);
       }
       for (const entry of summary.failed) {
         ui.notice(`  ${entry.name}: ${entry.error}`);

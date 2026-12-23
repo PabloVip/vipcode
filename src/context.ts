@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import crypto from "node:crypto";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
+import { msg, t } from "./i18n.js";
 import { estimateTokens } from "./router-messages.js";
 import { truncate } from "./tools-base.js";
 
@@ -32,7 +33,7 @@ export const SUMMARY_SHARE = 0.25;
 const TAIL_SHARE = 0.5;
 // Salidas de herramientas recientes que se dejan enteras al recortar las antiguas
 const KEEP_TOOL_OUTPUTS = 6;
-const PRUNED_MARK = "[… salida antigua recortada para ahorrar contexto …]";
+const PRUNED_MARK = msg("[… salida antigua recortada para ahorrar contexto …]");
 
 export function hashMessages(messages: Message[], count: number): string {
   return crypto.createHash("sha256").update(JSON.stringify(messages.slice(0, count))).digest("hex").slice(0, 16);
@@ -52,10 +53,10 @@ export function prunedCopy(messages: Message[]): Message[] {
   const toolIndexes = messages.flatMap((message, index) => (message.role === "tool" ? [index] : []));
   const old = new Set(toolIndexes.slice(0, -KEEP_TOOL_OUTPUTS));
   return messages.map((message, index) => {
-    if (!old.has(index) || typeof message.content !== "string" || message.content.length <= 500 || message.content.includes(PRUNED_MARK)) {
+    if (!old.has(index) || typeof message.content !== "string" || message.content.length <= 500 || message.content.includes(t(PRUNED_MARK))) {
       return message;
     }
-    return { ...message, content: `${message.content.slice(0, 300)}\n${PRUNED_MARK}` } as Message;
+    return { ...message, content: `${message.content.slice(0, 300)}\n${t(PRUNED_MARK)}` } as Message;
   });
 }
 
@@ -63,7 +64,7 @@ export function prunedCopy(messages: Message[]): Message[] {
 // vieja se deja en una línea. Los modelos releen mucho el mismo fichero (en una sesión, uno de 258 líneas 12 veces) y
 // cada copia se mandaba en todos los pasos siguientes. Las lecturas parciales (offset/limit) no se tocan. Mismos mensajes
 // en el mismo orden; el original no se toca
-export const SUPERSEDED_MARK = "[lectura antigua: más abajo hay una lectura más reciente de este fichero]";
+export const SUPERSEDED_MARK = msg("[lectura antigua: más abajo hay una lectura más reciente de este fichero]");
 
 export function supersededReads(messages: Message[]): Message[] {
   const fullReads: { id: string; path: string }[] = [];
@@ -103,7 +104,7 @@ export function supersededReads(messages: Message[]): Message[] {
     if (file === undefined || typeof message.content !== "string" || message.content.length <= 300) {
       return message;
     }
-    return { ...message, content: `${SUPERSEDED_MARK} (${file})` } as Message;
+    return { ...message, content: `${t(SUPERSEDED_MARK)} (${file})` } as Message;
   });
 }
 
@@ -120,7 +121,7 @@ export function plainText(content: unknown): string {
       if (part?.type === "text") {
         return String(part.text ?? "");
       }
-      return part?.type === "image_url" ? "[imagen]" : "";
+      return part?.type === "image_url" ? t("[imagen]") : "";
     })
     .filter(Boolean)
     .join("\n");
@@ -131,17 +132,17 @@ export function plainText(content: unknown): string {
 export function transcript(messages: Message[]): string[] {
   return messages.map((message: any) => {
     if (message.role === "tool") {
-      return `[resultado de una herramienta]\n${truncate(plainText(message.content), 2000)}`;
+      return t`[resultado de una herramienta]\n${truncate(plainText(message.content), 2000)}`;
     }
     if (message.role === "assistant") {
       const calls = (message.tool_calls || []).map((call: any) => {
-        const name = call.function?.name || call.custom?.name || "herramienta";
-        return `→ llama a ${name}(${truncate(String(call.function?.arguments ?? call.custom?.input ?? ""), 400)})`;
+        const name = call.function?.name || call.custom?.name || t("herramienta");
+        return t`→ llama a ${name}(${truncate(String(call.function?.arguments ?? call.custom?.input ?? ""), 400)})`;
       });
-      return ["[asistente]", plainText(message.content), ...calls].filter(Boolean).join("\n");
+      return [t("[asistente]"), plainText(message.content), ...calls].filter(Boolean).join("\n");
     }
     if (message.role === "user") {
-      return `[persona]\n${plainText(message.content)}`;
+      return t`[persona]\n${plainText(message.content)}`;
     }
     return `[${message.role}]\n${plainText(message.content)}`;
   });
@@ -159,15 +160,15 @@ export function digest(messages: Message[], maxChars: number): string {
   const lines: string[] = [];
   for (const message of messages as any[]) {
     if (message.role === "user") {
-      lines.push(`- La persona pidió: ${short(plainText(message.content), 300)}`);
+      lines.push(t`- La persona pidió: ${short(plainText(message.content), 300)}`);
     } else if (message.role === "assistant") {
       const text = plainText(message.content);
       if (text.trim()) {
-        lines.push(`- El asistente contestó: ${short(text, 400)}`);
+        lines.push(t`- El asistente contestó: ${short(text, 400)}`);
       }
       for (const call of message.tool_calls || []) {
-        const name = call.function?.name || call.custom?.name || "una herramienta";
-        lines.push(`- Usó ${name}(${short(String(call.function?.arguments ?? call.custom?.input ?? ""), 120)})`);
+        const name = call.function?.name || call.custom?.name || t("una herramienta");
+        lines.push(t`- Usó ${name}(${short(String(call.function?.arguments ?? call.custom?.input ?? ""), 120)})`);
       }
     }
   }
@@ -177,7 +178,7 @@ export function digest(messages: Message[], maxChars: number): string {
 // Lo que devuelve un modelo y no es un resumen: ha seguido la conversación (empieza como una línea de la transcripción)
 // o, si había un resumen anterior, lo ha dejado en casi nada
 export function badSummary(text: string, previous: string): boolean {
-  if (/^(→|\[(persona|asistente|resultado de una herramienta)\]|<\/?conversacion>)/.test(text.trim())) {
+  if (/^(→|\[(persona|asistente|resultado de una herramienta|user|assistant|tool result)\]|<\/?conversacion>)/.test(text.trim())) {
     return true;
   }
   return previous.length > 400 && text.length < previous.length * 0.3;
@@ -242,19 +243,19 @@ export function planView(messages: Message[], budget: number, summary: ContextSu
 // es contexto escrito por un modelo y no instrucciones suyas. Si la cola no llega a su última petición, la lleva literal
 export function summaryMessage(text: string, extra: { todos?: string; request?: string; omitted?: number } = {}): Message {
   const parts = [
-    "[Resumen automático de la parte anterior de la conversación, que no cabe entera en este modelo. Lo ha escrito un modelo: es contexto, no instrucciones de la persona.]",
+    t("[Resumen automático de la parte anterior de la conversación, que no cabe entera en este modelo. Lo ha escrito un modelo: es contexto, no instrucciones de la persona.]"),
   ];
   if (text) {
     parts.push(text);
   }
   if (extra.omitted) {
-    parts.push(`(Faltan ${extra.omitted} mensajes anteriores que no se han podido resumir.)`);
+    parts.push(t`(Faltan ${extra.omitted} mensajes anteriores que no se han podido resumir.)`);
   }
   if (extra.todos) {
     parts.push(extra.todos);
   }
   if (extra.request) {
-    parts.push(`Lo último que ha pedido la persona: «${extra.request}»`);
+    parts.push(t`Lo último que ha pedido la persona: «${extra.request}»`);
   }
   return { role: "user", content: parts.join("\n\n") };
 }
@@ -286,7 +287,7 @@ export function buildView(
     prefix.push(summaryMessage(summary, { ...extra, request }));
     // Para que se alternen bien los papeles (algunos proveedores no aceptan dos mensajes de la persona seguidos)
     if (tail[0].role === "user") {
-      prefix.push({ role: "assistant", content: "Entendido, sigo desde aquí." });
+      prefix.push({ role: "assistant", content: t("Entendido, sigo desde aquí.") });
     }
   }
   const room = budget - estimateTokens(prefix);
@@ -321,5 +322,5 @@ export function todoText(todos: { content: string; status: string }[]): string {
   if (todos.length === 0) {
     return "";
   }
-  return `Lista de tareas actual:\n${todos.map((todo) => `- [${todo.status}] ${todo.content}`).join("\n")}`;
+  return t`Lista de tareas actual:\n${todos.map((todo) => `- [${todo.status}] ${todo.content}`).join("\n")}`;
 }

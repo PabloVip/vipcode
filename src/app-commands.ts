@@ -2,31 +2,33 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import path from "node:path";
 import pc from "picocolors";
-import { agentName } from "./agents.js";
+import { agentLabel, findAgent } from "./agents.js";
 import type { App } from "./app.js";
 import { commit } from "./app-commit.js";
 import { connect, providersTable } from "./app-connect.js";
+import { chooseLanguage } from "./app-language.js";
 import { favoritesCommand, modelsCommand } from "./app-models.js";
 import type { CommandResult, UiAdapter } from "./app-types.js";
 import { usageCommand } from "./app-usage.js";
 import { removeAuth } from "./auth.js";
 import { type BackgroundJob, allJobs, jobAgo, jobState, runningJobs, stopJob } from "./background.js";
-import { BUILTIN_COMMANDS } from "./builtin-commands.js";
+import { BUILTIN_COMMANDS, type BuiltinCommand, canonicalName, commandName } from "./builtin-commands.js";
 import { cleanForClipboard, copyToClipboard, lastCodeBlock } from "./clipboard.js";
 import { type CommandDefinition, expandCommand } from "./commands.js";
 import { CONFIG_PATH, setGlobalConfigValue } from "./config.js";
 import { bugReportUrl, doctorReport } from "./doctor.js";
 import { describeHooks, hookCount } from "./hooks.js";
+import { dateLocale, locale, t } from "./i18n.js";
 import { INTERFACES, interfaceFor } from "./interfaces.js";
 import { limitsReport } from "./limits.js";
 import { isRemoteSession, openBrowser } from "./login.js";
 import { errorText } from "./mcp.js";
-import { LEGAL_NOTICE } from "./meta.js";
+import { legalNotice } from "./meta.js";
 import { AUTH_PATH, HOME_DIR, STATE_PATH } from "./paths.js";
 import { runReview } from "./review.js";
 import { sandboxStatus } from "./sandbox.js";
 import { showControl, showLine } from "./sanitize.js";
-import { deleteSession, listSessions, saveExport, saveSession, sessionMarkdownPath, statsReport } from "./session.js";
+import { deleteSession, listSessions, saveExport, saveSession, sessionMarkdownPath, sessionTitle, statsReport } from "./session.js";
 import { skillContent } from "./skills.js";
 import { formatTodos } from "./tools.js";
 import { isProjectFile } from "./trust.js";
@@ -62,7 +64,7 @@ export function colorGitDiff(text: string): string {
 
 // /bug: GitHub con el informe de /doctor ya puesto; la persona cuenta qué ha pasado y lo envía ella
 export async function reportBug(app: App, ui: UiAdapter, description: string) {
-  ui.info("Preparando el informe…");
+  ui.info(t("Preparando el informe…"));
   // Primero las cuentas de esta conversación (si no cabe todo se recorta por el final): solo números, sin lo que se ha dicho
   const url = bugReportUrl([...statsReport(app.agent.session.stats), await doctorReport(app)].join("\n"), description);
   // Por SSH, o en Linux sin escritorio, el navegador de esta máquina no es el tuyo: el enlace, al portapapeles (salvo si
@@ -70,11 +72,11 @@ export async function reportBug(app: App, ui: UiAdapter, description: string) {
   const local = Boolean(process.env.VIPCODE_BROWSER) || (!isRemoteSession() && (process.platform !== "linux" || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)));
   if (local) {
     openBrowser(url);
-    ui.info("He abierto GitHub en tu navegador con el informe ya puesto. Cuenta qué ha pasado y pulsa «Submit new issue»: no se envía nada hasta entonces. El informe no lleva tus claves, pero revísalo por si hay algo que no quieras compartir.");
+    ui.info(t("He abierto GitHub en tu navegador con el informe ya puesto. Cuenta qué ha pasado y pulsa «Submit new issue»: no se envía nada hasta entonces. El informe no lleva tus claves, pero revísalo por si hay algo que no quieras compartir."));
   } else if ((await copyToClipboard(url)) === "portapapeles") {
-    ui.info("He copiado al portapapeles el enlace para avisar del fallo en GitHub: pégalo en tu navegador, cuenta qué ha pasado y pulsa «Submit new issue».");
+    ui.info(t("He copiado al portapapeles el enlace para avisar del fallo en GitHub: pégalo en tu navegador, cuenta qué ha pasado y pulsa «Submit new issue»."));
   } else {
-    ui.info(`Abre este enlace en tu navegador para avisar del fallo (no se envía nada hasta que pulses «Submit new issue»):\n${url}`);
+    ui.info(t`Abre este enlace en tu navegador para avisar del fallo (no se envía nada hasta que pulses «Submit new issue»):\n${url}`);
   }
 }
 
@@ -83,61 +85,76 @@ function ownReview(app: App): CommandDefinition | undefined {
   return app.commands.find((command) => command.name === "review");
 }
 
+// Si hay un comando, una skill o un agente tuyo con ese nombre: los nombres en inglés de vipcode no los tapan
+function isOwn(app: App, name: string): boolean {
+  return app.commands.some((item) => item.name === name) || app.skills.some((item) => item.name === name && item.userInvocable) || app.agents.some((item) => item.name === name);
+}
+
+export function shownName(app: App, command: BuiltinCommand): string {
+  return commandName(command, (name) => isOwn(app, name));
+}
+
+// «/processes» → «/procesos»: por dentro, un comando se llama siempre como en español
+export function canonicalCommand(app: App, command: string): string {
+  return command.startsWith("/") ? `/${canonicalName(command.slice(1), (name) => isOwn(app, name))}` : command;
+}
+
 // «mouse»: en la interfaz de pantalla completa el ratón lo maneja vipcode (con --plain, la terminal)
 export function helpText(app: App, mouse: boolean): string {
   const title = (text: string) => pc.bold(pc.magenta(text));
   const row = (name: string, description: string) => `  ${pc.cyan(name.padEnd(24))} ${description}`;
-  const lines = [title("Comandos")];
+  const lines = [title(t("Comandos"))];
   for (const command of BUILTIN_COMMANDS.filter((item) => item.name !== "review" || !ownReview(app))) {
-    lines.push(row(`/${command.name}${command.args ? ` ${command.args}` : ""}`, command.description));
+    lines.push(row(`/${shownName(app, command)}${command.args ? ` ${t(command.args)}` : ""}`, t(command.description)));
   }
   if (app.commands.length > 0) {
-    lines.push("", `${title("Comandos con plantilla")}${pc.dim(" (los tuyos en ~/.vipcode/commands o .vipcode/commands)")}`);
+    lines.push("", `${title(t("Comandos con plantilla"))}${pc.dim(t(" (los tuyos en ~/.vipcode/commands o .vipcode/commands)"))}`);
     for (const command of app.commands) {
-      lines.push(row(`/${command.name}`, command.description));
+      lines.push(row(`/${command.name}`, t(command.description)));
     }
   }
   const invocable = app.skills.filter((skill) => skill.userInvocable);
   if (invocable.length > 0) {
-    lines.push("", `${title("Skills")}${pc.dim(" (el agente las carga solo cuando encajan; también puedes usarlas con /nombre)")}`);
+    lines.push("", `${title(t("Skills"))}${pc.dim(t(" (el agente las carga solo cuando encajan; también puedes usarlas con /nombre)"))}`);
     for (const skill of invocable) {
       lines.push(row(`/${skill.name}`, skill.description.length > 100 ? `${skill.description.slice(0, 99)}…` : skill.description));
     }
   }
   lines.push(
     "",
-    title("Atajos"),
-    row("Enter", "envía · Alt+Enter, Ctrl+J o \\ al final: línea nueva"),
-    row("Tab · Shift+Tab", "cambia de agente (programar, planear y los tuyos)"),
-    row("Ctrl+P", "paleta con todos los comandos y skills"),
-    row("↑ ↓", "historial de lo que has escrito"),
-    row("@ruta", "adjunta un fichero, una carpeta o una imagen · Ctrl+V pega una imagen"),
-    row("!comando", "lo ejecuta en la terminal; la salida le llega al agente con tu siguiente mensaje"),
-    row("Esc", "interrumpe al agente (mientras trabaja puedes seguir escribiendo)"),
-    row("Ctrl+C", "interrumpe o borra lo escrito; dos veces seguidas sale"),
+    title(t("Atajos")),
+    row(t("Enter"), t("envía · Alt+Enter, Ctrl+J o \\ al final: línea nueva")),
+    row(t("Tab · Shift+Tab"), t("cambia de agente (programar, planear y los tuyos)")),
+    row(t("Ctrl+P"), t("paleta con todos los comandos y skills")),
+    row("↑ ↓", t("historial de lo que has escrito")),
+    row(t("@ruta"), t("adjunta un fichero, una carpeta o una imagen · Ctrl+V pega una imagen")),
+    row(t("!comando"), t("lo ejecuta en la terminal; la salida le llega al agente con tu siguiente mensaje")),
+    row(t("Esc"), t("interrumpe al agente (mientras trabaja puedes seguir escribiendo)")),
+    row(t("Ctrl+C"), t("interrumpe o borra lo escrito; dos veces seguidas sale")),
   );
   // Con la pantalla completa, el ratón lo maneja vipcode: la rueda mueve la conversación y arrastrar copia
   if (mouse) {
     lines.push(
-      row("Rueda · AvPág · RePág", "sube y baja por la conversación (al escribir vuelves abajo); también la barra de la derecha"),
-      row("Ctrl+Inicio · Ctrl+Fin", "al principio o al final de la conversación"),
-      row("Ctrl+F", "busca en la conversación (Enter o ↑ la anterior, ↓ la siguiente, Esc cierra)"),
-      row("Copiar", "arrastra con el ratón y se copia al soltar; doble clic, una palabra; triple, la línea · /copiar"),
-      row("Clic en una herramienta", "despliega su salida entera (otro clic la pliega)"),
-      row("Clic en una ruta", "añade ese fichero a la caja como @ruta"),
-      row("Clic en un enlace", "lo abre en el navegador; en un /comando, lo escribe en la caja"),
-      row("Clic en «y más» · «↓ N líneas»", "despliega las novedades enteras · baja al final de la conversación"),
+      row(t("Rueda · AvPág · RePág"), t("sube y baja por la conversación (al escribir vuelves abajo); también la barra de la derecha")),
+      row(t("Ctrl+Inicio · Ctrl+Fin"), t("al principio o al final de la conversación")),
+      row(t("Ctrl+F"), t("busca en la conversación (Enter o ↑ la anterior, ↓ la siguiente, Esc cierra)")),
+      row(t("Copiar"), t("arrastra con el ratón y se copia al soltar; doble clic, una palabra; triple, la línea · /copiar")),
+      row(t("Clic en una herramienta"), t("despliega su salida entera (otro clic la pliega)")),
+      row(t("Clic en una ruta"), t("añade ese fichero a la caja como @ruta")),
+      row(t("Clic en un enlace"), t("lo abre en el navegador; en un /comando, lo escribe en la caja")),
+      row(t("Clic en «y más» · «↓ N líneas»"), t("despliega las novedades enteras · baja al final de la conversación")),
     );
   } else {
-    lines.push(row("Copiar", "selecciona con el ratón y Cmd+C (Mac), Ctrl+Shift+C (Linux) o Ctrl+C (Windows Terminal) · /copiar"));
+    lines.push(row(t("Copiar"), t("selecciona con el ratón y Cmd+C (Mac), Ctrl+Shift+C (Linux) o Ctrl+C (Windows Terminal) · /copiar")));
   }
-  lines.push("", pc.dim(LEGAL_NOTICE));
+  lines.push("", pc.dim(legalNotice()));
   return lines.join("\n");
 }
 
 // Comandos que empiezan por /
 export async function handleCommand(app: App, text: string, ui: UiAdapter): Promise<CommandResult> {
-  const [command, ...rest] = text.trim().split(/\s+/);
+  const [typed, ...rest] = text.trim().split(/\s+/);
+  const command = canonicalCommand(app, typed);
   const arg = rest.join(" ");
   const name = command.slice(1);
 
@@ -153,15 +170,15 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
     case "/model": {
       if (arg === "" || arg === "auto") {
         app.router.pinned = null;
-        ui.info("Rotación automática.");
+        ui.info(t("Rotación automática."));
       } else if (app.router.slots.some((slot) => slot.key === arg)) {
         app.router.pinned = arg;
         app.router.forgive(arg);
-        ui.info(`Preferido: ${arg}`);
+        ui.info(t`Preferido: ${arg}`);
       } else if (app.router.slotFor(arg)) {
-        ui.error(`${arg} no está en tus favoritos. Añádelo con /favoritos añadir ${arg}, o escribe /favoritos off para usar todos.`);
+        ui.error(t`${arg} no está en tus favoritos. Añádelo con /favoritos añadir ${arg}, o escribe /favoritos off para usar todos.`);
       } else {
-        ui.error(`No existe ${arg}. Mira /models`);
+        ui.error(t`No existe ${arg}. Mira /models`);
       }
       return {};
     }
@@ -176,12 +193,12 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
     }
     case "/disconnect": {
       if (!arg) {
-        ui.error("Uso: /disconnect <proveedor>");
+        ui.error(t("Uso: /disconnect <proveedor>"));
       } else if (removeAuth(arg)) {
         app.reloadProviders();
-        ui.info(`Clave de ${arg} borrada.`);
+        ui.info(t`Clave de ${arg} borrada.`);
       } else {
-        ui.error(`No había ninguna clave guardada para ${arg} (las variables de entorno no se pueden borrar desde aquí).`);
+        ui.error(t`No había ninguna clave guardada para ${arg} (las variables de entorno no se pueden borrar desde aquí).`);
       }
       return {};
     }
@@ -190,12 +207,12 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       return {};
     case "/agents": {
       const list = app.agents.map((agent) => ({
-        label: `${agent.name}${agent.name === app.agent.agent.name ? " (actual)" : ""}`,
-        description: `${agent.mode === "subagent" ? "subagente · " : ""}${agent.description}`,
+        label: `${agentLabel(agent)}${agent.name === app.agent.agent.name ? t(" (actual)") : ""}`,
+        description: `${agent.mode === "subagent" ? t("subagente · ") : ""}${t(agent.description)}`,
         value: agent.name,
       }));
       if (ui.select) {
-        const choice = await ui.select("Agentes (Enter cambia al elegido)", list);
+        const choice = await ui.select(t("Agentes (Enter cambia al elegido)"), list);
         if (choice) {
           return app.handleCommand(`/agent ${choice}`, ui);
         }
@@ -205,38 +222,38 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       return {};
     }
     case "/agent": {
-      const found = app.agents.find((agent) => agent.name === agentName(arg));
+      const found = findAgent(app.agents, arg);
       if (!found) {
-        ui.error(`No existe el agente «${arg}». Mira /agents`);
+        ui.error(t`No existe el agente «${arg}». Mira /agents`);
       } else if (found.mode === "subagent") {
-        ui.error(`«${arg}» es un subagente: lo usa el agente principal con la herramienta task.`);
+        ui.error(t`«${arg}» es un subagente: lo usa el agente principal con la herramienta task.`);
       } else {
         app.agent.setAgent(found.name);
-        ui.info(`Agente ${found.name}: ${found.description}`);
+        ui.info(t`Agente ${agentLabel(found)}: ${t(found.description)}`);
       }
       return {};
     }
     case "/undo": {
       if (app.agent.running) {
-        ui.error("Espera a que termine (o interrúmpelo con Esc) antes de deshacer.");
+        ui.error(t("Espera a que termine (o interrúmpelo con Esc) antes de deshacer."));
         return {};
       }
       try {
         const result = await app.agent.undo();
         if (!result) {
-          ui.info("No hay nada que deshacer.");
+          ui.info(t("No hay nada que deshacer."));
           return {};
         }
         if (result.files.length > 0) {
-          ui.info(`Ficheros restaurados: ${result.files.join(", ")}`);
+          ui.info(t`Ficheros restaurados: ${result.files.join(", ")}`);
         } else if (result.kept.length === 0) {
-          ui.info("No había cambios en ficheros.");
+          ui.info(t("No había cambios en ficheros."));
         }
         if (result.kept.length > 0) {
-          ui.notice(keptNotice(result.kept, "deshecho"));
+          ui.notice(keptNotice(result.kept, t("deshecho")));
         }
         if (result.restoredMessages) {
-          ui.info("He quitado ese mensaje de la conversación (/redo lo recupera).");
+          ui.info(t("He quitado ese mensaje de la conversación (/redo lo recupera)."));
           ui.setInput?.(result.text);
         }
       } catch (err) {
@@ -248,11 +265,11 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       try {
         const result = await app.agent.redo();
         if (!result) {
-          ui.info("No hay nada que rehacer.");
+          ui.info(t("No hay nada que rehacer."));
         } else {
-          ui.info(`Rehecho${result.files.length > 0 ? `: ${result.files.join(", ")}` : ""}.`);
+          ui.info(t`Rehecho${result.files.length > 0 ? `: ${result.files.join(", ")}` : ""}.`);
           if (result.kept.length > 0) {
-            ui.notice(keptNotice(result.kept, "rehecho"));
+            ui.notice(keptNotice(result.kept, t("rehecho")));
           }
         }
       } catch (err) {
@@ -264,9 +281,9 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       const diff = await app.agent.diff(arg === "all");
       if (!diff.trim()) {
         if (app.snapshots.disabledReason) {
-          ui.info(`Sin instantáneas: ${app.snapshots.disabledReason}.`);
+          ui.info(t`Sin instantáneas: ${app.snapshots.disabledReason}.`);
         } else {
-          ui.info("No hay cambios.");
+          ui.info(t("No hay cambios."));
         }
       } else {
         ui.block(colorGitDiff(diff.trimEnd()));
@@ -281,7 +298,7 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       const own = ownReview(app);
       if (own) {
         if (isProjectFile(app.root, own.source)) {
-          ui.notice(`Uso el /review que trae este proyecto (${showLine(path.relative(app.root, own.source!))}), no el de vipcode.`);
+          ui.notice(t`Uso el /review que trae este proyecto (${showLine(path.relative(app.root, own.source!))}), no el de vipcode.`);
         }
         break;
       }
@@ -293,19 +310,19 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
     case "/skills": {
       app.reloadSkills();
       if (app.skills.length === 0) {
-        ui.info("No tienes skills. Instala alguna con «vipcode skills add <carpeta o repositorio git>» o crea una con «vipcode skills new <nombre>».");
+        ui.info(t("No tienes skills. Instala alguna con «vipcode skills add <carpeta o repositorio git>» o crea una con «vipcode skills new <nombre>»."));
         return {};
       }
       if (ui.select && ui.setInput) {
         const choice = await ui.select(
-          "Skills (Enter la prepara para usarla; el agente también las carga solo cuando encajan)",
+          t("Skills (Enter la prepara para usarla; el agente también las carga solo cuando encajan)"),
           app.skills.map((skill) => ({ label: skill.name, description: `${skill.description} · ${skill.where}`, value: skill.name })),
         );
         const skill = app.skills.find((item) => item.name === choice);
         if (skill && skill.userInvocable) {
           ui.setInput(`/${skill.name} `);
         } else if (skill) {
-          ui.info(`«${skill.name}» solo la usa el agente cuando la tarea encaja.`);
+          ui.info(t`«${skill.name}» solo la usa el agente cuando la tarea encaja.`);
         }
         return {};
       }
@@ -323,20 +340,20 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
     case "/new":
     case "/clear":
       app.newSession();
-      ui.info("Sesión nueva.");
+      ui.info(t("Sesión nueva."));
       return { loaded: true };
     case "/sessions": {
       app.lastSessions = listSessions(app.root).slice(0, 30);
       if (app.lastSessions.length === 0) {
-        ui.info("No hay sesiones guardadas en esta carpeta.");
+        ui.info(t("No hay sesiones guardadas en esta carpeta."));
         return {};
       }
       if (ui.select) {
         const choice = await ui.select(
-          "Sesiones de esta carpeta (Enter carga)",
+          t("Sesiones de esta carpeta (Enter carga)"),
           app.lastSessions.map((session) => ({
-            label: session.title,
-            description: `${new Date(session.updated).toLocaleString()} · ${session.messages.length} mensajes · ${session.id}`,
+            label: sessionTitle(session),
+            description: t`${new Date(session.updated).toLocaleString(dateLocale())} · ${session.messages.length} mensajes · ${session.id}`,
             value: session,
           })),
         );
@@ -348,8 +365,8 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       }
       ui.block(
         app.lastSessions
-          .map((session, i) => `  ${pc.bold(String(i + 1).padStart(2))}  ${session.title}  ${pc.dim(`${new Date(session.updated).toLocaleString()} · ${session.id}`)}`)
-          .join("\n") + pc.dim("\n  /load <n> carga una; desde fuera, vipcode --resume <n o id>"),
+          .map((session, i) => `  ${pc.bold(String(i + 1).padStart(2))}  ${sessionTitle(session)}  ${pc.dim(`${new Date(session.updated).toLocaleString(dateLocale())} · ${session.id}`)}`)
+          .join("\n") + pc.dim(t("\n  /load <n> carga una; desde fuera, vipcode --resume <n o id>")),
       );
       return {};
     }
@@ -359,25 +376,25 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
         app.loadSession(chosen);
         return { loaded: true };
       }
-      ui.error("Número no válido. Usa /sessions primero.");
+      ui.error(t("Número no válido. Usa /sessions primero."));
       return {};
     }
     case "/delete": {
       const chosen = app.lastSessions[Number(arg) - 1];
       if (chosen && deleteSession(chosen.id)) {
-        ui.info(`Borrada: ${chosen.title}`);
+        ui.info(t`Borrada: ${chosen.title}`);
         app.lastSessions.splice(Number(arg) - 1, 1);
       } else {
-        ui.error("Número no válido. Usa /sessions primero.");
+        ui.error(t("Número no válido. Usa /sessions primero."));
       }
       return {};
     }
     case "/export": {
       saveSession(app.agent.session);
       if (app.agent.session.messages.length === 0) {
-        ui.info("La conversación está vacía.");
+        ui.info(t("La conversación está vacía."));
       } else {
-        ui.info(`Conversación guardada en ${saveExport(app.agent.session)} (además se guarda sola en ${sessionMarkdownPath(app.agent.session)})`);
+        ui.info(t`Conversación guardada en ${saveExport(app.agent.session)} (además se guarda sola en ${sessionMarkdownPath(app.agent.session)})`);
       }
       return {};
     }
@@ -385,29 +402,29 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
     case "/copy": {
       const answers = app.agent.session.log.filter((entry) => entry.role === "assistant").map((entry) => entry.text);
       if (answers.length === 0) {
-        ui.error("Todavía no hay ninguna respuesta que copiar.");
+        ui.error(t("Todavía no hay ninguna respuesta que copiar."));
         return {};
       }
       const code = /^(c[oó]digo|code)\b/i.test(arg.trim());
       const text = code ? lastCodeBlock(answers) : answers[answers.length - 1];
       if (text === null) {
-        ui.error("Las últimas respuestas no tienen ningún bloque de código. Usa /copiar para copiar la respuesta entera.");
+        ui.error(t("Las últimas respuestas no tienen ningún bloque de código. Usa /copiar para copiar la respuesta entera."));
         return {};
       }
       const how = await copyToClipboard(text);
-      const what = code ? "el último bloque de código" : "la última respuesta";
-      const size = `${cleanForClipboard(text).length.toLocaleString("es-ES")} caracteres`;
+      const what = code ? t("el último bloque de código") : t("la última respuesta");
+      const size = t`${cleanForClipboard(text).length.toLocaleString(locale())} caracteres`;
       if (how === "portapapeles") {
-        ui.info(`Copiado ${what} al portapapeles (${size}).`);
+        ui.info(t`Copiado ${what} al portapapeles (${size}).`);
       } else if (how === "terminal") {
-        ui.info(`Le he pedido a tu terminal que copie ${what} (${size}). Si no se ha copiado, tu terminal no lo permite: selecciónalo con el ratón.`);
+        ui.info(t`Le he pedido a tu terminal que copie ${what} (${size}). Si no se ha copiado, tu terminal no lo permite: selecciónalo con el ratón.`);
       } else {
-        ui.error("No he podido copiar: en Linux instala wl-clipboard (Wayland) o xclip, o pon en VIPCODE_CLIPBOARD el programa que copie lo que le llega.");
+        ui.error(t("No he podido copiar: en Linux instala wl-clipboard (Wayland) o xclip, o pon en VIPCODE_CLIPBOARD el programa que copie lo que le llega."));
       }
       return {};
     }
     case "/doctor":
-      ui.info("Comprobando…");
+      ui.info(t("Comprobando…"));
       ui.block(await doctorReport(app));
       return {};
     case "/bug":
@@ -415,13 +432,13 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       return {};
     case "/interfaz": {
       if (!ui.setInterface || !ui.select) {
-        ui.info('La interfaz se elige en la interfaz completa (sin --plain), o con "interfaz" en tu configuración.');
+        ui.info(t('La interfaz se elige en la interfaz completa (sin --plain), o con "interfaz" en tu configuración.'));
         return {};
       }
       const now = interfaceFor(app.config).id;
       const choice = await ui.select(
-        "¿Cómo quieres ver vipcode? (se guarda para la próxima vez)",
-        INTERFACES.map((item) => ({ label: item.id === now ? `${item.label} (la de ahora)` : item.label, description: item.description, value: item.id })),
+        t("¿Cómo quieres ver vipcode? (se guarda para la próxima vez)"),
+        INTERFACES.map((item) => ({ label: item.id === now ? t`${t(item.label)} (la de ahora)` : t(item.label), description: t(item.description), value: item.id })),
       );
       if (!choice || choice === now) {
         return {};
@@ -431,6 +448,9 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       ui.setInterface(choice);
       return {};
     }
+    case "/idioma":
+      await chooseLanguage(app, ui, arg);
+      return {};
     case "/tutorial": {
       // Ya en la carpeta de prácticas: se empieza (o se repite el paso en el que vas)
       if (ui.tutorial && (app.tutorialStep !== null || isTutorialDir(app.root))) {
@@ -438,12 +458,12 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
         return {};
       }
       if (!ui.tutorial || !ui.select) {
-        ui.info("El tutorial necesita la interfaz completa: ábrelo en tu terminal con «vipcode tutorial».");
+        ui.info(t("El tutorial necesita la interfaz completa: ábrelo en tu terminal con «vipcode tutorial»."));
         return {};
       }
-      const choice = await ui.select("El tutorial se hace en una carpeta de prácticas (~/vipcode-tutorial), para no tocar tus ficheros. ¿Lo abro?", [
-        { label: "Abrir el tutorial", description: "cuando acabes, vipcode -c te devuelve a esta conversación", value: "si" },
-        { label: "Ahora no", value: "no" },
+      const choice = await ui.select(t("El tutorial se hace en una carpeta de prácticas (~/vipcode-tutorial), para no tocar tus ficheros. ¿Lo abro?"), [
+        { label: t("Abrir el tutorial"), description: t("cuando acabes, vipcode -c te devuelve a esta conversación"), value: "si" },
+        { label: t("Ahora no"), value: "no" },
       ]);
       if (choice === "si") {
         app.relaunch = ["tutorial"];
@@ -463,27 +483,27 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
         const running = runningJobs();
         const target = id ? running.filter((job) => job.id === id) : running;
         if (target.length === 0) {
-          ui.info(id ? `No hay ningún comando ${showControl(id)} en marcha. /procesos enseña los que hay.` : "No hay nada en marcha.");
+          ui.info(id ? t`No hay ningún comando ${showControl(id)} en marcha. /procesos enseña los que hay.` : t("No hay nada en marcha."));
           return {};
         }
         await Promise.all(target.map((job) => stopJob(job)));
-        ui.info(`Parado: ${target.map((job) => job.id).join(", ")}.`);
+        ui.info(t`Parado: ${target.map((job) => job.id).join(", ")}.`);
         return {};
       }
       if (jobs.length === 0) {
-        ui.info("No hay nada en segundo plano. Aquí sale lo que el agente deja en marcha, como unas pruebas largas.");
+        ui.info(t("No hay nada en segundo plano. Aquí sale lo que el agente deja en marcha, como unas pruebas largas."));
         return {};
       }
-      const line = (job: BackgroundJob) => `  ${job.id.padEnd(6)} ${`${jobState(job)}${job.finished !== null ? ` (${jobAgo(job)})` : ""}`.padEnd(40)} ${showControl(`${job.workdir ? `(en ${job.workdir}) ` : ""}${job.command}`).slice(0, 100)}`;
+      const line = (job: BackgroundJob) => `  ${job.id.padEnd(6)} ${`${jobState(job)}${job.finished !== null ? ` (${jobAgo(job)})` : ""}`.padEnd(40)} ${showControl(`${job.workdir ? t`(en ${job.workdir}) ` : ""}${job.command}`).slice(0, 100)}`;
       // Primero lo que sigue en marcha; después lo que ha terminado, lo último arriba
       const done = jobs.filter((job) => job.finished !== null).sort((a, b) => b.finished! - a.finished!);
       const parts = [...runningJobs().map(line)];
       if (done.length > 0) {
-        parts.push(`${parts.length > 0 ? "\n" : ""}  Terminados hace poco:`, ...done.map(line));
+        parts.push(t`${parts.length > 0 ? "\n" : ""}  Terminados hace poco:`, ...done.map(line));
       }
       ui.block(parts.join("\n"));
       if (runningJobs().length > 0) {
-        ui.info("/procesos parar los para todos; /procesos parar bg1, solo ese. Al cerrar vipcode se paran solos.");
+        ui.info(t("/procesos parar los para todos; /procesos parar bg1, solo ese. Al cerrar vipcode se paran solos."));
       }
       return {};
     }
@@ -492,18 +512,18 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       return {};
     case "/mcp": {
       if (!app.mcp) {
-        ui.info('No hay servidores MCP. Añádelos en "mcp" de tu config (mira el README).');
+        ui.info(t('No hay servidores MCP. Añádelos en "mcp" de tu config (mira el README).'));
         return {};
       }
       const [action, target] = rest;
       if (action === "login" || action === "logout") {
         if (!target) {
-          ui.info(`Escribe /mcp ${action} <servidor>. /mcp enseña los que hay.`);
+          ui.info(t`Escribe /mcp ${action} <servidor>. /mcp enseña los que hay.`);
           return {};
         }
         try {
           const row = action === "login" ? await app.mcp.login(target, ui) : await app.mcp.logout(target);
-          ui.info(`${showControl(target)}: ${row.state}${row.state === "conectado" ? ` (${row.tools} herramientas)` : ""}${row.error ? `. ${showControl(row.error)}` : ""}`);
+          ui.info(`${showControl(target)}: ${t(row.state)}${row.state === "conectado" ? t` (${row.tools} herramientas)` : ""}${row.error ? `. ${showControl(row.error)}` : ""}`);
         } catch (err) {
           ui.error(showControl(errorText(err)));
         }
@@ -512,25 +532,25 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       ui.block(
         app.mcp
           .status()
-          .map((server) => `  ${server.name.padEnd(20)} ${server.state}${server.state === "conectado" ? ` (${server.tools} herramientas)` : ""}${server.error ? ` ${pc.red(showControl(server.error))}` : ""}`)
+          .map((server) => `  ${server.name.padEnd(20)} ${t(server.state)}${server.state === "conectado" ? t` (${server.tools} herramientas)` : ""}${server.error ? ` ${pc.red(showControl(server.error))}` : ""}`)
           .join("\n"),
       );
       return {};
     }
     case "/lsp": {
       if (!app.lsp) {
-        ui.info("Los diagnósticos LSP están desactivados en la configuración.");
+        ui.info(t("Los diagnósticos LSP están desactivados en la configuración."));
         return {};
       }
       const status = await app.lsp.status();
       const available = await app.lsp.availableServers();
       const lines = [];
       if (status.length > 0) {
-        lines.push("En marcha:", ...status.map((row) => `  ${row.id.padEnd(28)} ${row.state}${["activo", "cerrado"].includes(row.state) ? ` (${row.files} ficheros)` : ""}`));
+        lines.push(t("En marcha:"), ...status.map((row) => `  ${row.id.padEnd(28)} ${t(row.state)}${["activo", "cerrado"].includes(row.state) ? t` (${row.files} ficheros)` : ""}`));
       } else {
-        lines.push("Ninguno en marcha todavía (arrancan solos al editar un fichero).");
+        lines.push(t("Ninguno en marcha todavía (arrancan solos al editar un fichero)."));
       }
-      lines.push("", "Disponibles en este ordenador:", ...available.map((line) => `  ${line}`));
+      lines.push("", t("Disponibles en este ordenador:"), ...available.map((line) => `  ${line}`));
       ui.block(lines.join("\n"));
       return {};
     }
@@ -540,14 +560,14 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
       if (value) {
         ui.notice(app.yoloNotice());
       } else {
-        ui.info("Modo yolo desactivado: vuelvo a preguntar.");
+        ui.info(t("Modo yolo desactivado: vuelvo a preguntar."));
       }
       return {};
     }
     case "/update": {
       let result;
       try {
-        result = await updateVipcode((step) => (ui.progress ? ui.progress({ title: "Actualizando vipcode", ...step }) : ui.info(`${step.text}…`)));
+        result = await updateVipcode((step) => (ui.progress ? ui.progress({ title: t("Actualizando vipcode"), ...step }) : ui.info(`${step.text}…`)));
       } finally {
         ui.progress?.(null);
       }
@@ -568,9 +588,9 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
         }
         // La interfaz completa sabe reiniciarse sola, en esta misma conversación
         if (result.status === "updated" && ui.updated && ui.select) {
-          const choice = await ui.select(`vipcode ${result.version || ""} está instalado. ¿Lo reinicias ahora para usarlo?`, [
-            { label: "Reiniciar ahora", description: "sigues en esta misma conversación", value: "ahora" },
-            { label: "Más tarde", description: "cuando quieras: /exit y vuelve a abrirlo con vipcode -c", value: "luego" },
+          const choice = await ui.select(t`vipcode ${result.version || ""} está instalado. ¿Lo reinicias ahora para usarlo?`, [
+            { label: t("Reiniciar ahora"), description: t("sigues en esta misma conversación"), value: "ahora" },
+            { label: t("Más tarde"), description: t("cuando quieras: /exit y vuelve a abrirlo con vipcode -c"), value: "luego" },
           ]);
           if (choice === "ahora") {
             app.relaunch = app.restartArgs();
@@ -582,18 +602,18 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
     }
     case "/reset-limits":
       app.router.resetCooldowns();
-      ui.info("Pausas borradas.");
+      ui.info(t("Pausas borradas."));
       return {};
     case "/config":
       ui.block(
         [
-          `Config global:   ${CONFIG_PATH}`,
-          "Config proyecto: vipcode.json o .vipcode/config.json",
-          `Claves:          ${AUTH_PATH}`,
-          `Estado:          ${STATE_PATH}`,
-          `Carpeta:         ${HOME_DIR}`,
-          `Aislamiento:     ${sandboxStatus(app.config.sandbox, app.root).text}`,
-          `Hooks:           ${hookCount(app.config.hooks)} (/hooks los enseña)`,
+          t`Config global:   ${CONFIG_PATH}`,
+          t("Config proyecto: vipcode.json o .vipcode/config.json"),
+          t`Claves:          ${AUTH_PATH}`,
+          t`Estado:          ${STATE_PATH}`,
+          t`Carpeta:         ${HOME_DIR}`,
+          t`Aislamiento:     ${sandboxStatus(app.config.sandbox, app.root).text}`,
+          t`Hooks:           ${hookCount(app.config.hooks)} (/hooks los enseña)`,
         ].join("\n"),
       );
       return {};
@@ -610,32 +630,32 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
   // /nombre-de-skill tarea: se le da la skill ya cargada junto con la tarea
   const skill = app.skills.find((item) => item.name === name && item.userInvocable);
   if (skill) {
-    const task = arg ? `\n\nTarea: ${arg}` : "";
-    return { run: { input: { text: `Usa la skill «${skill.name}» para esto.${task}\n\n${skillContent(skill)}`, display: text.trim() }, options: {} } };
+    const task = arg ? t`\n\nTarea: ${arg}` : "";
+    return { run: { input: { text: t`Usa la skill «${skill.name}» para esto.${task}\n\n${skillContent(skill)}`, display: text.trim() }, options: {} } };
   }
   // /programar, /planear y los tuyos (también /build y /plan, como antes)
-  const agent = app.primaryAgents().find((item) => item.name === agentName(name));
+  const agent = findAgent(app.primaryAgents(), name);
   if (agent) {
     app.agent.setAgent(agent.name);
-    ui.info(`Agente ${agent.name}: ${agent.description}`);
+    ui.info(t`Agente ${agentLabel(agent)}: ${t(agent.description)}`);
     if (arg) {
       return { run: { input: { text: arg }, options: {} } };
     }
     return {};
   }
-  ui.error(`Comando desconocido: ${command}. Escribe /help`);
+  ui.error(t`Comando desconocido: ${typed}. Escribe /help`);
   return {};
 }
 
 // Sugerencias para el autocompletado de /comandos
 export function commandSuggestions(app: App): { name: string; description: string; needsArgs: boolean }[] {
   const list = BUILTIN_COMMANDS.filter((item) => item.name !== "review" || !ownReview(app)).map((command) => ({
-    name: command.name,
-    description: command.description,
+    name: shownName(app, command),
+    description: t(command.description),
     needsArgs: Boolean(command.args && command.args.startsWith("<")),
   }));
   for (const command of app.commands) {
-    list.push({ name: command.name, description: command.description, needsArgs: false });
+    list.push({ name: command.name, description: t(command.description), needsArgs: false });
   }
   for (const skill of app.skills) {
     if (skill.userInvocable && !list.some((item) => item.name === skill.name)) {
@@ -643,8 +663,8 @@ export function commandSuggestions(app: App): { name: string; description: strin
     }
   }
   for (const agent of app.primaryAgents()) {
-    if (!list.some((item) => item.name === agent.name)) {
-      list.push({ name: agent.name, description: `agente: ${agent.description}`, needsArgs: false });
+    if (!list.some((item) => item.name === agentLabel(agent))) {
+      list.push({ name: agentLabel(agent), description: t`agente: ${t(agent.description)}`, needsArgs: false });
     }
   }
   return list;
@@ -652,5 +672,8 @@ export function commandSuggestions(app: App): { name: string; description: strin
 
 // /undo y /redo: los ficheros que no se han tocado porque han cambiado después de ese mensaje
 function keptNotice(files: string[], done: string): string {
-  return `No he ${done} ${files.length === 1 ? "este fichero" : "estos ficheros"} porque ${files.length === 1 ? "ha" : "han"} cambiado después de ese mensaje (lo has editado tú, o algo que siguió en marcha), y no quiero pisar ese trabajo: ${files.join(", ")}. Si quieres, cámbialo a mano o pídeselo al agente.`;
+  if (files.length === 1) {
+    return t`No he ${done} este fichero porque ha cambiado después de ese mensaje (lo has editado tú, o algo que siguió en marcha), y no quiero pisar ese trabajo: ${files[0]}. Si quieres, cámbialo a mano o pídeselo al agente.`;
+  }
+  return t`No he ${done} estos ficheros porque han cambiado después de ese mensaje (lo has editado tú, o algo que siguió en marcha), y no quiero pisar ese trabajo: ${files.join(", ")}. Si quieres, cámbialo a mano o pídeselo al agente.`;
 }

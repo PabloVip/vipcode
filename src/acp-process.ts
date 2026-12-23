@@ -5,6 +5,7 @@ import tty from "node:tty";
 import { fileURLToPath } from "node:url";
 import { AcpServer } from "./acp.js";
 import type { SessionDefaults } from "./acp-session.js";
+import { msg, t } from "./i18n.js";
 import { stopAllProcesses } from "./process.js";
 import { JsonRun } from "./runjson.js";
 
@@ -19,7 +20,7 @@ const MARK = "VIPCODE_ACP_SERVER";
 // Lo que se espera a que se cierre todo por las buenas
 const SHUTDOWN_MS = 8000;
 
-const HELP = `«vipcode acp» lo abre tu editor, no tú: habla con él por la entrada y la salida (Agent Client Protocol).
+const HELP = msg(`«vipcode acp» lo abre tu editor, no tú: habla con él por la entrada y la salida (Agent Client Protocol).
 
 En Zed, añade esto a tu configuración (settings.json) y elige vipcode al abrir una conversación nueva en el panel del agente:
 
@@ -27,7 +28,7 @@ En Zed, añade esto a tu configuración (settings.json) y elige vipcode al abrir
     "vipcode": { "type": "custom", "command": "vipcode", "args": ["acp"], "env": {} }
   }
 
-Para otros editores, mira «En tu editor» en el README.`;
+Para otros editores, mira «En tu editor» en el README.`);
 
 function killGroup(pid: number) {
   if (process.platform !== "win32") {
@@ -67,7 +68,7 @@ function guard(): Promise<number> {
       process.on(signal, stop);
     }
     child.on("error", (err) => {
-      console.error(`No puedo arrancar vipcode: ${err.message}`);
+      console.error(t`No puedo arrancar vipcode: ${err.message}`);
       resolve(1);
     });
     child.on("exit", (code) => {
@@ -110,7 +111,7 @@ function serve(defaults: SessionDefaults): Promise<never> {
   process.stdin.on("close", () => void close(0));
   process.stderr.on("error", () => {});
   process.stdin.on("data", (chunk: Buffer) => server.peer.receive(chunk));
-  process.on("unhandledRejection", (err) => console.error("error sin recoger:", err));
+  process.on("unhandledRejection", (err) => console.error(t("error sin recoger:"), err));
   process.on("uncaughtException", (err) => {
     console.error(err);
     void close(1);
@@ -124,7 +125,7 @@ export async function runAcp(defaults: SessionDefaults): Promise<number> {
     return serve(defaults);
   }
   if (tty.isatty(0)) {
-    console.error(HELP);
+    console.error(t(HELP));
     return 1;
   }
   return guard();

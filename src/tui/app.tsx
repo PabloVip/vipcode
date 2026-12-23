@@ -12,6 +12,9 @@ import { runningJobs } from "../background.js";
 import { configNotices } from "../config.js";
 import { formatUSD } from "../cost.js";
 import { discoveryIsStale } from "../discovery.js";
+import { agentLabel } from "../agents.js";
+import { canonicalCommand } from "../app-commands.js";
+import { afterText, dateLocale, t } from "../i18n.js";
 import { isImagePath, readClipboardImage, toDataUrl } from "../images.js";
 import { providerName, quotaFor } from "../limits.js";
 import { renderMarkdown } from "../markdown.js";
@@ -20,7 +23,7 @@ import type { PermissionReply, PermissionRequest } from "../permissions.js";
 import { refreshRemoteCatalog } from "../remote-catalog.js";
 import { NoSlotError } from "../router.js";
 import { showControl, stripControl } from "../sanitize.js";
-import { type Session, appendHistory, loadHistory, sessionMarkdownPath } from "../session.js";
+import { type Session, appendHistory, loadHistory, sessionMarkdownPath, sessionTitle } from "../session.js";
 import { suggestFiles } from "../mentions.js";
 import type { Todo } from "../tools-base.js";
 import { onFileListChange } from "../filelist.js";
@@ -124,7 +127,7 @@ function TodoPanel(props: { todos: Todo[] }) {
   return (
     <Box flexDirection="column" marginTop={look.gap} paddingX={1}>
       <Text dimColor>
-        Tareas ({done}/{props.todos.length})
+        {t`Tareas (${done}/${props.todos.length})`}
       </Text>
       {props.todos.slice(0, 10).map((todo, index) => {
         if (todo.status === "completed") {
@@ -150,7 +153,7 @@ function TodoPanel(props: { todos: Todo[] }) {
         }
         return <Text key={index}>☐ {stripControl(todo.content)}</Text>;
       })}
-      {props.todos.length > 10 ? <Text dimColor>… y {props.todos.length - 10} más</Text> : null}
+      {props.todos.length > 10 ? <Text dimColor>{t`… y ${props.todos.length - 10} más`}</Text> : null}
     </Box>
   );
 }
@@ -183,11 +186,11 @@ function InputBox(props: { editor: E.EditorState; color: string; placeholder: st
     >
       {props.attachments > 0 ? (
         <Text color="cyan">
-          {Array.from({ length: props.attachments }, (_, i) => `[Imagen ${i + 1}]`).join(" ")}
-          <Text dimColor> (se envían con el próximo mensaje)</Text>
+          {Array.from({ length: props.attachments }, (_, i) => t`[Imagen ${i + 1}]`).join(" ")}
+          <Text dimColor>{t(" (se envían con el próximo mensaje)")}</Text>
         </Text>
       ) : null}
-      {start > 0 ? <Text dimColor>  ↑ {start} líneas más</Text> : null}
+      {start > 0 ? <Text dimColor>  {t`↑ ${start} líneas más`}</Text> : null}
       {lines.slice(start, end).map((text, offset) => {
         const index = start + offset;
         // En líneas larguísimas se enseña el trozo donde está el cursor
@@ -215,8 +218,8 @@ function InputBox(props: { editor: E.EditorState; color: string; placeholder: st
           </Text>
         );
       })}
-      {end < lines.length ? <Text dimColor>  ↓ {lines.length - end} líneas más</Text> : null}
-      {shell ? <Text dimColor>Enter lo ejecuta en {tildify(process.cwd())} · el agente verá la salida</Text> : null}
+      {end < lines.length ? <Text dimColor>  {t`↓ ${lines.length - end} líneas más`}</Text> : null}
+      {shell ? <Text dimColor>{t`Enter lo ejecuta en ${tildify(process.cwd())} · el agente verá la salida`}</Text> : null}
     </Box>
   );
 }
@@ -225,7 +228,7 @@ function InputBox(props: { editor: E.EditorState; color: string; placeholder: st
 // Texto del indicador de contexto («75% de 128k», o solo «75%» si falta sitio)
 function gaugeLabel(used: number, total: number, detail: boolean): string {
   const percent = `${Math.round(Math.min(1, used / total) * 100)}%`;
-  return detail ? `${percent} de ${shortTokens(total)}` : percent;
+  return detail ? t`${percent} de ${shortTokens(total)}` : percent;
 }
 
 function ContextGauge(props: { used: number; total: number; detail: boolean }) {
@@ -259,16 +262,17 @@ function permissionRoom(rows: number): number {
 function StatusBar(props: { app: App; agentName: string; busy: boolean; model: string; width: number; flash?: string | null }) {
   const { app } = props;
   const agent = app.agents.find((item) => item.name === props.agentName);
+  const agentText = agent ? agentLabel(agent) : props.agentName;
   const current = props.model || app.router.pinned || app.agent.lastSlot;
   const slot = app.router.slotFor(current);
   const context = app.router.slotFor(app.agent.lastSlot)?.model.context || 0;
   const available = app.router.availableCount();
   // Con favoritos se ve siempre con cuántos se trabaja (y si los has apagado en esta sesión)
-  let modelsText = ` · ${available}/${app.router.slots.length} modelos`;
+  let modelsText = t` · ${available}/${app.router.slots.length} modelos`;
   if (app.router.favoritesActive()) {
-    modelsText = ` · ♥ ${available}/${app.router.slots.length} favoritos`;
+    modelsText = t` · ♥ ${available}/${app.router.slots.length} favoritos`;
   } else if (app.router.favorites().length > 0) {
-    modelsText = `${modelsText} · favoritos apagados`;
+    modelsText = t`${modelsText} · favoritos apagados`;
   }
   const usage = app.agent.session.usage;
   const spent = usage.prompt + usage.completion;
@@ -293,19 +297,19 @@ function StatusBar(props: { app: App; agentName: string; busy: boolean; model: s
     quotaColor = "yellow";
   }
   // A la derecha, la ayuda (y su versión corta por si no cabe)
-  let hint = { text: "ctrl+p comandos · /help", short: "/help", color: undefined as string | undefined, bold: false };
+  let hint = { text: t("ctrl+p comandos · /help"), short: "/help", color: undefined as string | undefined, bold: false };
   if (props.flash) {
     hint = { text: props.flash, short: props.flash, color: "green", bold: false };
   } else if (props.busy) {
-    hint = { text: "esc interrumpe · escribe para añadir instrucciones", short: "esc interrumpe", color: undefined, bold: false };
+    hint = { text: t("esc interrumpe · escribe para añadir instrucciones"), short: t("esc interrumpe"), color: undefined, bold: false };
   } else if (app.updateInstalled) {
-    hint = { text: "✓ vipcode actualizado · ciérralo y vuelve a abrirlo para usarlo", short: "✓ reinicia vipcode", color: "green", bold: false };
+    hint = { text: t("✓ vipcode actualizado · ciérralo y vuelve a abrirlo para usarlo"), short: t("✓ reinicia vipcode"), color: "green", bold: false };
   } else if (app.newVersion && app.newVersionSecurity) {
     const version = stripControl(app.newVersion);
-    hint = { text: `↑ vipcode ${version} trae arreglos de seguridad · escribe /update`, short: `↑ ${version} seguridad · /update`, color: "red", bold: true };
+    hint = { text: t`↑ vipcode ${version} trae arreglos de seguridad · escribe /update`, short: t`↑ ${version} seguridad · /update`, color: "red", bold: true };
   } else if (app.newVersion) {
     const version = stripControl(app.newVersion);
-    hint = { text: `↑ vipcode ${version} disponible · escribe /update`, short: `↑ ${version} · /update`, color: "green", bold: true };
+    hint = { text: t`↑ vipcode ${version} disponible · escribe /update`, short: `↑ ${version} · /update`, color: "green", bold: true };
   }
 
   // Si no cabe todo en una línea se va quitando, por este orden (primero lo que menos falta hace): la ayuda larga, los
@@ -315,21 +319,21 @@ function StatusBar(props: { app: App; agentName: string; busy: boolean; model: s
   // En la zen, lo justo: el agente, el modelo y lo que queda (y a la derecha solo los avisos que importan)
   const lean = look.minimal;
   const fit = { hint: lean && !hint.color && !props.busy ? 0 : 2, tokens: spent > 0 && !lean, detail: !lean, models: !lean, score: !lean, name: 0, gauge: !lean, who: true };
-  const names = [current || "rotación automática", slot?.model.id, slot?.model.id.split("/").pop()];
-  const model = () => ` · ${names[fit.name] || names[0]}${slot && slot.score !== null && fit.score ? ` ★${slot.score}` : ""}${app.router.pinned ? " (fijado)" : ""}`;
+  const names = [current || t("rotación automática"), slot?.model.id, slot?.model.id.split("/").pop()];
+  const model = () => ` · ${names[fit.name] || names[0]}${slot && slot.score !== null && fit.score ? ` ★${slot.score}` : ""}${app.router.pinned ? t(" (fijado)") : ""}`;
   const gauge = () => fit.gauge && app.agent.lastTokens > 0 && context > 0;
   // De quién es el límite: «OpenRouter: quedan 46/50 hoy»
   const quotaText = () => (quota && slot && fit.who ? `${providerName(slot.provider)}: ${quota.short}` : quota?.short || "");
   const hintText = () => [" ", hint.short, hint.text][fit.hint].trim();
   const width = () =>
-    props.agentName.length +
+    agentText.length +
     model().length +
     (quota ? quotaText().length + 3 : 0) +
     (gauge() ? 12 + gaugeLabel(app.agent.lastTokens, context, fit.detail).length : 0) +
     (fit.models ? modelsText.length : 0) +
     (fit.tokens ? ` · ${shortTokens(spent)} tokens`.length : 0) +
-    (queued > 0 ? ` · ${queued} en cola`.length : 0) +
-    (jobs > 0 ? ` · ${jobs} en segundo plano`.length : 0) +
+    (queued > 0 ? t` · ${queued} en cola`.length : 0) +
+    (jobs > 0 ? t` · ${jobs} en segundo plano`.length : 0) +
     moneyText.length +
     (app.yolo ? 7 : 0) +
     (hintText() ? 2 + hintText().length : 0);
@@ -359,7 +363,7 @@ function StatusBar(props: { app: App; agentName: string; busy: boolean; model: s
     <Box justifyContent="space-between" paddingX={1}>
       <Text wrap="truncate-end">
         <Text bold color={agent?.color || "magenta"}>
-          {props.agentName}
+          {agentText}
         </Text>
         <Text dimColor>{model()}</Text>
         {quota ? (
@@ -372,14 +376,14 @@ function StatusBar(props: { app: App; agentName: string; busy: boolean; model: s
         <Text dimColor>
           {fit.models ? modelsText : ""}
           {fit.tokens ? ` · ${shortTokens(spent)} tokens` : ""}
-          {queued > 0 ? ` · ${queued} en cola` : ""}
+          {queued > 0 ? t` · ${queued} en cola` : ""}
         </Text>
         {moneyText ? (
           <Text color={moneyColor} dimColor={!moneyColor}>
             {moneyText}
           </Text>
         ) : null}
-        {jobs > 0 ? <Text color="yellow"> · {jobs} en segundo plano</Text> : null}
+        {jobs > 0 ? <Text color="yellow">{t` · ${jobs} en segundo plano`}</Text> : null}
         {app.yolo ? <Text color="red"> · yolo</Text> : null}
       </Text>
       {hintText() ? (
@@ -420,7 +424,7 @@ function Main(props: { app: App; initial: string }) {
   const pokeCreature = () => {
     setCreature((current) => {
       const next = anotherCreature(current);
-      return next.rare ? next : { ...next, message: `¡Hola! Soy ${next.name}` };
+      return next.rare ? next : { ...next, message: t`¡Hola! Soy ${next.name}` };
     });
   };
   const side = layout
@@ -557,7 +561,7 @@ function Main(props: { app: App; initial: string }) {
         const next = INTERFACES.find((item) => item.id === id) || INTERFACES[0];
         setLook(next);
         setInterfaceId(next.id);
-        push({ kind: "info", text: `Interfaz «${next.label}».` });
+        push({ kind: "info", text: t`Interfaz «${t(next.label)}».` });
       },
     }),
     [],
@@ -628,7 +632,7 @@ function Main(props: { app: App; initial: string }) {
       await app.runPrompt(input, options, abort.signal);
     } catch (err) {
       if (abort.signal.aborted) {
-        push({ kind: "info", text: "(interrumpido)" });
+        push({ kind: "info", text: t("(interrumpido)") });
       } else if (err instanceof NoSlotError) {
         push({ kind: "error", text: err.message });
       } else {
@@ -731,7 +735,7 @@ function Main(props: { app: App; initial: string }) {
     }
     // Mientras se instala la versión nueva, nada más: que no se mezclen ficheros de las dos versiones
     if (progress) {
-      push({ kind: "error", text: "Espera a que termine la actualización." });
+      push({ kind: "error", text: t("Espera a que termine la actualización.") });
       return;
     }
     setEditor(E.EMPTY);
@@ -749,7 +753,7 @@ function Main(props: { app: App; initial: string }) {
         return;
       }
       if (busy) {
-        push({ kind: "error", text: "Espera a que termine (o pulsa Esc) para ejecutar un comando." });
+        push({ kind: "error", text: t("Espera a que termine (o pulsa Esc) para ejecutar un comando.") });
         return;
       }
       void runShell(command);
@@ -760,9 +764,9 @@ function Main(props: { app: App; initial: string }) {
     setAttachments([]);
 
     if (text.startsWith("/")) {
-      const command = text.split(/\s+/)[0];
+      const command = canonicalCommand(app, text.split(/\s+/)[0]);
       if (busy && !SAFE_WHILE_BUSY.includes(command)) {
-        push({ kind: "error", text: "Espera a que termine (o pulsa Esc) para usar ese comando." });
+        push({ kind: "error", text: t("Espera a que termine (o pulsa Esc) para usar ese comando.") });
         return;
       }
       push({ kind: "info", text: `❯ ${text}` });
@@ -803,10 +807,10 @@ function Main(props: { app: App; initial: string }) {
 
   // La primera vez que se van a usar proveedores sin clave, explicamos qué pasa con lo que envías
   const askPrivacy = async () => {
-    const choice = await adapter.select!(`¡Te damos la bienvenida a vipcode!\n${app.privacyNotice()}`, [
-      { label: "Empezar", description: "con las IAs gratuitas sin registro", value: "ok" },
-      { label: "Conectar antes una cuenta gratuita", description: "para tener más mensajes y más modelos", value: "connect" },
-      { label: "Prefiero usar solo mis cuentas", description: "y no las IAs sin registro", value: "off" },
+    const choice = await adapter.select!(t`¡Te damos la bienvenida a vipcode!\n${app.privacyNotice()}`, [
+      { label: t("Empezar"), description: t("con las IAs gratuitas sin registro"), value: "ok" },
+      { label: t("Conectar antes una cuenta gratuita"), description: t("para tener más mensajes y más modelos"), value: "connect" },
+      { label: t("Prefiero usar solo mis cuentas"), description: t("y no las IAs sin registro"), value: "off" },
     ]);
     if (!choice) {
       // Con Esc se vuelve a preguntar la próxima vez
@@ -814,13 +818,13 @@ function Main(props: { app: App; initial: string }) {
     }
     app.acceptPrivacyNotice();
     if (app.tutorialStep === null) {
-      push({ kind: "info", text: "¿Es tu primera vez con vipcode? Escribe /tutorial: en 5 pasos aprendes lo básico, sin tocar tus ficheros." });
+      push({ kind: "info", text: t("¿Es tu primera vez con vipcode? Escribe /tutorial: en 5 pasos aprendes lo básico, sin tocar tus ficheros.") });
     }
     if (choice === "connect") {
       await app.connect(adapter, "");
     } else if (choice === "off") {
       app.disableKeyless();
-      push({ kind: "info", text: 'Hecho: solo usaré las cuentas que conectes. Si cambias de idea, pon "keyless": true en tu configuración (/config te dice dónde está).' });
+      push({ kind: "info", text: t('Hecho: solo usaré las cuentas que conectes. Si cambias de idea, pon "keyless": true en tu configuración (/config te dice dónde está).') });
       if (app.router.allSlots.length === 0) {
         await app.connect(adapter, "");
       }
@@ -835,7 +839,7 @@ function Main(props: { app: App; initial: string }) {
     if (session.log.length > 0) {
       replay(session);
     } else {
-      push({ kind: "info", text: "Sesión nueva." });
+      push({ kind: "info", text: t("Sesión nueva.") });
     }
   };
 
@@ -843,13 +847,13 @@ function Main(props: { app: App; initial: string }) {
   const replay = (session: Session) => {
     const entries = session.log;
     if (entries.length === 0) {
-      push({ kind: "info", text: `Sesión «${session.title}» cargada.` });
+      push({ kind: "info", text: t`Sesión «${sessionTitle(session)}» cargada.` });
       return;
     }
     const shown = entries.slice(-REPLAY_MAX);
-    push({ kind: "info", text: `── Conversación anterior: «${session.title}» · ${new Date(session.updated).toLocaleString()} ──` });
+    push({ kind: "info", text: t`── Conversación anterior: «${sessionTitle(session)}» · ${new Date(session.updated).toLocaleString(dateLocale())} ──` });
     if (entries.length > shown.length) {
-      push({ kind: "info", text: `… ${entries.length - shown.length} pasos antes; la conversación entera está en ${sessionMarkdownPath(session)}` });
+      push({ kind: "info", text: t`… ${entries.length - shown.length} pasos antes; la conversación entera está en ${sessionMarkdownPath(session)}` });
     }
     shown.forEach((entry, index) => {
       if (entry.role === "user") {
@@ -863,14 +867,14 @@ function Main(props: { app: App; initial: string }) {
         push({ kind: "info", text: entry.text });
       }
     });
-    push({ kind: "info", text: "── Sigues desde aquí (/new empieza otra conversación) ──" });
+    push({ kind: "info", text: t("── Sigues desde aquí (/new empieza otra conversación) ──") });
   };
 
   // Paleta de comandos (Ctrl+P): todos los comandos, skills y agentes con su descripción
   const openPalette = async () => {
     const commands = app.commandSuggestions();
     const choice = await adapter.select!(
-      "Comandos y skills",
+      t("Comandos y skills"),
       commands.map((command) => ({ label: `/${command.name}`, description: command.description, value: command })),
     );
     if (!choice) {
@@ -954,8 +958,9 @@ function Main(props: { app: App; initial: string }) {
         flushText();
         const text = message.trim();
         // El router avisa cuando cambia de modelo: no es un problema, solo información
-        if (text.startsWith("usando ")) {
-          push({ kind: "info", text: `↻ sigue con ${text.slice("usando ".length)}` });
+        const next = afterText(text, "usando {0}");
+        if (next !== null) {
+          push({ kind: "info", text: t`↻ sigue con ${next}` });
           return;
         }
         push({ kind: "notice", text });
@@ -977,7 +982,7 @@ function Main(props: { app: App; initial: string }) {
         // Un comando que no cabe en el diálogo se escribe entero en el historial antes de preguntar: lo que apruebas
         // tienes que poder leerlo todo, y 30 líneas inofensivas podrían esconder una maliciosa al final
         if (request.kind === "bash" && request.preview.split("\n").length > permissionRoom(process.stdout.rows || 24)) {
-          push({ kind: "block", text: `${pc.yellow("Comando entero que pide ejecutar:")}\n${colorPreview(request.preview)}` });
+          push({ kind: "block", text: `${pc.yellow(t("Comando entero que pide ejecutar:"))}\n${colorPreview(request.preview)}` });
         }
         // Si no estás mirando, la terminal te avisa de que vipcode te espera
         const stopNotice = notifier.current?.waiting();
@@ -985,7 +990,7 @@ function Main(props: { app: App; initial: string }) {
           kind: "permission",
           id: ++permissionSeq,
           request,
-          agent: agent.name,
+          agent: agent.name === "programar" ? agent.name : agentLabel(agent),
           resolve: (choice) => {
             stopNotice?.();
             if (choice.grant === "kind") {
@@ -1015,12 +1020,12 @@ function Main(props: { app: App; initial: string }) {
       replay(app.agent.session);
     }
     if (app.router.allSlots.length > 0 && app.router.slots.length === 0) {
-      push({ kind: "notice", text: "Ninguno de tus favoritos se puede usar ahora mismo. Cámbialos con /favoritos, o escribe /favoritos off para usar los demás modelos en esta sesión." });
+      push({ kind: "notice", text: t("Ninguno de tus favoritos se puede usar ahora mismo. Cámbialos con /favoritos, o escribe /favoritos off para usar los demás modelos en esta sesión.") });
     }
     if (app.router.allSlots.length === 0) {
       push({
         kind: "notice",
-        text: "Para empezar, conecta una IA gratuita: elige una de la lista y sigue los pasos (puedes repetirlo cuando quieras con /connect).",
+        text: t("Para empezar, conecta una IA gratuita: elige una de la lista y sigue los pasos (puedes repetirlo cuando quieras con /connect)."),
       });
       // Un error al conectar (por ejemplo, si no se puede guardar la clave) se enseña: sin el catch cerraría vipcode
       void app
@@ -1037,7 +1042,7 @@ function Main(props: { app: App; initial: string }) {
     void app.startMcp(refresh).then(() => {
       for (const server of app.mcp?.status() || []) {
         if (server.state === "error") {
-          push({ kind: "notice", text: `MCP ${server.name}: ${server.error}` });
+          push({ kind: "notice", text: t`MCP ${server.name}: ${server.error}` });
         }
       }
       refresh();
@@ -1096,7 +1101,7 @@ function Main(props: { app: App; initial: string }) {
         .then((summary) => {
           const added = summary.updated.reduce((total, entry) => total + entry.added.length, 0);
           if (added > 0) {
-            push({ kind: "info", text: `He encontrado ${added} modelos gratis nuevos (/models para verlos).` });
+            push({ kind: "info", text: t`He encontrado ${added} modelos gratis nuevos (/models para verlos).` });
           }
           refresh();
         })
@@ -1177,7 +1182,7 @@ function Main(props: { app: App; initial: string }) {
 
   const attachImage = (dataUrl: string, label: string) => {
     setAttachments((previous) => [...previous, dataUrl]);
-    push({ kind: "info", text: `Imagen adjuntada: ${label}` });
+    push({ kind: "info", text: t`Imagen adjuntada: ${label}` });
   };
 
   useInput((input, key) => {
@@ -1205,7 +1210,7 @@ function Main(props: { app: App; initial: string }) {
         lastCtrlC.current = Date.now();
         controller.current.abort();
         cancelDialog();
-        push({ kind: "info", text: "(pulsa Ctrl+C otra vez para salir)" });
+        push({ kind: "info", text: t("(pulsa Ctrl+C otra vez para salir)") });
         return;
       }
       if (dialogRef.current) {
@@ -1217,7 +1222,7 @@ function Main(props: { app: App; initial: string }) {
         return;
       }
       lastCtrlC.current = Date.now();
-      push({ kind: "info", text: "(pulsa Ctrl+C otra vez para salir)" });
+      push({ kind: "info", text: t("(pulsa Ctrl+C otra vez para salir)") });
       return;
     }
     if (dialogRef.current) {
@@ -1356,7 +1361,7 @@ function Main(props: { app: App; initial: string }) {
           if (image) {
             attachImage(image, "portapapeles");
           } else {
-            push({ kind: "info", text: "No hay ninguna imagen en el portapapeles (para texto usa Cmd+V)." });
+            push({ kind: "info", text: t("No hay ninguna imagen en el portapapeles (para texto usa Cmd+V).") });
           }
         });
       }
@@ -1421,8 +1426,8 @@ function Main(props: { app: App; initial: string }) {
     const room = permissionRoom(rows);
     let request = dialog.request;
     if (lines.length > room) {
-      const where = dialog.request.kind === "bash" ? ": el comando entero está justo encima, léelo antes de aprobarlo" : "";
-      request = { ...request, preview: `${lines.slice(0, room).join("\n")}\n… ${lines.length - room} líneas más${where}` };
+      const where = dialog.request.kind === "bash" ? t(": el comando entero está justo encima, léelo antes de aprobarlo") : "";
+      request = { ...request, preview: t`${lines.slice(0, room).join("\n")}\n… ${lines.length - room} líneas más${where}` };
     }
     dialogView = <PermissionDialog key={`permission-${dialog.id}`} request={request} agent={dialog.agent} onDone={dialog.resolve} />;
   } else if (dialog?.kind === "select") {
@@ -1433,9 +1438,9 @@ function Main(props: { app: App; initial: string }) {
     dialogView = <PromptDialog key="prompt" title={dialog.title} mask={dialog.mask} placeholder={dialog.placeholder} onDone={dialog.resolve} />;
   }
 
-  let placeholder = "Escribe tu mensaje… (@ ficheros · / comandos · ! terminal · Ctrl+P paleta)";
+  let placeholder = t("Escribe tu mensaje… (@ ficheros · / comandos · ! terminal · Ctrl+P paleta)");
   if (busy) {
-    placeholder = "Escribe para añadir instrucciones mientras trabaja…";
+    placeholder = t("Escribe para añadir instrucciones mientras trabaja…");
   }
 
   // Lo de abajo: lo que está pasando ahora, la caja de escribir (o el diálogo) y la barra
@@ -1483,7 +1488,7 @@ function Main(props: { app: App; initial: string }) {
       {busyWith && !dialog ? (
         <Box marginTop={look.gap}>
           <Text wrap="truncate-end">
-            <Spinner /> <Text dimColor>{busyWith} en marcha (Esc lo cancela)… </Text>
+            <Spinner /> <Text dimColor>{t`${busyWith} en marcha (Esc lo cancela)…`} </Text>
             <Elapsed since={startedAt.current} hideUnderMs={1000} />
           </Text>
         </Box>
@@ -1491,7 +1496,7 @@ function Main(props: { app: App; initial: string }) {
       {busy && !busyWith && !shell && running.length === 0 && !liveText && !answered.current ? (
         <Box marginTop={look.gap}>
           <Text wrap="truncate-end">
-            <Spinner /> <Text dimColor>Pensando{live.current.model ? ` con ${live.current.model}` : ""}… </Text>
+            <Spinner /> <Text dimColor>{live.current.model ? t`Pensando con ${live.current.model}…` : t("Pensando…")} </Text>
             <Elapsed since={startedAt.current} hideUnderMs={1000} />
           </Text>
         </Box>
@@ -1546,10 +1551,10 @@ export async function startTui(app: App, options: { initial?: string } = {}) {
   }
   // La pantalla completa no deja la conversación en la terminal: se recuerda cómo seguir con ella
   if (!app.relaunch && !app.installedVersion && app.agent.session.messages.length > 0) {
-    console.log(pc.dim("Conversación guardada: «vipcode -c» sigue con ella."));
+    console.log(pc.dim(t("Conversación guardada: «vipcode -c» sigue con ella.")));
   }
   // Tras /update sigue abierta la versión de antes: se recuerda cómo abrir la nueva (salvo si ya se va a reiniciar)
   if (app.installedVersion && !app.relaunch) {
-    console.log(pc.green(`✓ Abre vipcode otra vez para usar la versión ${stripControl(app.installedVersion)} (vipcode -c sigue con esta conversación).`));
+    console.log(pc.green(t`✓ Abre vipcode otra vez para usar la versión ${stripControl(app.installedVersion)} (vipcode -c sigue con esta conversación).`));
   }
 }

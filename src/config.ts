@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { capValue, stricterCap } from "./cost.js";
+import { t } from "./i18n.js";
 import { retiredInterface } from "./interfaces.js";
 import { CONFIG_PATH, HOME_DIR, ensureHomeDir, isDataDir, writeFileAtomic } from "./paths.js";
 import { type SandboxConfig, stricterSandbox } from "./sandbox-config.js";
@@ -255,6 +256,8 @@ export interface Config {
   showReasoning: boolean;
   // La interfaz elegida con /interfaz: completa, compacta, zen o criaturas ("" es la de serie, la completa)
   interfaz: string;
+  // El idioma de vipcode: "auto" (el del sistema), "es" o "en". Se cambia con /idioma; un proyecto no puede cambiarlo
+  language: string;
   // Avisar cuando termina una tarea larga o te espera una pregunta: "auto" (notificación de la terminal o pitido), "bell"
   // (solo el pitido) u "off"
   notify: string;
@@ -321,6 +324,7 @@ export const DEFAULT_CONFIG: Config = {
   skills: { enabled: true, paths: [], disabled: [], external: true },
   showReasoning: true,
   interfaz: "",
+  language: "auto",
   notify: "auto",
   notifyAfterSeconds: 30,
   hooks: {},
@@ -499,10 +503,10 @@ export function jsonProblem(err: unknown): string {
   const message = String((err as Error)?.message || "");
   const place = /line (\d+) column (\d+)/.exec(message);
   if (place) {
-    return `no es JSON válido (línea ${place[1]}, columna ${place[2]})`;
+    return t`no es JSON válido (línea ${place[1]}, columna ${place[2]})`;
   }
   const position = /position (\d+)/.exec(message);
-  return position ? `no es JSON válido (carácter ${Number(position[1]) + 1})` : "no es JSON válido";
+  return position ? t`no es JSON válido (carácter ${Number(position[1]) + 1})` : t("no es JSON válido");
 }
 
 function readJson(file: string): Record<string, unknown> {
@@ -510,16 +514,16 @@ function readJson(file: string): Record<string, unknown> {
   try {
     text = fs.readFileSync(file, "utf8");
   } catch (err) {
-    throw new Error(`No se pudo leer ${file}: ${(err as Error).message}`);
+    throw new Error(t`No se pudo leer ${file}: ${(err as Error).message}`);
   }
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch (err) {
-    throw new Error(`No se pudo leer ${file}: ${jsonProblem(err)}`);
+    throw new Error(t`No se pudo leer ${file}: ${jsonProblem(err)}`);
   }
   if (!isObject(data)) {
-    throw new Error(`No se pudo leer ${file}: no es un objeto JSON`);
+    throw new Error(t`No se pudo leer ${file}: no es un objeto JSON`);
   }
   return data;
 }
@@ -552,7 +556,7 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
     fs.copyFileSync(CONFIG_PATH, `${CONFIG_PATH}.bak`);
     fs.writeFileSync(CONFIG_PATH, JSON.stringify(TEMPLATE, null, 2));
     raw = readJson(CONFIG_PATH);
-    configNotices.push(`He actualizado ${CONFIG_PATH} al formato nuevo (copia del antiguo en config.json.bak).`);
+    configNotices.push(t`He actualizado ${CONFIG_PATH} al formato nuevo (copia del antiguo en config.json.bak).`);
   }
   // Una interfaz que ya no existe (la clásica o la de alto contraste): se avisa una vez y se quita de tu configuración,
   // así que se usa la de serie
@@ -560,7 +564,7 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   if (retired) {
     delete raw.interfaz;
     delete raw.fullscreen;
-    const notice = `La interfaz «${retired}» ya no está en vipcode: ahora se usa la pantalla completa (/interfaz para elegir otra).`;
+    const notice = t`La interfaz «${t(retired)}» ya no está en vipcode: ahora se usa la pantalla completa (/interfaz para elegir otra).`;
     try {
       writeFileAtomic(CONFIG_PATH, JSON.stringify(raw, null, 2));
     } catch {
@@ -581,9 +585,10 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   if (trusted) {
     for (const file of projectConfigFiles(root)) {
       const project = readJson(file);
-      // El aislamiento de los comandos lo puede activar o endurecer, nunca relajar el tuyo
+      // El idioma es cosa tuya: en otro podrías no entender lo que te pregunta. Y el aislamiento de los comandos lo puede
+      // activar o endurecer, nunca relajar el tuyo
       const sandbox = stricterSandbox(config.sandbox, project.sandbox);
-      config = { ...mergeConfig(config, project), sandbox };
+      config = { ...mergeConfig(config, project), sandbox, language: config.language };
     }
   }
   if (trusted && Array.isArray(config.providers)) {

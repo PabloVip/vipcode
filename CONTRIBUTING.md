@@ -45,6 +45,7 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 | `src/background.ts` | Los comandos que siguen en marcha en segundo plano |
 | `src/review.ts`, `src/review-diff.ts` | `/review`: lee los cambios de git sin ejecutar nada del repositorio, se los pasa a un agente de solo lectura y comprueba lo que cita |
 | `src/acp.ts`, `src/acp-session.ts`, `src/acp-content.ts`, `src/acp-process.ts`, `src/jsonrpc.ts` | `vipcode acp`, para los editores: lo que piden, cada conversación, la traducción de mensajes y herramientas, sus dos procesos y el JSON-RPC |
+| `src/i18n.ts`, `src/i18n/en-*.ts`, `src/language.ts` | Los dos idiomas: `t()` y sus parientes, el diccionario inglés (por zonas) y cómo se elige el idioma. Ver [Textos en dos idiomas](#textos-en-dos-idiomas) |
 | `src/scope.ts` | Separar lo de cada conversación cuando un proceso lleva varias (`vipcode acp`) |
 | `src/process.ts` | Parar un comando con todo lo que haya lanzado, esperar a uno sin quedarse colgado y el registro de los que siguen vivos |
 | `src/sandbox.ts`, `src/sandbox-config.ts`, `src/sandbox-policy.ts` | Los comandos aislados: cuándo, su configuración, y qué se puede escribir y qué no se puede leer |
@@ -53,17 +54,42 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 | `src/mcp.ts`, `src/mcp-auth.ts`, `src/lsp.ts`, `src/skills.ts` | Servidores MCP y sus sesiones, servidores de lenguaje y skills |
 | `src/tui/` | La interfaz de pantalla completa: conversación, ratón, diálogos, estilos y criaturas |
 
+## Textos en dos idiomas
+
+vipcode se escribe en español y se traduce al inglés. El español está en su sitio, en el código, y es la clave de la traducción:
+
+```ts
+ui.info(t("No hay cambios."));
+ui.error(t`No existe el modelo ${name}. Mira /models`);   // clave: «No existe el modelo {0}. Mira /models»
+```
+
+Para añadir o cambiar un texto que vea quien usa vipcode:
+
+1. Escríbelo en español dentro de `t(…)`, entero: una frase hecha a trozos no se puede traducir bien.
+2. Pon su traducción en el `src/i18n/en-*.ts` de su zona (agente, herramientas, comandos, línea de comandos o interfaz), con los mismos `{0}`, `{1}`… (en el orden que pida el inglés). Breve: tiene que caber en el mismo hueco.
+3. Pasa `test/idiomas.test.mjs`. Falla si falta una traducción, si sobra, si no coinciden los huecos o si hay un texto en español sin `t(…)`. `node test/helpers/textos.mjs` te enseña la lista.
+
+Y cuidado con esto:
+
+- **Las constantes de un módulo** se calculan al cargarlo, antes de saber el idioma: márcalas con `msg("…")` y tradúcelas al enseñarlas, con `t(CONSTANTE)`.
+- **El código no puede depender de un texto traducido.** Compara nombres internos, no frases. Si no hay más remedio que reconocer un texto propio, usa `isText(texto, "clave")` o `afterText(texto, "clave")`, que lo entienden en los dos idiomas (y en las conversaciones guardadas en el otro).
+- **«Error» empieza igual en los dos idiomas**, porque así se reconocen los resultados fallidos: la traducción de un texto que empieza por «Error» también empieza por «Error».
+- **En los permisos no se puede perder nada.** La traducción dice lo mismo, con los mismos datos. Las teclas están en `src/permission-keys.ts`: ninguna puede aprobar en un idioma y rechazar en el otro.
+- **Lo que recibe el modelo en español no cambia** por tener otro idioma, y el prompt en inglés no puede ser más largo.
+- **Los nombres de comandos, agentes y ajustes son, por dentro, los españoles.** El inglés es solo otra forma de llamarlos (`english`).
+- **Si un texto se queda en español a propósito** (un registro de depuración, un nombre interno), apúntalo con su porqué en la lista `UNTRANSLATED` de esa prueba.
+
 ## Pruebas
 
 ```bash
 npm test
 ```
 
-Compila y pasa todas las pruebas con `node --test`, con un servidor de IA de mentira (`test/helpers/mock-llm.mjs`) y carpetas temporales: nunca tocan tu `~/.vipcode`. Las de la interfaz (`test/fixtures/*.exp`) manejan vipcode en una pseudo-terminal con [expect](https://core.tcl-lang.org/expect/), que viene con macOS y en Linux se instala con `sudo apt-get install expect`; sin él se saltan. Las de los comandos aislados se saltan en Linux si no está bubblewrap (`sudo apt-get install bubblewrap`). En GitHub, cada cambio pasa por Linux (Node 22 y 24), macOS y Windows.
+Compila y pasa todas las pruebas con `node --test`, con un servidor de IA de mentira (`test/helpers/mock-llm.mjs`) y carpetas temporales: nunca tocan tu `~/.vipcode`. Van en español aunque tu sistema esté en otro idioma (lo fija `mock-llm.mjs`); las de inglés están en `test/idiomas.test.mjs`. Las de la interfaz (`test/fixtures/*.exp`) manejan vipcode en una pseudo-terminal con [expect](https://core.tcl-lang.org/expect/), que viene con macOS y en Linux se instala con `sudo apt-get install expect`; sin él se saltan. Las de los comandos aislados se saltan en Linux si no está bubblewrap (`sudo apt-get install bubblewrap`). En GitHub, cada cambio pasa por Linux (Node 22 y 24), macOS y Windows.
 
 ## Normas
 
-- **Todo en español**: los mensajes de vipcode, los comentarios del código y la documentación. Que se entiendan sin saber programar mucho.
+- **Todo en español**: los mensajes de vipcode (con su [traducción al inglés](#textos-en-dos-idiomas)), los comentarios del código y la documentación. Que se entiendan sin saber programar mucho.
 - **Que funcione en macOS, Linux y Windows.** Ojo con las rutas, las shells y los saltos de línea.
 - **Seguridad primero.** Cada función nueva se revisa también pensando en qué podría hacer con ella un modelo engañado o un proyecto malicioso: que no salga de la carpeta, que no lleve claves a otros programas y que no se apruebe sola nada que cambie cosas.
 - **Con pruebas.** Cada arreglo o función nueva lleva su prueba, a ser posible una que fallara sin el cambio.

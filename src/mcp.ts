@@ -8,6 +8,7 @@ import { StdioClientTransport, getDefaultEnvironment } from "@modelcontextprotoc
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { McpServerConfig } from "./config.js";
 import { debugLog } from "./debug.js";
+import { msg, t } from "./i18n.js";
 import { type LoginUi, callbackServer, openBrowser } from "./login.js";
 import { McpOAuthProvider, type McpOAuthOptions, forgetSession, hasSession } from "./mcp-auth.js";
 import { VERSION } from "./meta.js";
@@ -98,11 +99,11 @@ function toText(result: any): { output: string; images: string[] } {
       parts.push(item.text);
     } else if (item.type === "image" && item.data) {
       images.push(`data:${item.mimeType || "image/png"};base64,${item.data}`);
-      parts.push("[imagen adjunta]");
+      parts.push(t("[imagen adjunta]"));
     } else if (item.type === "resource") {
-      parts.push(item.resource?.text || `[recurso ${item.resource?.uri || ""}]`);
+      parts.push(item.resource?.text || t`[recurso ${item.resource?.uri || ""}]`);
     } else if (item.type === "resource_link") {
-      parts.push(`[enlace ${item.uri}]`);
+      parts.push(t`[enlace ${item.uri}]`);
     } else {
       parts.push(JSON.stringify(item));
     }
@@ -112,7 +113,7 @@ function toText(result: any): { output: string; images: string[] } {
   }
   let output = parts.join("\n").trim();
   if (output === "") {
-    output = "(sin salida)";
+    output = t("(sin salida)");
   }
   return { output, images };
 }
@@ -120,7 +121,7 @@ function toText(result: any): { output: string; images: string[] } {
 function limited<T>(promise: Promise<T>, what: string, timeout: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const limit = new Promise<T>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what}: tiempo agotado`)), timeout);
+    timer = setTimeout(() => reject(new Error(t`${what}: tiempo agotado`)), timeout);
   });
   // Sin limpiar el temporizador, el proceso no podría terminar hasta que venciera
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
@@ -135,9 +136,9 @@ export function errorText(err: unknown): string {
   }
   const code = (err as { errorCode?: unknown } | null)?.errorCode;
   if (typeof code === "string" && code) {
-    return `el servidor ha rechazado el inicio de sesión sin decir por qué (${code})`;
+    return t`el servidor ha rechazado el inicio de sesión sin decir por qué (${code})`;
   }
-  return "ha fallado sin dar ningún motivo";
+  return t("ha fallado sin dar ningún motivo");
 }
 
 // El servidor pide iniciar sesión (lo dice el SDK o, sin sesión, el propio transporte con un 401)
@@ -195,7 +196,7 @@ export class McpManager {
         .map(async (server) => {
           try {
             await this.connect(server, this.configs[server.name]);
-            server.state = "conectado";
+            server.state = msg("conectado");
           } catch (err) {
             server.state = "error";
             server.error = errorText(err);
@@ -215,7 +216,7 @@ export class McpManager {
 
     if (isRemote) {
       if (!config.url) {
-        throw new Error("falta la url del servidor remoto");
+        throw new Error(t("falta la url del servidor remoto"));
       }
       const url = new URL(config.url);
       const headers = Object.fromEntries(Object.entries(config.headers || {}).map(([name, value]) => [name, expand(String(value))]));
@@ -224,9 +225,9 @@ export class McpManager {
       // se registra nada en el servidor ni se abre el navegador sin que lo pidas
       const oauth = usesOAuth(config);
       const authProvider = oauth && hasSession(config.url) ? new McpOAuthProvider(config.url, oauthOptions(config), null) : undefined;
-      const needsLogin = (err: unknown) => (oauth && isUnauthorized(err) ? new Error(`pide iniciar sesión: escribe /mcp login ${server.name}`) : err);
+      const needsLogin = (err: unknown) => (oauth && isUnauthorized(err) ? new Error(t`pide iniciar sesión: escribe /mcp login ${server.name}`) : err);
       try {
-        await withTimeout(client.connect(new StreamableHTTPClientTransport(url, { requestInit, authProvider })), "conectar");
+        await withTimeout(client.connect(new StreamableHTTPClientTransport(url, { requestInit, authProvider })), t("conectar"));
       } catch (err) {
         if (oauth && isUnauthorized(err)) {
           throw needsLogin(err);
@@ -236,7 +237,7 @@ export class McpManager {
         await client.close().catch(() => {});
         const fallback = new Client({ name: "vipcode", version: VERSION });
         try {
-          await withTimeout(fallback.connect(new SSEClientTransport(url, { requestInit, authProvider })), "conectar (SSE)");
+          await withTimeout(fallback.connect(new SSEClientTransport(url, { requestInit, authProvider })), t("conectar (SSE)"));
         } catch (sseError) {
           throw needsLogin(sseError);
         }
@@ -251,7 +252,7 @@ export class McpManager {
       }
       command = [...command, ...(config.args || []).map(String)];
       if (command.length === 0) {
-        throw new Error("falta el comando del servidor local");
+        throw new Error(t("falta el comando del servidor local"));
       }
       const transport = new StdioClientTransport({
         // Por su ruta completa: en Windows, «npx» buscaría primero un npx.cmd en la carpeta del proyecto
@@ -263,7 +264,7 @@ export class McpManager {
         stderr: "pipe",
       });
       transport.stderr?.on("data", (d: Buffer) => debugLog("mcp stderr", server.name, d.toString().slice(0, 500)));
-      await withTimeout(client.connect(transport), "arrancar");
+      await withTimeout(client.connect(transport), t("arrancar"));
     }
 
     if (!server.client) {
@@ -273,11 +274,11 @@ export class McpManager {
     server.client.onclose = () => {
       if (!this.closing && server.state !== "error") {
         server.state = "error";
-        server.error = "se ha cerrado la conexión";
+        server.error = t("se ha cerrado la conexión");
         this.onChange?.();
       }
     };
-    const listed = await withTimeout(server.client.listTools(), "listar herramientas");
+    const listed = await withTimeout(server.client.listTools(), t("listar herramientas"));
     server.tools = (listed.tools || []).map((tool: any) => this.wrapTool(server, tool));
   }
 
@@ -297,11 +298,11 @@ export class McpManager {
   // Vuelve a conectar desde cero (después de iniciar o cerrar sesión)
   private async reconnect(server: ServerState, config: McpServerConfig) {
     await this.disconnect(server);
-    server.state = "conectando";
+    server.state = msg("conectando");
     server.error = undefined;
     try {
       await this.connect(server, config);
-      server.state = "conectado";
+      server.state = msg("conectado");
     } catch (err) {
       server.state = "error";
       server.error = errorText(err);
@@ -314,10 +315,10 @@ export class McpManager {
     const server = this.servers.get(name);
     const config = this.configs[name];
     if (!server || !config) {
-      throw new Error(`No hay ningún servidor MCP llamado ${name}. /mcp enseña los que hay.`);
+      throw new Error(t`No hay ningún servidor MCP llamado ${name}. /mcp enseña los que hay.`);
     }
     if (!isRemoteConfig(config) || !config.url) {
-      throw new Error(`${name} es un servidor local: no hay que iniciar sesión.`);
+      throw new Error(t`${name} es un servidor local: no hay que iniciar sesión.`);
     }
     return { server, config: config as McpServerConfig & { url: string } };
   }
@@ -327,12 +328,12 @@ export class McpManager {
   async login(name: string, ui: LoginUi): Promise<McpStatus> {
     const { server, config } = this.remoteServer(name);
     if (!usesOAuth(config)) {
-      throw new Error(`${name} tiene una cabecera Authorization o "oauth": false en la configuración: vipcode no gestiona su sesión.`);
+      throw new Error(t`${name} tiene una cabecera Authorization o "oauth": false en la configuración: vipcode no gestiona su sesión.`);
     }
     // La conexión que ya hay se cierra antes: con la sesión caducada, en segundo plano intentaría renovarla a la vez y podía
     // dejar sin valor la que se está iniciando. Al terminar se vuelve a conectar, salga bien o no
     await this.disconnect(server);
-    server.state = "conectando";
+    server.state = msg("conectando");
     server.error = undefined;
     this.onChange?.();
     try {
@@ -356,7 +357,7 @@ export class McpManager {
       redirectUrl: callback.url,
       state,
       open: (target) => {
-        ui.info(`Abro el navegador para que inicies sesión en ${name} (espero 5 minutos). Si no se abre, entra en:\n${target.href}`);
+        ui.info(t`Abro el navegador para que inicies sesión en ${name} (espero 5 minutos). Si no se abre, entra en:\n${target.href}`);
         openBrowser(target.href);
       },
     });
@@ -370,7 +371,7 @@ export class McpManager {
       for (const transport of [new StreamableHTTPClientTransport(url, { requestInit, authProvider: provider }), new SSEClientTransport(url, { requestInit, authProvider: provider })]) {
         const client = new Client({ name: "vipcode", version: VERSION });
         try {
-          await limited(client.connect(transport), "conectar", timeout);
+          await limited(client.connect(transport), t("conectar"), timeout);
           authorized = true;
           await client.close().catch(() => {});
           break;
@@ -378,7 +379,7 @@ export class McpManager {
           lastError = err;
           if (err instanceof UnauthorizedError) {
             const code = await callback.code;
-            await limited(transport.finishAuth(code), "iniciar sesión", timeout);
+            await limited(transport.finishAuth(code), t("iniciar sesión"), timeout);
             authorized = true;
             await client.close().catch(() => {});
             break;
@@ -390,7 +391,7 @@ export class McpManager {
       callback.close();
     }
     if (!authorized) {
-      throw lastError instanceof Error ? lastError : new Error("no se ha podido iniciar sesión");
+      throw lastError instanceof Error ? lastError : new Error(t("no se ha podido iniciar sesión"));
     }
   }
 
@@ -422,21 +423,21 @@ export class McpManager {
     const description = String(tool.description || tool.title || tool.name).slice(0, 1024);
     return {
       name: fullName,
-      description: `${description} (herramienta MCP de ${server.name})`,
+      description: t`${description} (herramienta MCP de ${server.name})`,
       parameters,
       permission: "mcp",
       readOnly: tool.annotations?.readOnlyHint === true,
       run: async (args, ctx) => {
         const preview = truncate(JSON.stringify(args, null, 2), 2000);
-        const reply = await ctx.ask({ kind: "mcp", title: `Usar ${server.name} → ${tool.name}`, preview, subject: fullName });
+        const reply = await ctx.ask({ kind: "mcp", title: t`Usar ${server.name} → ${tool.name}`, preview, subject: fullName });
         if (!reply.allow) {
           if (reply.feedback) {
-            return `El usuario ha rechazado usar ${fullName}. Motivo: ${reply.feedback}`;
+            return t`El usuario ha rechazado usar ${fullName}. Motivo: ${reply.feedback}`;
           }
-          return `El usuario ha rechazado usar ${fullName}.`;
+          return t`El usuario ha rechazado usar ${fullName}.`;
         }
         if (!server.client) {
-          return { output: `Error: el servidor MCP ${server.name} no está conectado.`, isError: true };
+          return { output: t`Error: el servidor MCP ${server.name} no está conectado.`, isError: true };
         }
         const result = await server.client.callTool({ name: tool.name, arguments: args }, undefined, {
           signal: ctx.signal,
@@ -444,7 +445,7 @@ export class McpManager {
         });
         const { output, images } = toText(result);
         if (result.isError) {
-          return { output: `Error: ${truncate(output)}`, isError: true, images };
+          return { output: t`Error: ${truncate(output)}`, isError: true, images };
         }
         return { output: truncate(output), images };
       },

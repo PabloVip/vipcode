@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import fg from "fast-glob";
 import { debugLog } from "./debug.js";
+import { msg, t } from "./i18n.js";
 import { projectMap } from "./projectmap.js";
 import { isSecretPath } from "./secrets.js";
 import { findProgram } from "./shell.js";
@@ -52,14 +53,14 @@ function insideProject(root: string, cwd: string, files: string[]): string[] {
   });
 }
 
-const OUTSIDE_PATTERN = "Error: el patrón tiene que ser relativo a la carpeta del proyecto (sin rutas absolutas ni «..»).";
+const OUTSIDE_PATTERN = msg("Error: el patrón tiene que ser relativo a la carpeta del proyecto (sin rutas absolutas ni «..»).");
 
 export const listDir: Tool = {
   name: "list_dir",
-  description: "Lista el contenido de una carpeta (las carpetas terminan en /).",
+  description: msg("Lista el contenido de una carpeta (las carpetas terminan en /)."),
   parameters: {
     type: "object",
-    properties: { path: { type: "string", description: "Carpeta relativa al proyecto, por ejemplo «src» (por defecto «.», la carpeta del proyecto)" } },
+    properties: { path: { type: "string", description: msg("Carpeta relativa al proyecto, por ejemplo «src» (por defecto «.», la carpeta del proyecto)") } },
   },
   permission: "none",
   readOnly: true,
@@ -77,7 +78,7 @@ export const listDir: Tool = {
         return e.name;
       });
     if (lines.length === 0) {
-      return "(carpeta vacía)";
+      return t("(carpeta vacía)");
     }
     return lines.join("\n");
   },
@@ -85,10 +86,10 @@ export const listDir: Tool = {
 
 export const mapTool: Tool = {
   name: "project_map",
-  description: "Mapa del código: los ficheros importantes y sus funciones y clases, para saber dónde está cada cosa.",
+  description: msg("Mapa del código: los ficheros importantes y sus funciones y clases, para saber dónde está cada cosa."),
   parameters: {
     type: "object",
-    properties: { path: { type: "string", description: "Carpeta o fichero (por defecto, todo)" } },
+    properties: { path: { type: "string", description: msg("Carpeta o fichero (por defecto, todo)") } },
   },
   permission: "none",
   readOnly: true,
@@ -100,12 +101,12 @@ export const mapTool: Tool = {
 
 export const globTool: Tool = {
   name: "glob",
-  description: "Busca ficheros por patrón glob, por ejemplo src/**/*.ts",
+  description: msg("Busca ficheros por patrón glob, por ejemplo src/**/*.ts"),
   parameters: {
     type: "object",
     properties: {
       pattern: { type: "string" },
-      path: { type: "string", description: "Carpeta donde buscar, relativa al proyecto (por defecto «.», la carpeta del proyecto)" },
+      path: { type: "string", description: msg("Carpeta donde buscar, relativa al proyecto (por defecto «.», la carpeta del proyecto)") },
     },
     required: ["pattern"],
   },
@@ -114,7 +115,7 @@ export const globTool: Tool = {
   async run(args, ctx) {
     const cwd = resolvePath(ctx.root, args.path);
     if (outsidePattern(String(args.pattern))) {
-      return OUTSIDE_PATTERN;
+      return t(OUTSIDE_PATTERN);
     }
     // suppressErrors: una carpeta sin permiso (en Windows pasa en AppData\Local\Temp) se salta en vez de tumbar la búsqueda
     const found = await fg(globPattern(String(args.pattern)), {
@@ -127,12 +128,12 @@ export const globTool: Tool = {
     });
     const files = insideProject(ctx.root, cwd, found);
     if (files.length === 0) {
-      return "Sin resultados.";
+      return t("Sin resultados.");
     }
     files.sort();
     let extra = "";
     if (files.length > 300) {
-      extra = `\n[… y ${files.length - 300} más]`;
+      extra = t`\n[… y ${files.length - 300} más]`;
     }
     return files.slice(0, 300).join("\n") + extra;
   },
@@ -188,13 +189,13 @@ function ripgrep(args: string[], cwd: string, signal?: AbortSignal): Promise<{ c
 export const grepTool: Tool = {
   name: "grep",
   description:
-    "Busca una expresión regular dentro de los ficheros del proyecto, o solo en una carpeta o fichero con path. Devuelve fichero:línea: texto (rutas relativas a la raíz del proyecto).",
+    msg("Busca una expresión regular dentro de los ficheros del proyecto, o solo en una carpeta o fichero con path. Devuelve fichero:línea: texto (rutas relativas a la raíz del proyecto)."),
   parameters: {
     type: "object",
     properties: {
-      pattern: { type: "string", description: "Expresión regular" },
-      path: { type: "string", description: "Carpeta o fichero donde buscar, relativo a la raíz (por defecto, todo el proyecto)" },
-      include: { type: "string", description: "Glob de ficheros donde buscar, por ejemplo **/*.php" },
+      pattern: { type: "string", description: msg("Expresión regular") },
+      path: { type: "string", description: msg("Carpeta o fichero donde buscar, relativo a la raíz (por defecto, todo el proyecto)") },
+      include: { type: "string", description: msg("Glob de ficheros donde buscar, por ejemplo **/*.php") },
       ignore_case: { type: "boolean" },
     },
     required: ["pattern"],
@@ -204,7 +205,7 @@ export const grepTool: Tool = {
   async run(args, ctx) {
     const pattern = String(args.pattern);
     if (args.include && outsidePattern(String(args.include))) {
-      return OUTSIDE_PATTERN;
+      return t(OUTSIDE_PATTERN);
     }
     // Dónde se busca: todo el proyecto o lo que diga path (una carpeta o un fichero)
     const target = resolvePath(ctx.root, args.path);
@@ -216,7 +217,7 @@ export const grepTool: Tool = {
         single = path.basename(target);
       }
     } catch {
-      return `Error: ${args.path} no existe.`;
+      return t`Error: ${args.path} no existe.`;
     }
     // Pedir un fichero con secretos por su nombre se pregunta, como al leerlo
     if (single) {
@@ -243,7 +244,12 @@ export const grepTool: Tool = {
         return true;
       });
       if (hidden.size > 0) {
-        shown.push(`[se ha omitido ${hidden.size} fichero${hidden.size > 1 ? "s" : ""} que puede${hidden.size > 1 ? "n" : ""} guardar claves: ${[...hidden].slice(0, 5).join(", ")}. Léelo${hidden.size > 1 ? "s" : ""} con read_file si hace falta]`);
+        const names = [...hidden].slice(0, 5).join(", ");
+        shown.push(
+          hidden.size > 1
+            ? t`[se ha omitido ${hidden.size} ficheros que pueden guardar claves: ${names}. Léelos con read_file si hace falta]`
+            : t`[se ha omitido 1 fichero que puede guardar claves: ${names}. Léelo con read_file si hace falta]`,
+        );
       }
       return shown;
     };
@@ -273,7 +279,7 @@ export const grepTool: Tool = {
       const found = await ripgrep(rgArgs, dir, ctx.signal);
       if (found) {
         if (found.code === 1 || found.stdout.trim() === "") {
-          return "Sin coincidencias.";
+          return t("Sin coincidencias.");
         }
         const lines = found.stdout
           .split("\n")
@@ -281,9 +287,9 @@ export const grepTool: Tool = {
           .map((line) => line.replace(/\r$/, "").replace(/^\.\//, "").replace(/^([^:]+):(\d+):/, (_, file: string, n: string) => `${fromRoot(file)}:${n}: `));
         const shown = hideSecrets(lines);
         if (shown.length > 200) {
-          return `${shown.slice(0, 200).join("\n")}\n[… limitado a 200 resultados]`;
+          return t`${shown.slice(0, 200).join("\n")}\n[… limitado a 200 resultados]`;
         }
-        return shown.length > 0 ? shown.join("\n") : "Sin coincidencias.";
+        return shown.length > 0 ? shown.join("\n") : t("Sin coincidencias.");
       }
     }
 
@@ -291,7 +297,7 @@ export const grepTool: Tool = {
     try {
       new RegExp(pattern, flags);
     } catch (err) {
-      return `Expresión regular inválida: ${(err as Error).message}`;
+      return t`Expresión regular inválida: ${(err as Error).message}`;
     }
     let include = "**/*";
     if (args.include) {
@@ -311,16 +317,16 @@ export const grepTool: Tool = {
     const found = await searchInWorker(dir, files, pattern, flags, ctx.signal);
     const results = hideSecrets(found.matches.map((match) => `${rel(ctx.root, path.join(dir, match.file))}:${match.line}: ${match.text}`));
     if (found.cancelled) {
-      return ["Cancelado por el usuario", ...results].join("\n");
+      return [t("Cancelado por el usuario"), ...results].join("\n");
     }
     if (found.stalled) {
-      const note = `la expresión regular tarda demasiado (la búsqueda se ha parado en ${rel(ctx.root, path.join(dir, found.stalled))}): prueba con una más sencilla`;
-      return results.length > 0 ? `${results.join("\n")}\n[… ${note}]` : `Error: ${note}.`;
+      const note = t`la expresión regular tarda demasiado (la búsqueda se ha parado en ${rel(ctx.root, path.join(dir, found.stalled))}): prueba con una más sencilla`;
+      return results.length > 0 ? `${results.join("\n")}\n[… ${note}]` : t`Error: ${note}.`;
     }
     if (results.length === 0) {
-      return "Sin coincidencias.";
+      return t("Sin coincidencias.");
     }
-    return results.join("\n") + (found.limited ? "\n[… limitado a 200 resultados]" : "");
+    return results.join("\n") + (found.limited ? t("\n[… limitado a 200 resultados]") : "");
   },
 };
 

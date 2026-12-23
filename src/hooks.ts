@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { HookConfig, HookEvent, HooksConfig } from "./config.js";
 import { commandGitRisk } from "./git-risk.js";
+import { msg, t } from "./i18n.js";
 import { wildcardMatch } from "./match.js";
 import { spawnGroup, watchChild } from "./process.js";
 import { showLine, stripControl } from "./sanitize.js";
@@ -20,10 +21,10 @@ export const HOOK_EVENTS: HookEvent[] = ["onStart", "beforeTool", "afterTool", "
 
 // Para contarlo en pantalla
 export const HOOK_LABELS: Record<HookEvent, string> = {
-  onStart: "al empezar la conversación",
-  beforeTool: "antes de una herramienta",
-  afterTool: "después de una herramienta",
-  onFinish: "al terminar el agente",
+  onStart: msg("al empezar la conversación"),
+  beforeTool: msg("antes de una herramienta"),
+  afterTool: msg("después de una herramienta"),
+  onFinish: msg("al terminar el agente"),
 };
 
 // Código de salida con el que un hook dice que no: beforeTool no deja usar la herramienta y onFinish le pide al agente que
@@ -110,7 +111,7 @@ export function relativeFile(root: string, file: string): string {
 // Los textos largos, recortados: la entrada del hook no puede ser enorme
 function clip(value: unknown, depth = 0): unknown {
   if (typeof value === "string") {
-    return value.length > MAX_INPUT_TEXT ? `${value.slice(0, MAX_INPUT_TEXT)}… [recortado]` : value;
+    return value.length > MAX_INPUT_TEXT ? t`${value.slice(0, MAX_INPUT_TEXT)}… [recortado]` : value;
   }
   if (Array.isArray(value)) {
     return depth > 5 ? [] : value.slice(0, 200).map((item) => clip(item, depth + 1));
@@ -174,7 +175,7 @@ export function asciiJson(value: unknown): string {
 // elegido por el modelo no puede colarse como parte de la orden
 export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResult> {
   if (unsafeFileName(hook, run.root, run.file)) {
-    const output = "No se ha ejecutado: el nombre del fichero lleva alguno de estos caracteres: & | < > \" o %…%. En Windows, un programa .cmd o .bat ejecutaría lo que va detrás. Usa otro nombre para el fichero.";
+    const output = t("No se ha ejecutado: el nombre del fichero lleva alguno de estos caracteres: & | < > \" o %…%. En Windows, un programa .cmd o .bat ejecutaría lo que va detrás. Usa otro nombre para el fichero.");
     // Un hook que decide si se puede usar la herramienta y no se ha podido ejecutar no puede contar como un sí
     return { hook, code: run.event === "beforeTool" ? BLOCK_CODE : 1, output, reason: null };
   }
@@ -223,7 +224,7 @@ async function blockedByGit(hook: HookConfig, run: HookRun): Promise<HookResult 
   if (!risk || projectTrust(run.root).folderTrusted) {
     return null;
   }
-  const output = `No se ha ejecutado: usa git, y el de esta carpeta puede ejecutar programas (${risk}). Si te fías de ella, cierra vipcode y escribe «vipcode trust».`;
+  const output = t`No se ha ejecutado: usa git, y el de esta carpeta puede ejecutar programas (${risk}). Si te fías de ella, cierra vipcode y escribe «vipcode trust».`;
   // Uno que decide si se puede usar la herramienta y no se ha podido ejecutar no cuenta como un sí
   return { hook, code: run.event === "beforeTool" ? BLOCK_CODE : 1, output, reason: null };
 }
@@ -251,27 +252,27 @@ export async function runHooks(config: HooksConfig | undefined, run: HookRun): P
 // Cómo ha ido, en pocas palabras
 export function hookOutcome(result: HookResult): string {
   if (result.error) {
-    return `no se pudo ejecutar: ${stripControl(result.error)}`;
+    return t`no se pudo ejecutar: ${stripControl(result.error)}`;
   }
   if (result.reason === "timeout") {
-    return `cortado por tiempo tras ${Math.round(hookTimeout(result.hook) / 1000)} s`;
+    return t`cortado por tiempo tras ${Math.round(hookTimeout(result.hook) / 1000)} s`;
   }
   if (result.reason === "abort") {
-    return "cancelado";
+    return t("cancelado");
   }
-  return result.code === 0 ? "bien" : `código de salida ${result.code ?? "desconocido"}`;
+  return result.code === 0 ? t("bien") : t`código de salida ${result.code ?? t("desconocido")}`;
 }
 
 // Una línea para la interfaz: qué hook, cómo ha ido y el principio de lo que ha escrito
 export function hookNotice(result: HookResult, when: string): string {
   const first = result.output.split("\n").filter((line) => line.trim() !== "").slice(0, 3).join(" · ");
-  return `(hook ${when} «${hookName(result.hook)}»: ${hookOutcome(result)}${first ? ` — ${showLine(first).slice(0, 200)}` : ""})`;
+  return t`(hook ${when} «${hookName(result.hook)}»: ${hookOutcome(result)}${first ? ` — ${showLine(first).slice(0, 200)}` : ""})`;
 }
 
 // Para el agente: qué hook ha sido y lo que ha escrito, como datos
 export function hookReport(result: HookResult, when: string): string {
-  const body = result.output || "(sin salida)";
-  return `[Hook de la configuración del usuario ${when}: «${hookName(result.hook)}», ${hookOutcome(result)}]\n${body}`;
+  const body = result.output || t("(sin salida)");
+  return t`[Hook de la configuración del usuario ${when}: «${hookName(result.hook)}», ${hookOutcome(result)}]\n${body}`;
 }
 
 // Fecha de modificación de un fichero (para saber si un hook lo ha cambiado)
@@ -290,9 +291,9 @@ export function modifiedAt(file: string | null | undefined): number | null {
 export function describeHooks(config: HooksConfig | undefined): string {
   if (hookCount(config) === 0) {
     return [
-      "No hay hooks configurados.",
-      "Son comandos que vipcode ejecuta solo: por ejemplo, dar formato a cada fichero que cambia el agente o pasar las pruebas al terminar.",
-      "Se ponen en «hooks» de tu configuración (/config dice dónde está); el README tiene ejemplos.",
+      t("No hay hooks configurados."),
+      t("Son comandos que vipcode ejecuta solo: por ejemplo, dar formato a cada fichero que cambia el agente o pasar las pruebas al terminar."),
+      t("Se ponen en «hooks» de tu configuración (/config dice dónde está); el README tiene ejemplos."),
     ].join("\n");
   }
   const lines: string[] = [];
@@ -301,13 +302,13 @@ export function describeHooks(config: HooksConfig | undefined): string {
     if (hooks.length === 0) {
       continue;
     }
-    lines.push(`${event} (${HOOK_LABELS[event]}):`);
+    lines.push(`${event} (${t(HOOK_LABELS[event])}):`);
     for (const hook of hooks) {
-      const filters = [hook.tools ? `herramientas ${showLine(String(hook.tools))}` : "", hook.files ? `ficheros ${showLine(String(hook.files))}` : ""].filter(Boolean);
-      const timeout = hook.timeoutMs ? ` · máx. ${Math.round(hookTimeout(hook) / 1000)} s` : "";
+      const filters = [hook.tools ? t`herramientas ${showLine(String(hook.tools))}` : "", hook.files ? t`ficheros ${showLine(String(hook.files))}` : ""].filter(Boolean);
+      const timeout = hook.timeoutMs ? t` · máx. ${Math.round(hookTimeout(hook) / 1000)} s` : "";
       lines.push(`  ${showLine(hook.command.trim())}${filters.length > 0 ? `  [${filters.join(", ")}]` : ""}${timeout}`);
     }
   }
-  lines.push("", `Con código de salida ${BLOCK_CODE}, un hook beforeTool no deja usar la herramienta y uno onFinish le pide al agente que siga. Los de un proyecto solo se usan si confías en la carpeta.`);
+  lines.push("", t`Con código de salida ${BLOCK_CODE}, un hook beforeTool no deja usar la herramienta y uno onFinish le pide al agente que siga. Los de un proyecto solo se usan si confías en la carpeta.`);
   return lines.join("\n");
 }

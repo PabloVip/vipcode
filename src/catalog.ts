@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { ModelConfig, ProviderConfig } from "./config.js";
+import { msg } from "./i18n.js";
 import { REPO_URL } from "./meta.js";
 
 // Catálogo de proveedores con plan gratuito (revisado a finales de octubre de 2026), más Anthropic, de pago, para quien
@@ -25,7 +26,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
     apiKeyEnv: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"],
     signup: "https://aistudio.google.com/apikey",
-    freeInfo: "Plan gratis para Flash y Flash-Lite, con límites por minuto y por día en cada modelo.",
+    freeInfo: msg("Plan gratis para Flash y Flash-Lite, con límites por minuto y por día en cada modelo."),
     discover: "openai",
     // Solo los del plan gratis: Flash, Flash-Lite y Gemma. Su lista trae también los de pago (Pro, Argon, Omni), versiones
     // preview y modelos de imágenes, que con el plan gratis contestan «no incluido», y los Gemini 2.x, que ya solo puede
@@ -56,7 +57,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://integrate.api.nvidia.com/v1",
     apiKeyEnv: "NVIDIA_API_KEY",
     signup: "https://build.nvidia.com/settings/api-keys",
-    freeInfo: "Gratis para desarrollo, unas 40 peticiones por minuto para toda la cuenta. No envíes datos confidenciales.",
+    freeInfo: msg("Gratis para desarrollo, unas 40 peticiones por minuto para toda la cuenta. No envíes datos confidenciales."),
     discover: "openai",
     pruneMissing: true,
     limitScope: "provider",
@@ -74,11 +75,11 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "mistral",
-    label: "Mistral AI (plan Experiment)",
+    label: msg("Mistral AI (plan Experiment)"),
     baseURL: "https://api.mistral.ai/v1",
     apiKeyEnv: "MISTRAL_API_KEY",
     signup: "https://console.mistral.ai/api-keys",
-    freeInfo: "Plan Experiment gratis: ~1 petición por segundo y ~1.000 millones de tokens al mes (a cambio pueden usar tus datos).",
+    freeInfo: msg("Plan Experiment gratis: ~1 petición por segundo y ~1.000 millones de tokens al mes (a cambio pueden usar tus datos)."),
     discover: "openai",
     pruneMissing: true,
     limitScope: "provider",
@@ -102,7 +103,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://api.cerebras.ai/v1",
     apiKeyEnv: "CEREBRAS_API_KEY",
     signup: "https://cloud.cerebras.ai",
-    freeInfo: "Plan gratis muy rápido: ~30 peticiones por minuto y 14.400 al día por modelo, con contexto limitado (~64k).",
+    freeInfo: msg("Plan gratis muy rápido: ~30 peticiones por minuto y 14.400 al día por modelo, con contexto limitado (~64k)."),
     discover: "openai",
     pruneMissing: true,
     limitScope: "model",
@@ -113,14 +114,14 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "openrouter",
-    label: "OpenRouter (modelos :free)",
+    label: msg("OpenRouter (modelos :free)"),
     baseURL: "https://openrouter.ai/api/v1",
     apiKeyEnv: "OPENROUTER_API_KEY",
     // OpenRouter y Kilo usan estas cabeceras para saber qué aplicación hace las peticiones
     headers: { "HTTP-Referer": REPO_URL, "X-Title": "vipcode" },
     signup: "https://openrouter.ai/settings/keys",
     login: "openrouter",
-    freeInfo: "Modelos :free: 20 peticiones por minuto y 50 al día en total (1.000 al día si has comprado 10 $ de créditos alguna vez).",
+    freeInfo: msg("Modelos :free: 20 peticiones por minuto y 50 al día en total (1.000 al día si has comprado 10 $ de créditos alguna vez)."),
     discover: "openrouter",
     freeOnly: true,
     pruneMissing: true,
@@ -144,7 +145,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://api.groq.com/openai/v1",
     apiKeyEnv: "GROQ_API_KEY",
     signup: "https://console.groq.com/keys",
-    freeInfo: "Plan gratis rapidísimo: ~30 peticiones por minuto y 1.000 al día por modelo, pero pocos tokens por minuto (solo vale para peticiones cortas).",
+    freeInfo: msg("Plan gratis rapidísimo: ~30 peticiones por minuto y 1.000 al día por modelo, pero pocos tokens por minuto (solo vale para peticiones cortas)."),
     discover: "openai",
     pruneMissing: true,
     limitScope: "model",
@@ -162,11 +163,11 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "zai",
-    label: "Z.ai (GLM Flash gratis)",
+    label: msg("Z.ai (GLM Flash gratis)"),
     baseURL: "https://api.z.ai/api/paas/v4",
     apiKeyEnv: ["ZAI_API_KEY", "ZHIPU_API_KEY"],
     signup: "https://z.ai/manage-apikey/apikey-list",
-    freeInfo: "GLM-4.7-Flash, GLM-4.6V-Flash y GLM-4.5-Flash son gratis.",
+    freeInfo: msg("GLM-4.7-Flash, GLM-4.6V-Flash y GLM-4.5-Flash son gratis."),
     limitScope: "model",
     models: [m("glm-4.7-flash", 200000), m("glm-4.6v-flash", 128000, V), m("glm-4.5-flash", 131072)],
   },
@@ -176,7 +177,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://open.bigmodel.cn/api/paas/v4",
     apiKeyEnv: "ZHIPU_API_KEY",
     signup: "https://open.bigmodel.cn/usercenter/apikeys",
-    freeInfo: "Los mismos GLM Flash gratis, desde la plataforma china.",
+    freeInfo: msg("Los mismos GLM Flash gratis, desde la plataforma china."),
     limitScope: "model",
     models: [m("glm-4.7-flash", 200000), m("glm-4.6v-flash", 128000, V), m("glm-4.5-flash", 131072)],
   },
@@ -186,7 +187,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://inference.poolside.ai/v1",
     apiKeyEnv: "POOLSIDE_API_KEY",
     signup: "https://platform.poolside.ai",
-    freeInfo: "Modelos Laguna (especializados en código) gratis.",
+    freeInfo: msg("Modelos Laguna (especializados en código) gratis."),
     limitScope: "model",
     models: [m("poolside/laguna-s-2.1", 1048576), m("poolside/laguna-m.1", 262144), m("poolside/laguna-xs-2.1", 262144)],
   },
@@ -196,7 +197,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://api.reflection.ai/openai/v1",
     apiKeyEnv: "REFLECTION_API_KEY",
     signup: "https://developers.reflection.ai",
-    freeInfo: "Beam 1.0 gratis (guardan los datos 30 días por seguridad).",
+    freeInfo: msg("Beam 1.0 gratis (guardan los datos 30 días por seguridad)."),
     limitScope: "model",
     models: [m("Beam-1.0-501B-A23B", 1048576)],
   },
@@ -206,17 +207,17 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://api.nova.amazon.com/v1",
     apiKeyEnv: "NOVA_API_KEY",
     signup: "https://nova.amazon.com/dev",
-    freeInfo: "Nova 2 Pro y Nova 2 Lite gratis en la API para desarrolladores.",
+    freeInfo: msg("Nova 2 Pro y Nova 2 Lite gratis en la API para desarrolladores."),
     limitScope: "model",
     models: [m("nova-2-pro-v1", 1000000, V), m("nova-2-lite-v1", 1000000, V)],
   },
   {
     name: "cohere",
-    label: "Cohere (clave de prueba)",
+    label: msg("Cohere (clave de prueba)"),
     baseURL: "https://api.cohere.ai/compatibility/v1",
     apiKeyEnv: "COHERE_API_KEY",
     signup: "https://dashboard.cohere.com/api-keys",
-    freeInfo: "Clave de prueba gratis: 1.000 llamadas al mes y 20 por minuto, solo para uso no comercial.",
+    freeInfo: msg("Clave de prueba gratis: 1.000 llamadas al mes y 20 por minuto, solo para uso no comercial."),
     limitScope: "provider",
     models: [
       m("north-mini-code-1-0", 256000),
@@ -231,7 +232,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://api.sambanova.ai/v1",
     apiKeyEnv: "SAMBANOVA_API_KEY",
     signup: "https://cloud.sambanova.ai/apis",
-    freeInfo: "Plan gratis con un límite diario de tokens por modelo.",
+    freeInfo: msg("Plan gratis con un límite diario de tokens por modelo."),
     discover: "openai",
     pruneMissing: true,
     limitScope: "model",
@@ -249,7 +250,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://inference.hetzner.com/api/v1",
     apiKeyEnv: "HETZNER_API_KEY",
     signup: "https://experiments.hetzner.com",
-    freeInfo: "Beta gratuita con modelos Qwen.",
+    freeInfo: msg("Beta gratuita con modelos Qwen."),
     limitScope: "model",
     models: [m("Qwen3.8-27B", 262144, V), m("Qwen/Qwen3.6-35B-A3B-FP8", 262144, V)],
   },
@@ -259,7 +260,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://ai-gateway.vercel.sh/v1",
     apiKeyEnv: ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"],
     signup: "https://vercel.com/ai-gateway",
-    freeInfo: "5 $ de crédito gratis al mes; los modelos -free no lo gastan.",
+    freeInfo: msg("5 $ de crédito gratis al mes; los modelos -free no lo gastan."),
     limitScope: "provider",
     models: [
       m("nvidia/nemotron-3.5-lightning-free", 1000000),
@@ -273,7 +274,7 @@ export const CATALOG: ProviderConfig[] = [
     apiKeyEnv: ["CLOUDFLARE_API_KEY", "CLOUDFLARE_API_TOKEN"],
     requiredVars: ["CLOUDFLARE_ACCOUNT_ID"],
     signup: "https://dash.cloudflare.com/profile/api-tokens",
-    freeInfo: "10.000 «neuronas» gratis al día (los modelos grandes gastan más). Necesita también CLOUDFLARE_ACCOUNT_ID.",
+    freeInfo: msg("10.000 «neuronas» gratis al día (los modelos grandes gastan más). Necesita también CLOUDFLARE_ACCOUNT_ID."),
     limitScope: "provider",
     models: [
       m("@cf/zai-org/glm-5.3-flash", 131072, V),
@@ -294,7 +295,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://router.huggingface.co/v1",
     apiKeyEnv: ["HF_TOKEN", "HUGGINGFACE_API_KEY"],
     signup: "https://huggingface.co/settings/tokens",
-    freeInfo: "0,10 $ de crédito gratis al mes; GLM-4.7-Flash no gasta.",
+    freeInfo: msg("0,10 $ de crédito gratis al mes; GLM-4.7-Flash no gasta."),
     limitScope: "provider",
     models: [
       m("zai-org/GLM-4.7-Flash", 200000),
@@ -309,7 +310,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://api-inference.modelscope.cn/v1",
     apiKeyEnv: "MODELSCOPE_API_KEY",
     signup: "https://modelscope.cn/my/myaccesstoken",
-    freeInfo: "2.000 llamadas gratis al día (hay que vincular una cuenta de Alibaba Cloud).",
+    freeInfo: msg("2.000 llamadas gratis al día (hay que vincular una cuenta de Alibaba Cloud)."),
     // Cambia de modelos a menudo (de los que había en octubre de 2026 no quedaba ninguno): se descubren solos, solo de
     // las familias buenas para programar (tiene también modelos de imagen, de SQL o de medicina), y se quitan los que
     // ya no están
@@ -333,7 +334,7 @@ export const CATALOG: ProviderConfig[] = [
     baseURL: "https://ollama.com/v1",
     apiKeyEnv: "OLLAMA_API_KEY",
     signup: "https://ollama.com/settings/keys",
-    freeInfo: "Plan gratis con límites por hora y por semana.",
+    freeInfo: msg("Plan gratis con límites por hora y por semana."),
     discover: "openai",
     pruneMissing: true,
     limitScope: "provider",
@@ -352,11 +353,11 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "unorouter",
-    label: "UnoRouter (modelos :free)",
+    label: msg("UnoRouter (modelos :free)"),
     baseURL: "https://api.unorouter.com/v1",
     apiKeyEnv: "UNOROUTER_API_KEY",
     signup: "https://unorouter.com/en/token",
-    freeInfo: "Modelos :free gratis, pero solo ~1 petición por minuto en cada uno.",
+    freeInfo: msg("Modelos :free gratis, pero solo ~1 petición por minuto en cada uno."),
     discover: "openai",
     freeOnly: true,
     limitScope: "model",
@@ -368,14 +369,14 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "kilo",
-    label: "Kilo Gateway (sin clave)",
+    label: msg("Kilo Gateway (sin clave)"),
     baseURL: "https://api.kilo.ai/api/gateway",
     headers: { "HTTP-Referer": REPO_URL, "X-Title": "vipcode" },
     apiKeyEnv: "KILO_API_KEY",
     // Kilo permite usar sus modelos gratis sin cuenta (200 peticiones por hora por IP)
     noKey: true,
     signup: "https://app.kilo.ai",
-    freeInfo: "Funciona sin clave: 200 peticiones por hora por IP en sus modelos gratis. Pueden guardar lo que envías.",
+    freeInfo: msg("Funciona sin clave: 200 peticiones por hora por IP en sus modelos gratis. Pueden guardar lo que envías."),
     discover: "kilo",
     freeOnly: true,
     pruneMissing: true,
@@ -393,13 +394,13 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "ovhcloud",
-    label: "OVHcloud AI Endpoints (sin clave)",
+    label: msg("OVHcloud AI Endpoints (sin clave)"),
     baseURL: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
     apiKeyEnv: "OVHCLOUD_API_KEY",
     // Acceso anónimo oficial: 2 peticiones por minuto por IP en cada modelo (400 con clave)
     noKey: true,
     signup: "https://www.ovhcloud.com/es-es/public-cloud/ai-endpoints/",
-    freeInfo: "Funciona sin clave, pero solo 2 peticiones por minuto en cada modelo (con clave, 400).",
+    freeInfo: msg("Funciona sin clave, pero solo 2 peticiones por minuto en cada modelo (con clave, 400)."),
     discover: "openai",
     pruneMissing: true,
     limitScope: "model",
@@ -417,12 +418,12 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "llm7",
-    label: "LLM7.io (sin clave)",
+    label: msg("LLM7.io (sin clave)"),
     baseURL: "https://api.llm7.io/v1",
     apiKeyEnv: "LLM7_API_KEY",
     noKey: true,
     signup: "https://token.llm7.io",
-    freeInfo: "Funciona sin registrarse (unas 60 peticiones por hora; más con un token gratis). Pueden guardar lo que envías.",
+    freeInfo: msg("Funciona sin registrarse (unas 60 peticiones por hora; más con un token gratis). Pueden guardar lo que envías."),
     // Sus modelos gratis cambian a menudo: se descubren solos y se quitan los que ya no están
     discover: "llm7",
     freeOnly: true,
@@ -436,25 +437,25 @@ export const CATALOG: ProviderConfig[] = [
   },
   {
     name: "pollinations",
-    label: "Pollinations (sin clave)",
+    label: msg("Pollinations (sin clave)"),
     baseURL: "https://text.pollinations.ai/openai",
     apiKeyEnv: "POLLINATIONS_API_KEY",
     noKey: true,
     signup: "https://auth.pollinations.ai",
-    freeInfo: "Funciona sin registrarse con GPT-OSS 20B, con límite por hora y por IP. Pueden guardar lo que envías.",
+    freeInfo: msg("Funciona sin registrarse con GPT-OSS 20B, con límite por hora y por IP. Pueden guardar lo que envías."),
     limitScope: "provider",
     models: [m("openai-fast", 131072)],
   },
   {
     // De pago: solo se usa si pones tu clave. Va con su API propia (caché de prompts y razonamiento entre pasos)
     name: "anthropic",
-    label: "Anthropic (Claude, de pago)",
+    label: msg("Anthropic (Claude, de pago)"),
     baseURL: "https://api.anthropic.com",
     api: "anthropic",
     paid: true,
     apiKeyEnv: "ANTHROPIC_API_KEY",
     signup: "https://platform.claude.com/settings/keys",
-    freeInfo: "De pago, sin plan gratis: pagas lo que uses con tu clave. Opus 5.6 es el mejor, Sonnet 5.6 cuesta la mitad y Haiku 5.5 muy poco.",
+    freeInfo: msg("De pago, sin plan gratis: pagas lo que uses con tu clave. Opus 5.6 es el mejor, Sonnet 5.6 cuesta la mitad y Haiku 5.5 muy poco."),
     models: [
       // El esfuerzo medio es el que recomienda Anthropic para empezar con los 5.6; en tu configuración puedes poner otro
       m("claude-opus-5-6", 1000000, { vision: true, reasoningEffort: "medium" }),
@@ -473,7 +474,7 @@ export const CATALOG: ProviderConfig[] = [
     noKey: true,
     local: true,
     signup: "https://ollama.com/download",
-    freeInfo: "Modelos en tu ordenador, sin límites ni internet. Sube el contexto con OLLAMA_CONTEXT_LENGTH=32768.",
+    freeInfo: msg("Modelos en tu ordenador, sin límites ni internet. Sube el contexto con OLLAMA_CONTEXT_LENGTH=32768."),
     discover: "openai",
     defaultContext: 16000,
     models: [],
@@ -485,7 +486,7 @@ export const CATALOG: ProviderConfig[] = [
     noKey: true,
     local: true,
     signup: "https://lmstudio.ai",
-    freeInfo: "Modelos en tu ordenador servidos por LM Studio.",
+    freeInfo: msg("Modelos en tu ordenador servidos por LM Studio."),
     discover: "openai",
     defaultContext: 16000,
     models: [],
@@ -497,7 +498,7 @@ export const CATALOG: ProviderConfig[] = [
     noKey: true,
     local: true,
     signup: "https://github.com/ggml-org/llama.cpp",
-    freeInfo: "Modelos en tu ordenador servidos por llama-server.",
+    freeInfo: msg("Modelos en tu ordenador servidos por llama-server."),
     discover: "openai",
     defaultContext: 16000,
     models: [],
@@ -506,7 +507,7 @@ export const CATALOG: ProviderConfig[] = [
 
 // Proveedores que ya no existen: si aparecen en un config antiguo se ignoran
 export const RETIRED_PROVIDERS: Record<string, string> = {
-  github: "GitHub Models cerró el 30 de julio de 2026",
+  github: msg("GitHub Models cerró el 30 de julio de 2026"),
 };
 
 export function catalogProvider(name: string): ProviderConfig | undefined {

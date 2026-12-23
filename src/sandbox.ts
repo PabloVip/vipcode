@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { bwrapPlan, findBwrap } from "./bubblewrap.js";
+import { msg, t } from "./i18n.js";
 import { realPath } from "./permissions.js";
 import { type SandboxSettings, sandboxSettings } from "./sandbox-config.js";
 import { type SandboxPolicy, pnpmDirs, sandboxCacheDir, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
@@ -102,7 +103,7 @@ function leave(wrapped: Wrapped): string[] {
   return found;
 }
 
-const APPARMOR = "En Ubuntu 24.04: sudo apt install apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict";
+const APPARMOR = msg("En Ubuntu 24.04: sudo apt install apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict");
 
 export type SandboxState = { policy: SandboxPolicy } | { problem: string; fix: string };
 
@@ -111,7 +112,7 @@ const probes = new Map<string, string | null>();
 // ¿Se puede aislar aquí? Se prueba de verdad, con las mismas opciones y un programa que no hace nada (y se recuerda)
 export function prepareSandbox(settings: SandboxSettings, root: string): SandboxState {
   if (process.platform !== "darwin" && process.platform !== "linux") {
-    return { problem: "en Windows no hay nada parecido que vipcode pueda usar", fix: "Úsalo dentro de WSL 2 (con bubblewrap instalado) para tener los comandos aislados" };
+    return { problem: t("en Windows no hay nada parecido que vipcode pueda usar"), fix: t("Úsalo dentro de WSL 2 (con bubblewrap instalado) para tener los comandos aislados") };
   }
   let policy: SandboxPolicy;
   try {
@@ -125,10 +126,10 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
     return { problem: (err as Error).message, fix: "" };
   }
   if (process.platform === "linux" && !findBwrap(policy.root)) {
-    return { problem: "no está bubblewrap", fix: "Instálalo: sudo apt install bubblewrap (o dnf, pacman o apk)" };
+    return { problem: t("no está bubblewrap"), fix: t("Instálalo: sudo apt install bubblewrap (o dnf, pacman o apk)") };
   }
   if (process.platform === "darwin" && !fs.existsSync(SANDBOX_EXEC)) {
-    return { problem: "este macOS no tiene sandbox-exec", fix: "" };
+    return { problem: t("este macOS no tiene sandbox-exec"), fix: "" };
   }
   const wrapped = wrap(policy, { file: fs.existsSync("/usr/bin/true") ? "/usr/bin/true" : "/bin/true", args: [] }, policy.root, { PATH: process.env.PATH });
   const key = JSON.stringify([wrapped.file, wrapped.args]);
@@ -136,35 +137,35 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
     enter(wrapped);
     const result = spawnSync(wrapped.file, wrapped.args, { env: wrapped.env, encoding: "utf8", timeout: PROBE_MS });
     leave(wrapped);
-    probes.set(key, result.status === 0 ? null : (result.error?.message || result.stderr || `código ${result.status}`).trim().split("\n").slice(-1)[0].slice(0, 200));
+    probes.set(key, result.status === 0 ? null : (result.error?.message || result.stderr || t`código ${result.status}`).trim().split("\n").slice(-1)[0].slice(0, 200));
   }
   const failure = probes.get(key);
   if (failure) {
     const namespaces = process.platform === "linux" && /uid map|namespace|not permitted|permission denied|RTM_NEWADDR/i.test(failure);
     const nested = process.platform === "darwin" && /sandbox_apply/.test(failure);
     return {
-      problem: `${process.platform === "linux" ? "bubblewrap" : "sandbox-exec"} no funciona aquí (${failure})`,
-      fix: namespaces ? `El sistema no deja crear espacios de nombres de usuario (pasa también dentro de un contenedor). ${APPARMOR}` : nested ? "vipcode ya se está ejecutando dentro de otro aislamiento" : "",
+      problem: t`${process.platform === "linux" ? "bubblewrap" : "sandbox-exec"} no funciona aquí (${failure})`,
+      fix: namespaces ? t`El sistema no deja crear espacios de nombres de usuario (pasa también dentro de un contenedor). ${t(APPARMOR)}` : nested ? t("vipcode ya se está ejecutando dentro de otro aislamiento") : "",
     };
   }
   return { policy };
 }
 
 function networkText(settings: SandboxSettings): string {
-  return settings.network === true ? "con internet" : settings.network === "local" ? "sin internet (solo este ordenador)" : "sin red";
+  return settings.network === true ? t("con internet") : settings.network === "local" ? t("sin internet (solo este ordenador)") : t("sin red");
 }
 
 // Para vipcode doctor y /yolo: en una frase, cómo van los comandos del agente
 export function sandboxStatus(config: unknown, root: string): { state: "off" | "on" | "missing"; text: string } {
   const settings = sandboxSettings(config);
   if (!settings.enabled) {
-    return { state: "off", text: "Los comandos del agente no van aislados: pueden tocar todo lo que tocas tú (para aislarlos, «\"sandbox\": true» en tu configuración)" };
+    return { state: "off", text: t("Los comandos del agente no van aislados: pueden tocar todo lo que tocas tú (para aislarlos, «\"sandbox\": true» en tu configuración)") };
   }
   const ready = prepareSandbox(settings, root);
   if ("problem" in ready) {
-    return { state: "missing", text: `Has pedido aislar los comandos, pero aquí no se puede: ${ready.problem}. Se te preguntará antes de cada uno${ready.fix ? `. ${ready.fix}` : ""}` };
+    return { state: "missing", text: t`Has pedido aislar los comandos, pero aquí no se puede: ${ready.problem}. Se te preguntará antes de cada uno${ready.fix ? `. ${ready.fix}` : ""}` };
   }
-  return { state: "on", text: `Los comandos del agente van aislados con ${process.platform === "darwin" ? "sandbox-exec" : "bubblewrap"}: escriben solo en el proyecto y en temporales, no leen tus secretos y van ${networkText(settings)}` };
+  return { state: "on", text: t`Los comandos del agente van aislados con ${process.platform === "darwin" ? "sandbox-exec" : "bubblewrap"}: escriben solo en el proyecto y en temporales, no leen tus secretos y van ${networkText(settings)}` };
 }
 
 // Lo que delata que ha fallado por el aislamiento, y no por otra cosa
@@ -203,20 +204,20 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
   if (!settings.enabled) {
     return PLAIN;
   }
-  const rejected = " No lo repitas ni lo pidas de otra forma: sigue sin él o dile al usuario qué comando tiene que ejecutar.";
+  const rejected = t(" No lo repitas ni lo pidas de otra forma: sigue sin él o dile al usuario qué comando tiene que ejecutar.");
   if (outside) {
-    return { ...PLAIN, force: true, title: " FUERA DEL AISLAMIENTO (podrá tocar todo lo que tocas tú)", rejected };
+    return { ...PLAIN, force: true, title: t(" FUERA DEL AISLAMIENTO (podrá tocar todo lo que tocas tú)"), rejected };
   }
   const ready = prepareSandbox(settings, root);
   if ("problem" in ready) {
-    return { ...PLAIN, force: true, title: ` SIN AISLAR: ${ready.problem}`, rejected };
+    return { ...PLAIN, force: true, title: t` SIN AISLAR: ${ready.problem}`, rejected };
   }
   const { policy } = ready;
   let wrapped: Wrapped | null = null;
   let appeared: string[] = [];
   return {
     ...PLAIN,
-    label: "(aislado) ",
+    label: t("(aislado) "),
     launch(shell, command, cwd, env) {
       wrapped = wrap(policy, { file: shell.file, args: shell.args(command) }, cwd, env);
       enter(wrapped);
@@ -239,11 +240,11 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
       const output = text.replace(/^.*(xcrun_db|\bWARN\b).*$/gm, "");
       const notes: string[] = [];
       if (appeared.length > 0) {
-        notes.push(`[Aislamiento] El comando ha creado ${appeared.map((file) => path.relative(policy.root, file)).join(" y ")}, con lo que git ejecutaría programas: se ha borrado.`);
+        notes.push(t`[Aislamiento] El comando ha creado ${appeared.map((file) => path.relative(policy.root, file)).join(t(" y "))}, con lo que git ejecutaría programas: se ha borrado.`);
       }
       if (code === 0 ? DENIED_LINE.test(output) : DENIED.test(output) || (settings.network !== true && DENIED_NETWORK.test(output))) {
         notes.push(
-          `[Aislamiento] Parece que ha fallado porque los comandos van aislados: escriben solo en el proyecto y en temporales, no leen secretos (~/.ssh, ~/.npmrc…), no cambian .git/config ni los hooks y van ${networkText(settings)}. No lo repitas igual: hazlo sin salir de ahí o, si hace falta de verdad, repítelo con sandbox: false y se le preguntará al usuario.`,
+          t`[Aislamiento] Parece que ha fallado porque los comandos van aislados: escriben solo en el proyecto y en temporales, no leen secretos (~/.ssh, ~/.npmrc…), no cambian .git/config ni los hooks y van ${networkText(settings)}. No lo repitas igual: hazlo sin salir de ahí o, si hace falta de verdad, repítelo con sandbox: false y se le preguntará al usuario.`,
         );
       }
       return notes.length > 0 ? `\n\n${notes.join("\n")}` : "";
@@ -264,7 +265,7 @@ export function sandboxedTools<T extends { name: string; description: string; pa
             ...tool.parameters,
             properties: {
               ...(tool.parameters.properties as Record<string, unknown>),
-              sandbox: { type: "boolean", description: "Los comandos van aislados: solo escriben en el proyecto y en temporales. false: fuera del aislamiento, preguntando al usuario; solo si aislado ha fallado por eso" },
+              sandbox: { type: "boolean", description: t("Los comandos van aislados: solo escriben en el proyecto y en temporales. false: fuera del aislamiento, preguntando al usuario; solo si aislado ha fallado por eso") },
             },
           },
         }

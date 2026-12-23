@@ -4,10 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { type Folder, type Json, editorServers, invalid, isObject } from "./acp-content.js";
 import { AcpSession, type SessionDefaults } from "./acp-session.js";
+import { t } from "./i18n.js";
 import { JsonRpcPeer, RPC, RpcError, type RpcHandlers, type RpcId } from "./jsonrpc.js";
 import { VERSION } from "./meta.js";
 import { showLine } from "./sanitize.js";
-import { type Session, deleteSession, listSessions, loadSession } from "./session.js";
+import { type Session, deleteSession, listSessions, loadSession, sessionTitle } from "./session.js";
 
 // vipcode como agente de un editor (Zed, JetBrains, Neovim…) con el Agent Client Protocol, versión 1:
 // https://agentclientprotocol.com. Aquí, lo que pide el editor; cada conversación está en acp-session.ts
@@ -27,11 +28,11 @@ function realFolder(folder: string): string {
 
 function openFolder(cwd: unknown): Folder {
   if (typeof cwd !== "string" || !path.isAbsolute(cwd)) {
-    throw invalid("«cwd» tiene que ser la ruta absoluta de una carpeta.");
+    throw invalid(t("«cwd» tiene que ser la ruta absoluta de una carpeta."));
   }
   const root = realFolder(cwd);
   if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
-    throw invalid(`No existe la carpeta ${showLine(cwd)}.`);
+    throw invalid(t`No existe la carpeta ${showLine(cwd)}.`);
   }
   return { cwd, root };
 }
@@ -53,18 +54,18 @@ export class AcpServer implements RpcHandlers {
   async request(method: string, raw: unknown, id: RpcId, after: (run: () => void) => void): Promise<unknown> {
     const params = raw === undefined || raw === null ? {} : raw;
     if (!isObject(params)) {
-      throw invalid("Los parámetros tienen que ser un objeto.");
+      throw invalid(t("Los parámetros tienen que ser un objeto."));
     }
     if (method === "initialize") {
       return this.initialize(params);
     }
     if (!this.client) {
-      throw new RpcError(RPC.invalidRequest, "Antes de nada hay que mandar «initialize».");
+      throw new RpcError(RPC.invalidRequest, t("Antes de nada hay que mandar «initialize»."));
     }
     switch (method) {
       case "authenticate":
         // Nadie tiene que identificarse: vipcode funciona sin claves, y las que tengas las lee él
-        throw invalid("vipcode no pide iniciar sesión.");
+        throw invalid(t("vipcode no pide iniciar sesión."));
       case "session/new": {
         const session = this.open(openFolder(params.cwd), params);
         after(() => session.sendCommands());
@@ -108,7 +109,7 @@ export class AcpServer implements RpcHandlers {
       case "session/set_config_option":
         return this.active(params).setOption(params.configId, params.value);
       default:
-        throw new RpcError(RPC.methodNotFound, `vipcode no tiene «${showLine(method)}».`);
+        throw new RpcError(RPC.methodNotFound, t`vipcode no tiene «${showLine(method)}».`);
     }
   }
 
@@ -125,7 +126,7 @@ export class AcpServer implements RpcHandlers {
 
   private initialize(params: Json) {
     if (!Number.isInteger(params.protocolVersion)) {
-      throw invalid("Falta «protocolVersion» (un número entero).");
+      throw invalid(t("Falta «protocolVersion» (un número entero)."));
     }
     this.client = isObject(params.clientCapabilities) ? params.clientCapabilities : {};
     return {
@@ -144,10 +145,10 @@ export class AcpServer implements RpcHandlers {
 
   private open(folder: Folder, params: Json, saved?: Session): AcpSession {
     if (params.systemPrompt !== undefined && params.systemPrompt !== null) {
-      throw invalid("vipcode no deja cambiar su prompt de sistema.");
+      throw invalid(t("vipcode no deja cambiar su prompt de sistema."));
     }
     if (Array.isArray(params.additionalDirectories) && params.additionalDirectories.length > 0) {
-      console.error("vipcode solo trabaja en la carpeta de la conversación: no uso las otras que manda el editor.");
+      console.error(t("vipcode solo trabaja en la carpeta de la conversación: no uso las otras que manda el editor."));
     }
     const features = () => {
       const session = isObject(this.client?.session) ? this.client.session : {};
@@ -171,7 +172,7 @@ export class AcpServer implements RpcHandlers {
     // Una conversación de otra carpeta trae lo que se hizo allí: seguirla aquí lo haría en el sitio equivocado (como
     // «vipcode --resume»)
     if (realFolder(saved.cwd) !== folder.root) {
-      throw invalid(`La conversación ${showLine(id)} es de otra carpeta (${showLine(saved.cwd || "desconocida")}): ábrela desde allí.`);
+      throw invalid(t`La conversación ${showLine(id)} es de otra carpeta (${showLine(saved.cwd || t("desconocida"))}): ábrela desde allí.`);
     }
     await this.close(id);
     return this.open(folder, params, saved);
@@ -186,11 +187,11 @@ export class AcpServer implements RpcHandlers {
   private list(params: Json) {
     const { cwd, cursor } = params;
     if (cwd !== undefined && cwd !== null && (typeof cwd !== "string" || !path.isAbsolute(cwd))) {
-      throw invalid("«cwd» tiene que ser una ruta absoluta.");
+      throw invalid(t("«cwd» tiene que ser una ruta absoluta."));
     }
     const start = cursor === undefined || cursor === null ? 0 : Number(/^p(\d{1,9})$/.exec(String(cursor))?.[1] ?? Number.NaN);
     if (Number.isNaN(start)) {
-      throw invalid("Ese «cursor» no es de vipcode.");
+      throw invalid(t("Ese «cursor» no es de vipcode."));
     }
     const real = new Map<string, string>();
     const folderOf = (folder: string) => {
@@ -205,7 +206,7 @@ export class AcpServer implements RpcHandlers {
       sessions: all.slice(start, start + PAGE).map((session) => ({
         sessionId: session.id,
         cwd: typeof cwd === "string" ? cwd : session.cwd,
-        title: showLine(session.title),
+        title: showLine(sessionTitle(session)),
         updatedAt: new Date(session.updated).toISOString(),
       })),
       ...(start + PAGE < all.length ? { nextCursor: `p${start + PAGE}` } : {}),
@@ -214,13 +215,13 @@ export class AcpServer implements RpcHandlers {
 
   private idOf(params: Json): string {
     if (typeof params.sessionId !== "string" || params.sessionId === "") {
-      throw invalid("Falta «sessionId».");
+      throw invalid(t("Falta «sessionId»."));
     }
     return params.sessionId;
   }
 
   private unknown(id: string) {
-    return new RpcError(RPC.notFound, `No existe la conversación ${showLine(id)}, o no está abierta.`, { sessionId: id });
+    return new RpcError(RPC.notFound, t`No existe la conversación ${showLine(id)}, o no está abierta.`, { sessionId: id });
   }
 
   private active(params: Json): AcpSession {

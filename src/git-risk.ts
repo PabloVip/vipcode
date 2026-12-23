@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runGit } from "./commit.js";
+import { t } from "./i18n.js";
 import { shellWords, splitCommand } from "./permissions.js";
 import { showLine } from "./sanitize.js";
 
@@ -47,22 +48,22 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   const found = await runGit(dir, ["rev-parse", "--is-inside-work-tree", "--absolute-git-dir", "--git-path", "hooks/post-index-change", "--show-cdup"]);
   if (found.code !== 0) {
     // Si git no lo puede abrir, el comando tampoco debería poder; pero la shell puede usar otro git
-    return hasGitEntry(dir) ? "git no puede abrir el repositorio" : null;
+    return hasGitEntry(dir) ? t("git no puede abrir el repositorio") : null;
   }
   const [inWorkTree, gitDir, hook, up = "", ...rest] = found.stdout.split(/\r?\n/);
   if (rest.join("") !== "" || rest.length > 1) {
-    return "no se entiende dónde está";
+    return t("no se entiende dónde está");
   }
   if (seen.has(gitDir)) {
     return null;
   }
   seen.add(gitDir);
   if (seen.size > MAX_REPOS) {
-    return "tiene demasiados submódulos para mirarlos";
+    return t("tiene demasiados submódulos para mirarlos");
   }
   // El hook que git ejecuta al refrescar el índice, también con un «git status» (en Windows puede ser un .exe)
   if ([hook, `${hook}.exe`].some((file) => fs.existsSync(path.resolve(dir, file)))) {
-    return "hook post-index-change";
+    return t("hook post-index-change");
   }
   const lists = [await runGit(dir, ["config", "--local", "--includes", "-z", "--list"])];
   // La de cada carpeta de trabajo, si la hay
@@ -71,7 +72,7 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
     lists.push(await runGit(dir, ["config", "--file", own, "--includes", "-z", "--list"]));
   }
   if (lists.some((list) => list.code !== 0)) {
-    return "no se puede leer su configuración";
+    return t("no se puede leer su configuración");
   }
   const entries = lists.flatMap((list) => list.stdout.split("\0").filter(Boolean)).map(parseEntry);
   const partial = entries.some((entry) => PARTIAL.test(entry.text));
@@ -94,13 +95,13 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   const top = path.resolve(dir, up);
   const files = await runGit(top, ["-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"]);
   if (files.code !== 0) {
-    return "no se puede leer su índice";
+    return t("no se puede leer su índice");
   }
   for (const entry of files.stdout.split("\0")) {
     const module = entry.startsWith("160000 ") ? entry.slice(entry.indexOf("\t") + 1) : "";
     // Un nombre que no es UTF-8 no se puede comprobar
     if (module.includes("\ufffd")) {
-      return `${showLine(module).slice(0, 80)}: nombre de submódulo raro`;
+      return t`${showLine(module).slice(0, 80)}: nombre de submódulo raro`;
     }
     if (module && fs.existsSync(path.join(top, module, ".git"))) {
       const risk = await gitRisk(path.join(top, module), seen);
@@ -148,11 +149,11 @@ export async function commandGitRisk(command: string, cwd: string): Promise<stri
     // Sin destino («cd -»), con variables, comodines o barras que cada shell lee a su manera, o con una carpeta que aún no
     // existe, no se sabe qué repositorio va a mirar
     if (names.length === 0 || names.some((name) => name === "" || /^~|[\\*?]/.test(name))) {
-      return "no se sabe en qué carpeta";
+      return t("no se sabe en qué carpeta");
     }
     const folder = path.resolve(current, ...names);
     if (!fs.existsSync(folder)) {
-      return "no se sabe en qué carpeta";
+      return t("no se sabe en qué carpeta");
     }
     folders.add(folder);
     if (moves) {

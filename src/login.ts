@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { debugLog } from "./debug.js";
+import { language, t } from "./i18n.js";
 import { findProgram, splitArgs } from "./shell.js";
 
 // Lo mínimo que necesita el inicio de sesión de la interfaz (terminal o TUI)
@@ -56,7 +57,7 @@ function pkcePair(): { verifier: string; challenge: string } {
 }
 
 function page(text: string): string {
-  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>vipcode</title></head><body style="font-family:system-ui,sans-serif;margin:15vh auto;max-width:32rem;padding:0 1rem;text-align:center"><h1>vipcode</h1><p>${text}</p></body></html>`;
+  return `<!doctype html><html lang="${language()}"><head><meta charset="utf-8"><title>vipcode</title></head><body style="font-family:system-ui,sans-serif;margin:15vh auto;max-width:32rem;padding:0 1rem;text-align:center"><h1>vipcode</h1><p>${text}</p></body></html>`;
 }
 
 // Espera a que el navegador vuelva a http://localhost:<puerto>/callback con el código. Con «strict», sin el «state» que se
@@ -79,18 +80,18 @@ export async function callbackServer(state: string, timeoutMs: number, options: 
     const returned = url.searchParams.get("state");
     if ((returned && returned !== state) || (options.strict && returned !== state)) {
       res.writeHead(400, html);
-      res.end(page("Esta respuesta no es de este inicio de sesión. Vuelve a intentarlo desde vipcode."));
+      res.end(page(t("Esta respuesta no es de este inicio de sesión. Vuelve a intentarlo desde vipcode.")));
       return;
     }
     const value = url.searchParams.get("code");
     if (!value) {
       res.writeHead(400, html);
-      res.end(page("No se ha dado permiso. Ya puedes cerrar esta pestaña."));
-      rejectCode(new Error("no has dado permiso en el navegador"));
+      res.end(page(t("No se ha dado permiso. Ya puedes cerrar esta pestaña.")));
+      rejectCode(new Error(t("no has dado permiso en el navegador")));
       return;
     }
     res.writeHead(200, html);
-    res.end(page("Listo. Ya puedes cerrar esta pestaña y volver a vipcode."));
+    res.end(page(t("Listo. Ya puedes cerrar esta pestaña y volver a vipcode.")));
     resolveCode(value);
   };
 
@@ -110,7 +111,7 @@ export async function callbackServer(state: string, timeoutMs: number, options: 
     });
   });
 
-  const timer = setTimeout(() => rejectCode(new Error(`se ha acabado el tiempo (${Math.round(timeoutMs / 60000)} min) sin iniciar sesión`)), timeoutMs);
+  const timer = setTimeout(() => rejectCode(new Error(t`se ha acabado el tiempo (${Math.round(timeoutMs / 60000)} min) sin iniciar sesión`)), timeoutMs);
   const close = () => {
     clearTimeout(timer);
     for (const server of servers) {
@@ -135,8 +136,8 @@ export async function loginOpenRouter(ui: LoginUi, baseURL: string, options: { h
     if (!ui.prompt) {
       return null;
     }
-    ui.info(`Abre este enlace en cualquier navegador, inicia sesión y copia el código que te enseñe:\n${site}/auth?${params}`);
-    const answer = await ui.prompt("Código de OpenRouter");
+    ui.info(t`Abre este enlace en cualquier navegador, inicia sesión y copia el código que te enseñe:\n${site}/auth?${params}`);
+    const answer = await ui.prompt(t("Código de OpenRouter"));
     code = answer?.trim() || null;
   } else {
     const state = crypto.randomBytes(16).toString("hex");
@@ -144,7 +145,7 @@ export async function loginOpenRouter(ui: LoginUi, baseURL: string, options: { h
     params.set("callback_url", callback.url);
     params.set("state", state);
     const url = `${site}/auth?${params}`;
-    ui.info(`Abro el navegador para que inicies sesión en OpenRouter (espero 5 minutos). Si no se abre, entra en:\n${url}`);
+    ui.info(t`Abro el navegador para que inicies sesión en OpenRouter (espero 5 minutos). Si no se abre, entra en:\n${url}`);
     openBrowser(url);
     try {
       code = await callback.code;
@@ -164,11 +165,11 @@ export async function loginOpenRouter(ui: LoginUi, baseURL: string, options: { h
   });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw new Error(`OpenRouter no ha dado la clave (HTTP ${response.status} ${body.slice(0, 120)})`);
+    throw new Error(t`OpenRouter no ha dado la clave (HTTP ${response.status} ${body.slice(0, 120)})`);
   }
   const json: any = await response.json();
   if (typeof json?.key !== "string" || !json.key) {
-    throw new Error("OpenRouter no ha devuelto ninguna clave");
+    throw new Error(t("OpenRouter no ha devuelto ninguna clave"));
   }
   return json.key;
 }

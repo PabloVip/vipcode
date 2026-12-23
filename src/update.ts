@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { hasSecurity, parseChangelog, sectionsBetween } from "./changelog.js";
+import { t } from "./i18n.js";
 import { PACKAGE_NAME, REPO_URL, VERSION } from "./meta.js";
 import { INSTALL_DIR, UPDATE_PATH, ensureHomeDir, isInside } from "./paths.js";
 import { findProgram, spawnProgram } from "./shell.js";
@@ -64,7 +65,7 @@ async function latestFromNpm(): Promise<Release | null> {
     return null;
   }
   if (!response.ok) {
-    throw new Error(`npm ha respondido ${response.status}`);
+    throw new Error(t`npm ha respondido ${response.status}`);
   }
   const json: any = await response.json();
   const repository = String(json.repository?.url || json.repository || "");
@@ -249,91 +250,91 @@ function installedVersion(root: string): string | null {
 async function updateFromGit(root: string, step: (step: UpdateStep) => void): Promise<UpdateResult> {
   const status = await run("git", ["status", "--porcelain"], root);
   if (status.code !== 0) {
-    return { status: "error", message: `No he podido usar git en ${root}: ${lastLines(status.output, 2)}` };
+    return { status: "error", message: t`No he podido usar git en ${root}: ${lastLines(status.output, 2)}` };
   }
   if (status.output.trim() !== "") {
-    return { status: "error", message: `Tienes cambios sin guardar en ${root}: haz commit o descártalos y vuelve a probar. No he tocado nada.` };
+    return { status: "error", message: t`Tienes cambios sin guardar en ${root}: haz commit o descártalos y vuelve a probar. No he tocado nada.` };
   }
-  step({ text: "Buscando cambios en el repositorio", from: 0, to: 0.2 });
+  step({ text: t("Buscando cambios en el repositorio"), from: 0, to: 0.2 });
   const before = (await run("git", ["rev-parse", "HEAD"], root)).output.trim();
   const pull = await run("git", ["pull", "--ff-only"], root);
   if (pull.code !== 0) {
-    return { status: "error", message: `git pull ha fallado:\n${lastLines(pull.output)}` };
+    return { status: "error", message: t`git pull ha fallado:\n${lastLines(pull.output)}` };
   }
   const after = (await run("git", ["rev-parse", "HEAD"], root)).output.trim();
   if (before === after) {
-    return { status: "current", message: `Ya tienes lo último del repositorio (vipcode ${VERSION}).` };
+    return { status: "current", message: t`Ya tienes lo último del repositorio (vipcode ${VERSION}).` };
   }
   const count = (await run("git", ["rev-list", "--count", `${before}..${after}`], root)).output.trim();
-  const changes = count === "1" ? "1 cambio nuevo" : `${count} cambios nuevos`;
+  const changes = count === "1" ? t("1 cambio nuevo") : t`${count} cambios nuevos`;
   // npm ci no reescribe package-lock.json (si lo cambiara, la próxima vez habría «cambios sin guardar»)
   const install = fs.existsSync(path.join(root, "package-lock.json")) ? ["ci"] : ["install"];
   const steps: [string[], UpdateStep][] = [
-    [install, { text: `${changes.replace(/^./, (letter) => letter.toUpperCase())}: instalando dependencias`, from: 0.2, to: 0.7 }],
-    [["run", "build"], { text: "Compilando", from: 0.7, to: 1 }],
+    [install, { text: t`${changes.replace(/^./, (letter) => letter.toUpperCase())}: instalando dependencias`, from: 0.2, to: 0.7 }],
+    [["run", "build"], { text: t("Compilando"), from: 0.7, to: 1 }],
   ];
   for (const [args, info] of steps) {
     step(info);
     const done = await run(NPM, args, root);
     if (done.code !== 0) {
-      return { status: "error", message: `npm ${args.join(" ")} ha fallado:\n${lastLines(done.output)}` };
+      return { status: "error", message: t`npm ${args.join(" ")} ha fallado:\n${lastLines(done.output)}` };
     }
   }
   const version = installedVersion(root) || VERSION;
   return {
     status: "updated",
     version,
-    message: `Actualizado desde el repositorio (${changes}): vipcode ${version}. Si tienes vipcode abierto, ciérralo y vuelve a abrirlo para usarlo.`,
+    message: t`Actualizado desde el repositorio (${changes}): vipcode ${version}. Si tienes vipcode abierto, ciérralo y vuelve a abrirlo para usarlo.`,
   };
 }
 
 // Instalado con npm: se instala el paquete de la última versión publicada en GitHub
 async function updateFromRelease(root: string, step: (step: UpdateStep) => void): Promise<UpdateResult> {
-  step({ text: "Buscando la última versión", from: 0, to: 0.1 });
+  step({ text: t("Buscando la última versión"), from: 0, to: 0.1 });
   let release: Release | null;
   try {
     release = await latestRelease();
   } catch (err) {
-    return { status: "error", message: `No he podido buscar versiones nuevas: ${(err as Error).message}` };
+    return { status: "error", message: t`No he podido buscar versiones nuevas: ${(err as Error).message}` };
   }
   if (!release) {
-    return { status: "manual", message: `Todavía no hay ninguna versión publicada (ni en npm ni en ${REPO_URL}/releases).` };
+    return { status: "manual", message: t`Todavía no hay ninguna versión publicada (ni en npm ni en ${REPO_URL}/releases).` };
   }
   if (compareVersions(release.version, VERSION) <= 0) {
-    return { status: "current", message: `Ya tienes la última versión (${VERSION}).` };
+    return { status: "current", message: t`Ya tienes la última versión (${VERSION}).` };
   }
   // Ya la instaló un /update de antes, pero sigue abierta la de antes: basta con reiniciar
   const onDisk = installedVersion(root);
   if (onDisk && compareVersions(onDisk, VERSION) > 0 && compareVersions(release.version, onDisk) <= 0) {
-    return { status: "updated", version: onDisk, message: `vipcode ${onDisk} ya está instalado: ciérralo y vuelve a abrirlo para usarlo.` };
+    return { status: "updated", version: onDisk, message: t`vipcode ${onDisk} ya está instalado: ciérralo y vuelve a abrirlo para usarlo.` };
   }
   const prefix = (await run(NPM, ["prefix", "-g"], os.tmpdir())).output.trim();
   const globalDir = process.platform === "win32" ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules");
   if (!prefix || !isInstalledIn(root, globalDir)) {
     return {
       status: "manual",
-      message: `Hay una versión nueva (${release.version}, tienes la ${VERSION}), pero este vipcode no está instalado con «npm install -g». Instálala con:\n  npm install -g ${release.spec}`,
+      message: t`Hay una versión nueva (${release.version}, tienes la ${VERSION}), pero este vipcode no está instalado con «npm install -g». Instálala con:\n  npm install -g ${release.spec}`,
     };
   }
   if (!/^[\w@.:/+~-]+$/.test(release.spec) || release.spec.startsWith("-")) {
-    return { status: "error", message: `La última versión publicada tiene un nombre de paquete raro (${release.spec}): no la instalo.` };
+    return { status: "error", message: t`La última versión publicada tiene un nombre de paquete raro (${release.spec}): no la instalo.` };
   }
-  step({ text: `Descargando e instalando vipcode ${release.version} desde ${release.source}`, from: 0.1, to: 0.9 });
+  step({ text: t`Descargando e instalando vipcode ${release.version} desde ${release.source}`, from: 0.1, to: 0.9 });
   // Desde la carpeta temporal, para que no se mezcle con la configuración de npm del proyecto en el que estás
   const install = await run(NPM, ["install", "-g", release.spec], os.tmpdir());
   if (install.code !== 0) {
-    return { status: "error", message: `npm install ha fallado:\n${lastLines(install.output)}` };
+    return { status: "error", message: t`npm install ha fallado:\n${lastLines(install.output)}` };
   }
   // Que de verdad esté la nueva (npm puede terminar bien y dejar otra, por ejemplo si el paquete no es el que dice ser)
-  step({ text: "Comprobando la instalación", from: 0.9, to: 1 });
+  step({ text: t("Comprobando la instalación"), from: 0.9, to: 1 });
   const installed = installedVersion(root);
   if (installed !== release.version) {
-    return { status: "error", message: `npm ha terminado, pero la versión instalada es la ${installed || "?"} y no la ${release.version}. Prueba a mano: npm install -g ${release.spec}` };
+    return { status: "error", message: t`npm ha terminado, pero la versión instalada es la ${installed || "?"} y no la ${release.version}. Prueba a mano: npm install -g ${release.spec}` };
   }
   return {
     status: "updated",
     version: release.version,
-    message: `vipcode ${release.version} instalado (tenías la ${VERSION}). Si tienes vipcode abierto, ciérralo y vuelve a abrirlo para usarlo.`,
+    message: t`vipcode ${release.version} instalado (tenías la ${VERSION}). Si tienes vipcode abierto, ciérralo y vuelve a abrirlo para usarlo.`,
   };
 }
 

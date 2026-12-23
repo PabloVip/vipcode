@@ -7,6 +7,7 @@ import React, { type ReactNode, useEffect, useMemo, useRef, useState } from "rea
 import sliceAnsi from "slice-ansi";
 import type { App } from "../app.js";
 import { copyToClipboard } from "../clipboard.js";
+import { language, t } from "../i18n.js";
 import { openBrowser } from "../login.js";
 import { stripControl } from "../sanitize.js";
 import { type Item, ItemView, itemText } from "./items.js";
@@ -27,20 +28,20 @@ function paintWidth(columns: number): number {
 function SearchBar(props: { query: string; index: number; total: number }) {
   let count = "";
   if (props.query !== "") {
-    count = props.total === 0 ? "no sale" : `${props.index + 1} de ${props.total}`;
+    count = props.total === 0 ? t("no sale") : t`${props.index + 1} de ${props.total}`;
   }
   return (
     <Box flexDirection="column">
       <Box borderStyle="round" borderColor="yellow" paddingX={1} justifyContent="space-between">
         <Text wrap="truncate-end">
-          <Text color="yellow">Buscar: </Text>
+          <Text color="yellow">{t("Buscar: ")}</Text>
           {stripControl(props.query)}
           <Text color="yellow">▍</Text>
         </Text>
         <Text dimColor>{count}</Text>
       </Box>
       <Text dimColor wrap="truncate-end">
-        {"  "}Enter o ↑ la anterior · ↓ la siguiente · Esc cierra
+        {"  "}{t("Enter o ↑ la anterior · ↓ la siguiente · Esc cierra")}
       </Text>
     </Box>
   );
@@ -78,7 +79,11 @@ export function useConversation(props: {
   // Un clic en la ruta de un fichero del proyecto: se añade a la caja como @ruta
   onMention?: (file: string) => void;
 }): Conversation {
-  const { app, items, rows, dialog, interfaceId, side } = props;
+  const { app, items, rows, dialog, side } = props;
+  // Con otro idioma (/idioma) también se vuelve a pintar todo
+  const paintedLook = `${props.interfaceId} ${language()}`;
+  const paintedLookRef = useRef(paintedLook);
+  paintedLookRef.current = paintedLook;
   const onCommandRef = useRef(props.onCommand);
   onCommandRef.current = props.onCommand;
   const onMentionRef = useRef(props.onMention);
@@ -127,7 +132,7 @@ export function useConversation(props: {
       // En fila: en un triple clic, la línea se copia después de la palabra del doble clic
       copies.current = copies.current
         .then(() => copyToClipboard(text))
-        .then((how) => showFlash(how ? "✓ copiado" : "No he podido copiarlo: prueba con /copiar"));
+        .then((how) => showFlash(how ? t("✓ copiado") : t("No he podido copiarlo: prueba con /copiar")));
     }
   };
 
@@ -150,7 +155,7 @@ export function useConversation(props: {
       for (const item of itemsRef.current) {
         const open = expandedRef.current.has(item.id);
         const done = painted.current.get(item.id);
-        if (done && done.width === width && done.open === open && done.look === look.interface.id) {
+        if (done && done.width === width && done.open === open && done.look === paintedLookRef.current) {
           continue;
         }
         const text = renderToString(
@@ -160,7 +165,7 @@ export function useConversation(props: {
           { columns: width },
         );
         // Lo que no pinta nada (la bienvenida en la zen) no deja una línea en blanco
-        painted.current.set(item.id, { width, open, look: look.interface.id, lines: text === "" ? [] : text.split("\n") });
+        painted.current.set(item.id, { width, open, look: paintedLookRef.current, lines: text === "" ? [] : text.split("\n") });
         changed = true;
       }
       // Lo pintado de lo que ya no está en la conversación (tras /new) se olvida
@@ -174,7 +179,7 @@ export function useConversation(props: {
         setPaintedCount((count) => count + 1);
       }
     }, 0);
-  }, [items, columns, expanded, interfaceId]);
+  }, [items, columns, expanded, paintedLook]);
   useEffect(
     () => () => {
       clearTimeout(paintTimer.current ?? undefined);
@@ -189,7 +194,7 @@ export function useConversation(props: {
     const owners: { id: number; first: boolean }[] = [];
     for (const item of items) {
       const done = painted.current.get(item.id);
-      if (done && done.width === paintWidth(columns) && done.look === interfaceId) {
+      if (done && done.width === paintWidth(columns) && done.look === paintedLook) {
         done.lines.forEach((line, index) => {
           lines.push(line);
           owners.push({ id: item.id, first: index === 0 });
@@ -197,7 +202,7 @@ export function useConversation(props: {
       }
     }
     return { lines, owners };
-  }, [items, columns, paintedCount, interfaceId]);
+  }, [items, columns, paintedCount, paintedLook]);
   const historyLines = history.lines;
   const viewHeight = historyBox.hasMeasured ? Math.max(1, historyBox.height) : Math.max(3, rows - 8);
   scrollState.current = { lines: historyLines.length, height: viewHeight };
@@ -371,7 +376,7 @@ export function useConversation(props: {
         return null;
       }
       const plain = stripControl(lines[pos.line] || "");
-      if ((item.kind === "tool" && owner.first) || (item.kind === "news" && /clic aquí para (verlo|plegarlo)/.test(plain))) {
+      if ((item.kind === "tool" && owner.first) || (item.kind === "news" && [t("clic aquí para verlo"), t("clic aquí para plegarlo")].some((text) => plain.includes(text)))) {
         return () =>
           setExpanded((previous) => {
             const next = new Set(previous);
@@ -394,21 +399,21 @@ export function useConversation(props: {
       if (url) {
         return () => {
           openBrowser(url);
-          showFlash(`Abriendo ${new URL(url).host} en el navegador`);
+          showFlash(t`Abriendo ${new URL(url).host} en el navegador`);
         };
       }
       const command = commandAt(lines[pos.line] || "", pos.col, app.commandSuggestions().map((entry) => entry.name));
       if (command && onCommandRef.current) {
         return () => {
           onCommandRef.current?.(command);
-          showFlash(`${command} en la caja: pulsa Enter`);
+          showFlash(t`${command} en la caja: pulsa Enter`);
         };
       }
       const file = pathAt(lines[pos.line] || "", pos.col, (candidate) => app.projectPath(candidate));
       if (file && onMentionRef.current) {
         return () => {
           onMentionRef.current?.(file);
-          showFlash(`@${file} en la caja`);
+          showFlash(t`@${file} en la caja`);
         };
       }
       return null;
@@ -483,7 +488,7 @@ export function useConversation(props: {
     return out;
   });
   if (more) {
-    visible = [...visible.slice(0, -1), pc.dim(`↓ ${below} líneas más · clic aquí, rueda del ratón o AvPág para bajar`)];
+    visible = [...visible.slice(0, -1), pc.dim(t`↓ ${below} líneas más · clic aquí, rueda del ratón o AvPág para bajar`)];
   }
   const viewport = (
     <Box ref={historyRef} flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">

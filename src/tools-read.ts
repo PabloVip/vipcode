@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
 import path from "node:path";
+import { msg, t } from "./i18n.js";
 import { isImagePath, toDataUrl } from "./images.js";
 import { isPdf, readPdfFile } from "./pdf.js";
 import { isSecretPath } from "./secrets.js";
@@ -17,14 +18,14 @@ const MAX_READ_BYTES = 20 * 1024 * 1024;
 export function readNumbered(file: string, label: string, offset?: number, maxLines?: number): string {
   const stat = fs.statSync(file);
   if (!stat.isFile()) {
-    return `${label} no es un fichero normal (es una tubería o un dispositivo): no se lee.`;
+    return t`${label} no es un fichero normal (es una tubería o un dispositivo): no se lee.`;
   }
   if (stat.size > MAX_READ_BYTES) {
-    return `${label} ocupa más de 20 MB: no se lee entero. Busca lo que necesitas con grep.`;
+    return t`${label} ocupa más de 20 MB: no se lee entero. Busca lo que necesitas con grep.`;
   }
   const decoded = decodeText(fs.readFileSync(file));
   if (!decoded) {
-    return `${label} parece un fichero binario; no se muestra.`;
+    return t`${label} parece un fichero binario; no se muestra.`;
   }
   const lines = decoded.text.split(/\r?\n/);
   // El salto de línea del final no es otra línea: un fichero «hola\nmundo\n» tiene 2
@@ -43,7 +44,7 @@ export function readNumbered(file: string, label: string, offset?: number, maxLi
   const numbered = slice.map((line, i) => `${start + i}\t${line}`).join("\n");
   let footer = "";
   if (start - 1 + limit < lines.length) {
-    footer = `\n[mostradas ${slice.length} de ${lines.length} líneas; usa offset para seguir]`;
+    footer = t`\n[mostradas ${slice.length} de ${lines.length} líneas; usa offset para seguir]`;
   }
   return truncate(numbered) + footer;
 }
@@ -66,23 +67,23 @@ export async function secretRefused(ctx: ToolContext, file: string): Promise<str
   }
   const reply = await ctx.ask({
     kind: "secrets",
-    title: `Leer ${name}`,
-    preview: `${name} puede guardar claves o contraseñas.\nLo que se lee se envía al modelo que esté contestando, que puede ser de un proveedor sin cuenta.`,
+    title: t`Leer ${name}`,
+    preview: t`${name} puede guardar claves o contraseñas.\nLo que se lee se envía al modelo que esté contestando, que puede ser de un proveedor sin cuenta.`,
     subject: name,
   });
-  return reply.allow ? null : rejected(reply, "leer el fichero");
+  return reply.allow ? null : rejected(reply, t("leer el fichero"));
 }
 
 export const readFile: Tool = {
   name: "read_file",
   description:
-    "Lee un fichero de texto o un PDF del proyecto. Devuelve las líneas numeradas. Usa offset/limit para ficheros grandes (en un PDF son páginas). Si es una imagen (png, jpg, gif, webp) te la enseña.",
+    msg("Lee un fichero de texto o un PDF del proyecto. Devuelve las líneas numeradas. Usa offset/limit para ficheros grandes (en un PDF son páginas). Si es una imagen (png, jpg, gif, webp) te la enseña."),
   parameters: {
     type: "object",
     properties: {
-      path: { type: "string", description: "Ruta relativa a la raíz del proyecto" },
-      offset: { type: "number", description: "Primera línea a leer (empieza en 1)" },
-      limit: { type: "number", description: "Número de líneas (por defecto 1500)" },
+      path: { type: "string", description: msg("Ruta relativa a la raíz del proyecto") },
+      offset: { type: "number", description: msg("Primera línea a leer (empieza en 1)") },
+      limit: { type: "number", description: msg("Número de líneas (por defecto 1500)") },
     },
     required: ["path"],
   },
@@ -96,7 +97,7 @@ export const readFile: Tool = {
     }
     if (isImagePath(file)) {
       const image = toDataUrl(file);
-      return { output: `Imagen ${rel(ctx.root, file)} adjuntada a continuación para que la veas.`, images: [image] };
+      return { output: t`Imagen ${rel(ctx.root, file)} adjuntada a continuación para que la veas.`, images: [image] };
     }
     if (isPdf(file)) {
       markRead(ctx, file);

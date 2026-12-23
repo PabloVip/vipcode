@@ -16,17 +16,21 @@ import {
   toolContent,
 } from "./acp-content.js";
 import type { AgentEvents, ToolEndEvent, ToolEvent } from "./agent.js";
-import { agentName } from "./agents.js";
+import { agentLabel, findAgent } from "./agents.js";
+import { canonicalCommand } from "./app-commands.js";
 import { App } from "./app.js";
 import type { RunOptions, UiAdapter } from "./app-types.js";
 import { BUILTIN_COMMANDS } from "./builtin-commands.js";
 import { type McpServerConfig, configNotices } from "./config.js";
+import { isText, t } from "./i18n.js";
+import { languageNotice } from "./language.js";
+import { wasRejected } from "./tools-base.js";
 import { type JsonRpcPeer, RPC, RpcError } from "./jsonrpc.js";
 import { type PermissionReply, type PermissionRequest, SessionGrants, suggestPattern, touchesGitInternals, touchesVipcode, touchesVipcodeConfig } from "./permissions.js";
 import { refreshRetired } from "./remote-catalog.js";
 import { showControl, showLine, stripControl } from "./sanitize.js";
 import { inScope } from "./scope.js";
-import type { Session } from "./session.js";
+import { type Session, sessionTitle } from "./session.js";
 import { trustProject } from "./trust.js";
 import { describeTrust, joinList } from "./trustinfo.js";
 
@@ -55,14 +59,11 @@ const PROGRESS_CHARS = 4000;
 // Lo que se espera a que un mensaje cancelado termine de recoger al cerrar la conversación
 const CLOSE_MS = 4000;
 
-const REJECTED = "El usuario ha rechazado";
-const TRUST_NOTICE = "No estoy usando la configuración que trae esta carpeta";
-
 // Los comandos / que tienen sentido en un editor. Los demás son de la terminal (la pantalla, el portapapeles, las claves…) o
 // los hace el propio editor (empezar, abrir y borrar conversaciones)
 const EDITOR_COMMANDS = new Set([
   "models", "model", "favoritos", "providers", "agents", "agent", "planear", "programar", "profe", "limites", "procesos", "doctor", "undo", "redo", "diff",
-  "todos", "skills", "review", "compact", "usage", "mcp", "lsp", "reset-limits", "config", "hooks",
+  "todos", "skills", "review", "compact", "usage", "mcp", "lsp", "reset-limits", "config", "hooks", "idioma",
 ]);
 const TERMINAL_COMMANDS = new Set([
   ...BUILTIN_COMMANDS.map((command) => command.name).filter((name) => !EDITOR_COMMANDS.has(name)),
@@ -131,19 +132,23 @@ export class AcpSession {
       // Los avisos de la configuración son de todo el proceso: aquí, solo los de esta carpeta
       configNotices.length = 0;
       const app = new App(this.folder.root, { session, agentName: agent, mcp: this.servers });
-      this.pendingNotices = configNotices.splice(0).filter((notice) => !notice.startsWith(TRUST_NOTICE));
+      this.pendingNotices = configNotices.splice(0).filter((notice) => !isText(notice, "No estoy usando la configuración que trae esta carpeta"));
+      const spoken = languageNotice();
+      if (spoken) {
+        this.pendingNotices.push(spoken);
+      }
       const wanted = agent || session?.agent ? "" : this.defaults.agent;
       if (wanted) {
-        if (app.primaryAgents().some((item) => item.name === agentName(wanted))) {
+        if (findAgent(app.primaryAgents(), wanted)) {
           app.agent.setAgent(wanted);
         } else {
-          this.pendingNotices.push(`No existe el agente «${showLine(wanted)}»: sigo con ${app.agent.agent.name}.`);
+          this.pendingNotices.push(t`No existe el agente «${showLine(wanted)}»: sigo con ${agentLabel(app.agent.agent)}.`);
         }
       }
       const { model } = this.defaults;
       if (model) {
         if (app.router.slotFor(model) && !app.router.slots.some((slot) => slot.key === model)) {
-          this.pendingNotices.push(`${showLine(model)} no está en tus favoritos: no se usa.`);
+          this.pendingNotices.push(t`${showLine(model)} no está en tus favoritos: no se usa.`);
         } else {
           app.router.pinned = model;
         }
@@ -172,7 +177,7 @@ export class AcpSession {
       await Promise.allSettled([this.app.detectLocalModels(), this.app.startMcp()]);
       for (const server of this.app.mcp?.status() ?? []) {
         if (server.state === "error") {
-          this.pendingNotices.push(`MCP ${showLine(server.name)}: ${showLine(server.error ?? "no arranca")}`);
+          this.pendingNotices.push(t`MCP ${showLine(server.name)}: ${showLine(server.error ?? t("no arranca"))}`);
         }
       }
       this.sync();
@@ -283,7 +288,7 @@ export class AcpSession {
   private agentNotice(text: string) {
     const clean = text.trim();
     // Los del reparto de modelos («groq/x: límite → pausa 60 s», «usando groq/x») salen a menudo y no hay que hacer nada
-    const routing = this.app.router.allSlots.some((slot) => clean.startsWith(`${slot.key}:`) || clean === `usando ${slot.key}`);
+    const routing = this.app.router.allSlots.some((slot) => clean.startsWith(`${slot.key}:`) || clean === t`usando ${slot.key}`);
     this.lastNotice = { text: clean, shown: !routing };
     if (routing) {
       this.thought(clean);
@@ -327,7 +332,7 @@ export class AcpSession {
     clearTimeout(view.timer);
     this.tools.delete(event.uid ?? 0);
     // Un comando que se ha parado al cancelar tampoco ha terminado bien
-    const failed = event.isError || event.output.startsWith(REJECTED) || Boolean(this.signal?.aborted);
+    const failed = event.isError || wasRejected(event.output) || Boolean(this.signal?.aborted);
     this.update({
       sessionUpdate: "tool_call_update",
       toolCallId: view.id,
@@ -341,7 +346,7 @@ export class AcpSession {
   private modes(): Json {
     return {
       currentModeId: this.app.agent.agent.name,
-      availableModes: this.app.primaryAgents().map((agent) => ({ id: agent.name, name: showLine(agent.name), description: showLine(agent.description) })),
+      availableModes: this.app.primaryAgents().map((agent) => ({ id: agent.name, name: showLine(agentLabel(agent)), description: showLine(t(agent.description)) })),
     };
   }
 
@@ -350,7 +355,7 @@ export class AcpSession {
     const models = router.slots.map((slot) => ({
       value: slot.key,
       name: showLine(slot.key),
-      ...(slot.provider.label ? { description: showLine(slot.provider.label) } : {}),
+      ...(slot.provider.label ? { description: showLine(t(slot.provider.label)) } : {}),
     }));
     const current = router.pinned || "auto";
     if (current !== "auto" && !models.some((model) => model.value === current)) {
@@ -359,19 +364,19 @@ export class AcpSession {
     return [
       {
         id: "mode",
-        name: "Agente",
+        name: t("Agente"),
         category: "mode",
         type: "select",
         currentValue: this.app.agent.agent.name,
-        options: this.app.primaryAgents().map((agent) => ({ value: agent.name, name: showLine(agent.name), description: showLine(agent.description) })),
+        options: this.app.primaryAgents().map((agent) => ({ value: agent.name, name: showLine(agentLabel(agent)), description: showLine(t(agent.description)) })),
       },
       {
         id: "model",
-        name: "Modelo",
+        name: t("Modelo"),
         category: "model",
         type: "select",
         currentValue: current,
-        options: [{ value: "auto", name: "Automático", description: "vipcode elige el mejor que esté libre y cambia solo si se agota" }, ...models],
+        options: [{ value: "auto", name: t("Automático"), description: t("vipcode elige el mejor que esté libre y cambia solo si se agota") }, ...models],
       },
     ];
   }
@@ -400,16 +405,16 @@ export class AcpSession {
     const { title, updated } = this.app.agent.session;
     if (title !== this.sent.title) {
       this.sent.title = title;
-      this.update({ sessionUpdate: "session_info_update", title: showLine(title), updatedAt: new Date(updated).toISOString() });
+      this.update({ sessionUpdate: "session_info_update", title: showLine(sessionTitle({ title })), updatedAt: new Date(updated).toISOString() });
     }
     this.sendCommands();
   }
 
   sendCommands() {
     const list = [
-      ...BUILTIN_COMMANDS.filter((command) => EDITOR_COMMANDS.has(command.name)).map((command) => ({ name: command.name, description: command.description, hint: command.args })),
-      ...this.app.commands.map((command) => ({ name: command.name, description: command.description, hint: "[texto]" })),
-      ...this.app.skills.filter((skill) => skill.userInvocable).map((skill) => ({ name: skill.name, description: skill.description, hint: "[tarea]" })),
+      ...BUILTIN_COMMANDS.filter((command) => EDITOR_COMMANDS.has(command.name)).map((command) => ({ name: this.app.shownCommand(command), description: t(command.description), hint: command.args && t(command.args) })),
+      ...this.app.commands.map((command) => ({ name: command.name, description: t(command.description), hint: t("[texto]") })),
+      ...this.app.skills.filter((skill) => skill.userInvocable).map((skill) => ({ name: skill.name, description: skill.description, hint: t("[tarea]") })),
     ];
     const seen = new Set<string>();
     const availableCommands = list
@@ -425,7 +430,7 @@ export class AcpSession {
   setMode(id: unknown) {
     const found = this.app.primaryAgents().find((agent) => agent.name === id);
     if (!found) {
-      throw invalid(`No existe el agente «${showLine(String(id))}».`);
+      throw invalid(t`No existe el agente «${showLine(String(id))}».`);
     }
     this.app.agent.setAgent(found.name);
     this.sync();
@@ -437,12 +442,12 @@ export class AcpSession {
     } else if (id === "model") {
       const { router } = this.app;
       if (value !== "auto" && value !== router.pinned && !router.slots.some((slot) => slot.key === value)) {
-        throw invalid(`No existe el modelo «${showLine(String(value))}».`);
+        throw invalid(t`No existe el modelo «${showLine(String(value))}».`);
       }
       router.pinned = value === "auto" ? null : (value as string);
       this.sync();
     } else {
-      throw invalid(`No hay ninguna opción «${showLine(String(id))}».`);
+      throw invalid(t`No hay ninguna opción «${showLine(String(id))}».`);
     }
     return { configOptions: this.configOptions() };
   }
@@ -453,12 +458,12 @@ export class AcpSession {
     for (const entry of log) {
       this.message = null;
       if (entry.role === "user") {
-        this.say("user_message_chunk", `${stripControl(entry.text)}${entry.images ? `\n[${entry.images === 1 ? "1 imagen" : `${entry.images} imágenes`}]` : ""}`);
+        this.say("user_message_chunk", `${stripControl(entry.text)}${entry.images ? `\n[${entry.images === 1 ? t("1 imagen") : t`${entry.images} imágenes`}]` : ""}`);
       } else if (entry.role === "assistant") {
         this.say("agent_message_chunk", stripControl(entry.text));
       } else if (entry.role === "tool" && entry.tool && entry.tool.name !== "todowrite" && entry.tool.name !== "todoread") {
         const { name, summary, isError, display } = entry.tool;
-        const failed = isError || entry.text.startsWith(REJECTED);
+        const failed = isError || wasRejected(entry.text);
         this.update({
           sessionUpdate: "tool_call",
           toolCallId: crypto.randomUUID(),
@@ -491,7 +496,7 @@ export class AcpSession {
         { signal: this.signal, timeoutMs: ANSWER_MS },
       );
     } catch (err) {
-      console.error(`permiso sin respuesta: ${(err as Error).message}`);
+      console.error(t`permiso sin respuesta: ${(err as Error).message}`);
       return null;
     }
     const outcome = (answer as { outcome?: { outcome?: unknown; optionId?: unknown } } | null)?.outcome;
@@ -514,16 +519,16 @@ export class AcpSession {
       if (touchesVipcode(subject) || !probe.allows("bash", subject, workdir)) {
         return null;
       }
-      return { name: `Sí, siempre «${showLine(pattern)}»${workdir ? ` en ${showLine(workdir)}` : ""} (en esta conversación)`, grant: () => grants.allowPattern("bash", pattern, workdir) };
+      return { name: t`Sí, siempre «${showLine(pattern)}»${workdir ? t` en ${showLine(workdir)}` : ""} (en esta conversación)`, grant: () => grants.allowPattern("bash", pattern, workdir) };
     }
     if (kind === "mcp") {
-      return { name: `Sí, siempre que use ${showLine(subject)} (en esta conversación)`, grant: () => grants.allowPattern("mcp", subject) };
+      return { name: t`Sí, siempre que use ${showLine(subject)} (en esta conversación)`, grant: () => grants.allowPattern("mcp", subject) };
     }
     if (kind === "write") {
-      return { name: "Sí a todos los cambios de ficheros (en esta conversación)", grant: () => grants.allowKind("write") };
+      return { name: t("Sí a todos los cambios de ficheros (en esta conversación)"), grant: () => grants.allowKind("write") };
     }
     if (kind === "web") {
-      return { name: "Sí a todo lo de internet (en esta conversación)", grant: () => grants.allowKind("web") };
+      return { name: t("Sí a todo lo de internet (en esta conversación)"), grant: () => grants.allowKind("web") };
     }
     return null;
   }
@@ -539,7 +544,7 @@ export class AcpSession {
     }
     const always = this.always(request);
     const picked = await this.choose({ toolCallId: view.id, status: "pending", content }, [
-      { id: "allow_once", name: "Sí, esta vez", kind: "allow_once" },
+      { id: "allow_once", name: t("Sí, esta vez"), kind: "allow_once" },
       ...(always ? [{ id: "allow_always", name: always.name, kind: "allow_always" as const }] : []),
       { id: "reject_once", name: "No", kind: "reject_once" },
     ]);
@@ -550,7 +555,7 @@ export class AcpSession {
       this.update({ sessionUpdate: "tool_call_update", toolCallId: view.id, status: "in_progress" });
       return { allow: true };
     }
-    return picked === "reject_once" ? { allow: false } : { allow: false, feedback: "nadie lo ha aprobado en el editor" };
+    return picked === "reject_once" ? { allow: false } : { allow: false, feedback: t("nadie lo ha aprobado en el editor") };
   }
 
   // La configuración que trae la carpeta no se usa hasta que lo digas. Se pregunta con el primer mensaje, que es cuando el
@@ -558,22 +563,22 @@ export class AcpSession {
   private async trustFolder(signal: AbortSignal) {
     const { trust } = this.app;
     const { changes, settings } = describeTrust(trust);
-    const lines = [`Esta carpeta trae su propia configuración de vipcode (${showLine(joinList(trust.files, Infinity))}).`];
+    const lines = [t`Esta carpeta trae su propia configuración de vipcode (${showLine(joinList(trust.files, Infinity))}).`];
     if (changes.length > 0) {
-      lines.push("Si la usas, vipcode:", fence(changes.map((change) => `· ${change}`).join("\n")));
+      lines.push(t("Si la usas, vipcode:"), fence(changes.map((change) => `· ${change}`).join("\n")));
     }
     if (settings.length > 0) {
-      lines.push(`${changes.length > 0 ? "Y cambiará" : "Solo cambia"} ajustes sin riesgo: ${joinList(settings, 8)}.`);
+      lines.push(t`${changes.length > 0 ? t("Y cambiará") : t("Solo cambia")} ajustes sin riesgo: ${joinList(settings, 8)}.`);
     }
     if (changes.length > 0) {
-      lines.push("Si la has descargado y no sabes qué trae, mejor di que no: vipcode funcionará igual, con tu configuración de siempre.");
+      lines.push(t("Si la has descargado y no sabes qué trae, mejor di que no: vipcode funcionará igual, con tu configuración de siempre."));
     }
     const toolCallId = crypto.randomUUID();
     const content = [textContent(lines.join("\n\n"))];
-    this.update({ sessionUpdate: "tool_call", toolCallId, title: "¿Usar la configuración que trae esta carpeta?", kind: "other", status: "pending", content });
+    this.update({ sessionUpdate: "tool_call", toolCallId, title: t("¿Usar la configuración que trae esta carpeta?"), kind: "other", status: "pending", content });
     const picked = await this.choose({ toolCallId, status: "pending", content }, [
-      { id: "trust", name: "Sí, usarla (y recordarlo mientras no cambie)", kind: "allow_always" },
-      { id: "ignore", name: "No usarla", kind: "reject_once" },
+      { id: "trust", name: t("Sí, usarla (y recordarlo mientras no cambie)"), kind: "allow_always" },
+      { id: "ignore", name: t("No usarla"), kind: "reject_once" },
     ]);
     const finish = (status: string, text: string) => this.update({ sessionUpdate: "tool_call_update", toolCallId, status, content: [textContent(text)] });
     if (picked === "trust") {
@@ -590,13 +595,13 @@ export class AcpSession {
       }
       this.starting = null;
       this.askTrust = !this.app.trusted;
-      finish(this.app.trusted ? "completed" : "failed", this.app.trusted ? "Uso la configuración de esta carpeta." : "La configuración ha cambiado mientras contestabas: no la uso. Te lo vuelvo a preguntar con el próximo mensaje.");
+      finish(this.app.trusted ? "completed" : "failed", this.app.trusted ? t("Uso la configuración de esta carpeta.") : t("La configuración ha cambiado mientras contestabas: no la uso. Te lo vuelvo a preguntar con el próximo mensaje."));
       this.sync();
       return;
     }
     // Sin respuesta no se usa, y se vuelve a preguntar con el siguiente mensaje
     this.askTrust = picked !== "ignore";
-    finish("failed", signal.aborted ? "Cancelado: no la uso." : "No uso la configuración de esta carpeta.");
+    finish("failed", signal.aborted ? t("Cancelado: no la uso.") : t("No uso la configuración de esta carpeta."));
   }
 
   // ---------------------------------------------------------------- mensajes
@@ -668,10 +673,10 @@ export class AcpSession {
       options = run.options;
     }
     if (app.router.allSlots.length === 0) {
-      throw new RpcError(RPC.internal, "No hay ninguna IA disponible. Abre una terminal y conecta una gratis con «vipcode auth login»; luego empieza otra conversación.");
+      throw new RpcError(RPC.internal, t("No hay ninguna IA disponible. Abre una terminal y conecta una gratis con «vipcode auth login»; luego empieza otra conversación."));
     }
     if (app.needsPrivacyNotice()) {
-      this.tell(`${app.privacyNotice().replace("con /connect", "con «vipcode auth login» en una terminal")}\n\n`);
+      this.tell(`${app.privacyNotice(t("con «vipcode auth login» en una terminal"))}\n\n`);
       app.acceptPrivacyNotice();
     }
     if (input.attached) {
@@ -702,33 +707,34 @@ export class AcpSession {
 
   // «/usr/bin/env no va» no es un comando: solo los que existen
   private isCommand(text: string): boolean {
-    const name = /^\s*\/([^\s/]+)(?=\s|$)/.exec(text)?.[1];
+    const typed = /^\s*(\/[^\s/]+)(?=\s|$)/.exec(text)?.[1];
+    const name = typed && canonicalCommand(this.app, typed).slice(1);
     return (
       name !== undefined &&
       (EDITOR_COMMANDS.has(name) ||
         TERMINAL_COMMANDS.has(name) ||
         this.app.commands.some((command) => command.name === name) ||
         this.app.skills.some((skill) => skill.name === name && skill.userInvocable) ||
-        this.app.primaryAgents().some((agent) => agent.name === agentName(name)))
+        findAgent(this.app.primaryAgents(), name) !== undefined)
     );
   }
 
   private async command(text: string, signal: AbortSignal) {
     const { app } = this;
-    const name = text.slice(1).split(/\s/)[0];
+    const name = canonicalCommand(app, text.split(/\s/)[0]).slice(1);
     // Como en la terminal, los de vipcode van antes que uno tuyo (o del proyecto) que se llame igual
     if (TERMINAL_COMMANDS.has(name)) {
       this.tell(
         name === "yolo"
-          ? "/yolo no se puede activar desde el editor. Si quieres que no pregunte nada, añade --yolo a los argumentos de vipcode en la configuración del editor."
-          : `/${name} es de la terminal: abre vipcode en esta carpeta para usarlo.`,
+          ? t("/yolo no se puede activar desde el editor. Si quieres que no pregunte nada, añade --yolo a los argumentos de vipcode en la configuración del editor.")
+          : t`/${name} es de la terminal: abre vipcode en esta carpeta para usarlo.`,
       );
       return undefined;
     }
     if (name === "compact") {
       // Directamente, para poder cancelarlo
       await app.agent.compact(signal);
-      this.tell("Conversación resumida: el modelo sigue con un resumen de lo anterior.");
+      this.tell(t("Conversación resumida: el modelo sigue con un resumen de lo anterior."));
       return undefined;
     }
     const plain = (line: string) => this.tell(`${line}\n\n`);
@@ -762,10 +768,10 @@ export class AcpSession {
 
 function unlessAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
-    return Promise.reject(new Error("cancelado"));
+    return Promise.reject(new Error(t("cancelado")));
   }
   return new Promise((resolve, reject) => {
-    const onAbort = () => reject(new Error("cancelado"));
+    const onAbort = () => reject(new Error(t("cancelado")));
     signal.addEventListener("abort", onAbort, { once: true });
     work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   });

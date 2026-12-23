@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Config } from "./config.js";
 import { parseFrontmatter } from "./frontmatter.js";
+import { t } from "./i18n.js";
 import { GLOBAL_SKILLS_DIR, isInside, realInside } from "./paths.js";
 import { findProgram } from "./shell.js";
 import { type Tool, truncate } from "./tools-base.js";
@@ -196,7 +197,7 @@ export function skillContent(skill: SkillDefinition): string {
   let extra = "";
   const files = skillFiles(skill.dir);
   if (files.length > 0) {
-    extra = `\n\nFicheros de la skill (en ${skill.dir}):\n${files.map((file) => `- ${file}`).join("\n")}\nLéelos con la herramienta skill (name: "${skill.name}", file: "ruta") y ejecuta sus scripts con bash usando la ruta completa.`;
+    extra = t`\n\nFicheros de la skill (en ${skill.dir}):\n${files.map((file) => `- ${file}`).join("\n")}\nLéelos con la herramienta skill (name: "${skill.name}", file: "ruta") y ejecuta sus scripts con bash usando la ruta completa.`;
   }
   return `<skill name="${skill.name}" dir="${skill.dir}">\n${truncate(skill.body, MAX_BODY)}\n</skill>${extra}`;
 }
@@ -210,22 +211,22 @@ export function readSkillFile(skill: SkillDefinition, file: string): string {
     real = fs.realpathSync(abs);
     base = fs.realpathSync(skill.dir);
   } catch {
-    return `Error: la skill ${skill.name} no tiene el fichero ${file}.`;
+    return t`Error: la skill ${skill.name} no tiene el fichero ${file}.`;
   }
   if (real !== base && !real.startsWith(base + path.sep)) {
-    return `Error: ${file} está fuera de la carpeta de la skill.`;
+    return t`Error: ${file} está fuera de la carpeta de la skill.`;
   }
   const stat = fs.statSync(real);
   if (stat.isDirectory()) {
     const entries = safeReaddir(real).map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name));
-    return `Contenido de ${file}:\n${entries.join("\n") || "(vacía)"}`;
+    return t`Contenido de ${file}:\n${entries.join("\n") || t("(vacía)")}`;
   }
   if (stat.size > MAX_FILE_BYTES) {
-    return `${file} ocupa más de 20 MB: no se lee entero. Úsalo desde bash con la ruta ${real}.`;
+    return t`${file} ocupa más de 20 MB: no se lee entero. Úsalo desde bash con la ruta ${real}.`;
   }
   const buffer = fs.readFileSync(real);
   if (buffer.subarray(0, 8000).includes(0)) {
-    return `${file} es un fichero binario (${buffer.length} bytes): úsalo desde bash con la ruta ${real}.`;
+    return t`${file} es un fichero binario (${buffer.length} bytes): úsalo desde bash con la ruta ${real}.`;
   }
   return `<fichero skill="${skill.name}" ruta="${file}">\n${truncate(buffer.toString("utf8"), MAX_BODY)}\n</fichero>`;
 }
@@ -270,7 +271,7 @@ export function skillList(skills: SkillDefinition[]): string {
     }
     names.push(`- ${skill.name}`);
   }
-  return names.length < skills.length ? `${names.join("\n")}\n(y ${skills.length - names.length} más: /skills las enseña todas)` : names.join("\n");
+  return names.length < skills.length ? t`${names.join("\n")}\n(y ${skills.length - names.length} más: /skills las enseña todas)` : names.join("\n");
 }
 
 // Herramienta para que el agente cargue una skill cuando la tarea encaja con su descripción
@@ -278,12 +279,12 @@ export function skillTool(skills: SkillDefinition[]): Tool {
   const listed = skills.filter((skill) => skill.modelInvocable);
   return {
     name: "skill",
-    description: `Carga una skill: instrucciones y recursos para un tipo de tarea concreto. Si la tarea encaja con la descripción de alguna, cárgala antes de empezar y sigue sus instrucciones. Con "file" lees uno de sus ficheros (por ejemplo references/guia.md).\nSkills disponibles:\n${skillList(listed)}`,
+    description: t`Carga una skill: instrucciones y recursos para un tipo de tarea concreto. Si la tarea encaja con la descripción de alguna, cárgala antes de empezar y sigue sus instrucciones. Con "file" lees uno de sus ficheros (por ejemplo references/guia.md).\nSkills disponibles:\n${skillList(listed)}`,
     parameters: {
       type: "object",
       properties: {
-        name: { type: "string", description: "Nombre de la skill" },
-        file: { type: "string", description: "Opcional: fichero de la skill que quieres leer, relativo a su carpeta" },
+        name: { type: "string", description: t("Nombre de la skill") },
+        file: { type: "string", description: t("Opcional: fichero de la skill que quieres leer, relativo a su carpeta") },
       },
       required: ["name"],
     },
@@ -293,7 +294,7 @@ export function skillTool(skills: SkillDefinition[]): Tool {
       const wanted = normalizeSkillName(String(args.name || ""));
       const skill = skills.find((item) => item.name === wanted);
       if (!skill) {
-        return `Error: no hay ninguna skill llamada «${args.name}». Disponibles: ${truncate(listed.map((item) => item.name).join(", "), LISTED_TOTAL) || "ninguna"}.`;
+        return t`Error: no hay ninguna skill llamada «${args.name}». Disponibles: ${truncate(listed.map((item) => item.name).join(", "), LISTED_TOTAL) || t("ninguna")}.`;
       }
       if (args.file) {
         return readSkillFile(skill, String(args.file));
@@ -362,11 +363,11 @@ export function installSkills(source: string, root: string, options: { project?:
     if (!fs.existsSync(base)) {
       const git = parseGitSource(source);
       if (!git) {
-        throw new Error(`No encuentro ${source}: pon la ruta de una carpeta con SKILL.md o la dirección de un repositorio git.`);
+        throw new Error(t`No encuentro ${source}: pon la ruta de una carpeta con SKILL.md o la dirección de un repositorio git.`);
       }
       // La carpeta del enlace no puede salir del repositorio descargado (…/tree/main/../../otra)
       if (git.subdir && git.subdir.split(/[\\/]/).includes("..")) {
-        throw new Error(`La carpeta ${git.subdir} sale del repositorio.`);
+        throw new Error(t`La carpeta ${git.subdir} sale del repositorio.`);
       }
       temp = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-skill-"));
       // Con «--» un origen que empiece por - no se toma como una opción de git (por ejemplo --upload-pack)
@@ -374,16 +375,16 @@ export function installSkills(source: string, root: string, options: { project?:
       // git por su ruta completa: nunca un git.exe que haya en la carpeta del proyecto
       const clone = spawnSync(findProgram("git") || "git", args, { encoding: "utf8", timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
       if (clone.error || clone.status !== 0) {
-        throw new Error(`No he podido descargar ${git.url}: ${(clone.stderr || clone.error?.message || "").trim().split("\n").pop()}`);
+        throw new Error(t`No he podido descargar ${git.url}: ${(clone.stderr || clone.error?.message || "").trim().split("\n").pop()}`);
       }
       base = git.subdir ? path.join(temp, git.subdir) : temp;
       if (!fs.existsSync(base)) {
-        throw new Error(`El repositorio no tiene la carpeta ${git.subdir}.`);
+        throw new Error(t`El repositorio no tiene la carpeta ${git.subdir}.`);
       }
     }
     const folders = findSkillFolders(base);
     if (folders.length === 0) {
-      throw new Error(`No hay ninguna skill (carpeta con SKILL.md) en ${source}.`);
+      throw new Error(t`No hay ninguna skill (carpeta con SKILL.md) en ${source}.`);
     }
     const target = installDir(root, Boolean(options.project));
     fs.mkdirSync(target, { recursive: true });
@@ -395,7 +396,7 @@ export function installSkills(source: string, root: string, options: { project?:
       const dest = path.join(target, skill.name);
       if (fs.existsSync(dest)) {
         if (!options.force) {
-          result.skipped.push({ name: skill.name, reason: "ya existe (usa --force para sustituirla)" });
+          result.skipped.push({ name: skill.name, reason: t("ya existe (usa --force para sustituirla)") });
           continue;
         }
         fs.rmSync(dest, { recursive: true, force: true });
@@ -415,17 +416,17 @@ export function installSkills(source: string, root: string, options: { project?:
 export function createSkill(name: string, root: string, project: boolean): string {
   const clean = normalizeSkillName(name);
   if (!clean) {
-    throw new Error("El nombre solo puede tener letras, números y guiones.");
+    throw new Error(t("El nombre solo puede tener letras, números y guiones."));
   }
   const dir = path.join(installDir(root, project), clean);
   if (fs.existsSync(dir)) {
-    throw new Error(`Ya existe ${tildify(dir)}.`);
+    throw new Error(t`Ya existe ${tildify(dir)}.`);
   }
   fs.mkdirSync(dir, { recursive: true });
   const title = clean.replace(/-/g, " ").replace(/^./, (letter) => letter.toUpperCase());
   fs.writeFileSync(
     path.join(dir, "SKILL.md"),
-    `---
+    t`---
 name: ${clean}
 description: Explica en una o dos frases qué hace esta skill y cuándo usarla (por ejemplo «Úsala cuando el usuario pida…»). Con esta frase decide el agente si la carga.
 ---
@@ -464,7 +465,7 @@ export function removeSkill(name: string, root: string, config: Config): string 
   }
   const elsewhere = loadSkills(root, config).find((item) => item.name === clean);
   if (elsewhere) {
-    throw new Error(`La skill ${clean} está en ${elsewhere.where}, que no es de vipcode: bórrala desde allí o añádela a "skills.disabled" en la configuración.`);
+    throw new Error(t`La skill ${clean} está en ${elsewhere.where}, que no es de vipcode: bórrala desde allí o añádela a "skills.disabled" en la configuración.`);
   }
-  throw new Error(`No hay ninguna skill llamada ${clean}.`);
+  throw new Error(t`No hay ninguna skill llamada ${clean}.`);
 }

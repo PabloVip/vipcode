@@ -6,6 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { removeTemp } from "../../scripts/temporales.mjs";
 
+// Las pruebas comprueban los textos en español, y los ordenadores de CI están en inglés
+process.env.VIPCODE_LANG ??= "es";
+
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const CLI = path.join(ROOT, "dist", "index.js");
 
@@ -226,7 +229,7 @@ export function provider(name, url, models, extra = {}) {
 const WINDOWS_ENV = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"];
 // Tampoco se descarga la lista de modelos retirados de GitHub: las pruebas nunca salen a internet
 export function systemEnv(home) {
-  const env = { PATH: process.env.PATH, HOME: home, VIPCODE_REMOTE_CATALOG_URL: "off" };
+  const env = { PATH: process.env.PATH, HOME: home, VIPCODE_REMOTE_CATALOG_URL: "off", VIPCODE_LANG: "es" };
   if (process.platform === "win32") {
     for (const name of WINDOWS_ENV) {
       if (process.env[name] !== undefined) {

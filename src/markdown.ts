@@ -5,6 +5,7 @@ import { type Token, type Tokens, marked } from "marked";
 import pc from "picocolors";
 import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
+import { t } from "./i18n.js";
 import { stripControl } from "./sanitize.js";
 
 // Colores de resaltado de código por clase de highlight.js
@@ -145,7 +146,7 @@ function inline(tokens: Token[] | undefined): string {
         break;
       }
       case "image":
-        out += faint(`[imagen: ${(token as Tokens.Image).text || (token as Tokens.Image).href}]`);
+        out += faint(t`[imagen: ${(token as Tokens.Image).text || (token as Tokens.Image).href}]`);
         break;
       case "br":
         out += "\n";

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
+import { msg, t } from "./i18n.js";
 import { stripControl } from "./sanitize.js";
 
 // Avisos para cuando no estás mirando la terminal: al terminar una tarea larga y cuando vipcode se queda esperando tu
@@ -16,8 +17,8 @@ export type NotifyStyle = "osc9" | "osc777" | "osc99" | "osc777+bell" | "osc99+b
 export const DEFAULT_NOTIFY_SECONDS = 30;
 
 // Textos fijos de vipcode: nada de lo que escribe el modelo llega a la notificación
-export const NOTICE_DONE = "tarea terminada";
-export const NOTICE_WAITING = "espera tu permiso";
+export const NOTICE_DONE = msg("tarea terminada");
+export const NOTICE_WAITING = msg("espera tu permiso");
 
 // Que la terminal diga cuándo gana o pierde el foco («ESC[I» y «ESC[O»; Ink las descarta, no llegan a la caja)
 export const FOCUS_ON = "\x1b[?1004h";
@@ -193,7 +194,7 @@ export class Notifier {
     if (this.now() - startedAt < after || this.idleMs() < after) {
       return false;
     }
-    return this.send(NOTICE_DONE);
+    return this.send(t(NOTICE_DONE));
   }
 
   // vipcode te pregunta algo: si llevas un rato sin tocar la terminal, se avisa ya; si no, cuando se cumpla ese rato sin
@@ -201,7 +202,7 @@ export class Notifier {
   waiting(): () => void {
     const left = this.options.afterMs - this.idleMs();
     if (left <= 0) {
-      this.send(NOTICE_WAITING);
+      this.send(t(NOTICE_WAITING));
       return () => {};
     }
     // Un temporizador puede saltar un poco antes de lo que marca el reloj, y mientras tanto puedes haber tocado la
@@ -216,7 +217,7 @@ export class Notifier {
         }
         const remaining = this.options.afterMs - this.idleMs();
         if (remaining <= 0) {
-          this.send(NOTICE_WAITING);
+          this.send(t(NOTICE_WAITING));
         } else {
           schedule(remaining);
         }

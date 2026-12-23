@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
 import { listFiles } from "./filelist.js";
+import { t } from "./i18n.js";
 import { isImagePath, toDataUrl } from "./images.js";
 import { isPdf } from "./pdf.js";
 import { protectedIgnore, rel, resolvePath } from "./tools-base.js";
@@ -71,7 +72,7 @@ export function expandMentions(text: string, root: string, readTimes?: Map<strin
   if (blocks.length === 0) {
     return { text, files, images, pdfs };
   }
-  return { text: `${text}\n\nFicheros adjuntos con @ (ya leídos):\n\n${blocks.join("\n\n")}`, files, images, pdfs };
+  return { text: t`${text}\n\nFicheros adjuntos con @ (ya leídos):\n\n${blocks.join("\n\n")}`, files, images, pdfs };
 }
 
 // Lista de ficheros del proyecto para autocompletar @rutas: se recorre en segundo plano y con límites (ver filelist.ts), así

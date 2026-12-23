@@ -4,6 +4,7 @@ import { Box, Text, useAnimation } from "ink";
 import pc from "picocolors";
 import type { ReactNode } from "react";
 import stringWidth from "string-width";
+import { msg, t } from "../i18n.js";
 import { look } from "./theme.js";
 
 // La interfaz «Criaturas»: un monstruito de píxeles hecho al azar (cuerpo, colores, ojos, boca, orejas, brazos y patas)
@@ -82,14 +83,14 @@ const FIRST = ["Zu", "Blo", "Fli", "Gru", "Chi", "Po", "Tri", "Bu", "Nu", "Ro", 
 const MIDDLE = ["mba", "ra", "li", "mo", "ta", "ri", "bo", "nde", "pi"];
 const LAST = ["lo", "lín", "rito", "pón", "chete", "lote", "bú", "ñito", "zón", "ruli", "quín", "dín", "flín", "rrón", "xel", "nzo", "gol", "tín", "mbi", "fín", "fo", "rex"];
 const MESSAGES = [
-  "¡Un {name} salvaje!",
-  "¡Ha salido un {name}!",
-  "{name} te echa una mano",
-  "{name} vigila los tests",
-  "{name} quiere más código",
-  "{name} te saluda",
-  "{name} busca bugs",
-  "{name} aplaude",
+  msg("¡Un {name} salvaje!"),
+  msg("¡Ha salido un {name}!"),
+  msg("{name} te echa una mano"),
+  msg("{name} vigila los tests"),
+  msg("{name} quiere más código"),
+  msg("{name} te saluda"),
+  msg("{name} busca bugs"),
+  msg("{name} aplaude"),
 ];
 
 const WHITE = "#ffffff";
@@ -324,7 +325,7 @@ export function makeCreature(seed = Math.floor(Math.random() * 4294967296)): Cre
   }
 
   const name = pick(FIRST) + (chance(0.35) ? pick(MIDDLE) : "") + pick(LAST);
-  const message = rare ? `¡Un ${name} dorado! Qué suerte` : pick(MESSAGES).replace("{name}", name);
+  const message = rare ? t`¡Un ${name} dorado! Qué suerte` : t(pick(MESSAGES)).replace("{name}", name);
   return { name, message, color: body, rare, pixels: grid, big: detailed(grid, { body, light, shade, outline }) };
 }
 
@@ -513,7 +514,7 @@ export function CreaturePanel(props: { creature: Creature; busy: boolean; layout
       </Text>
     )),
     <Text key="clic" dimColor>
-      clic: otra
+      {t("clic: otra")}
     </Text>,
   ];
   return (

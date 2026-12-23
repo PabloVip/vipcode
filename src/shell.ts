@@ -4,6 +4,7 @@ import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process"
 import fs from "node:fs";
 import path from "node:path";
 import crossSpawn from "cross-spawn";
+import { t } from "./i18n.js";
 
 // Lanza un programa. En Windows npm instala los programas como .cmd, que spawn no puede lanzar directamente:
 // cross-spawn los lanza a través de cmd.exe con las comillas bien puestas
@@ -125,6 +126,7 @@ export function powershellScript(command: string, hook = false): string {
   // En una cadena de comillas simples solo hay que doblarlas, incluidas las tipográficas, que para PowerShell son lo mismo.
   // No va en base64 porque se codifica otra vez al mandarlo, y Windows no admite más de 32.767 caracteres
   const source = command.replace(/['\u2018\u2019\u201a\u201b]/g, (quote) => quote + quote);
+  // Los textos van entre comillas de PowerShell: sus traducciones no pueden llevar comillas
   return [
     "$ProgressPreference = 'SilentlyContinue'",
     "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
@@ -136,8 +138,8 @@ export function powershellScript(command: string, hook = false): string {
     "$vipcodeErrors = $null",
     "$vipcodeAst = [System.Management.Automation.Language.Parser]::ParseInput($vipcodeSource, [ref]$vipcodeTokens, [ref]$vipcodeErrors)",
     "if ($vipcodeErrors) {",
-    "  foreach ($vipcodeError in $vipcodeErrors) { [Console]::Out.WriteLine(\"Error de sintaxis de PowerShell (línea $($vipcodeError.Extent.StartLineNumber)): $($vipcodeError.Message)\") }",
-    "  if ($PSVersionTable.PSVersion.Major -lt 7 -and $vipcodeSource -match '&&|\\|\\|') { [Console]::Out.WriteLine('Pista: esto es Windows PowerShell 5.1, que no tiene && ni ||. Separa los comandos con ; o usa: comando1; if ($?) { comando2 }') }",
+    `  foreach ($vipcodeError in $vipcodeErrors) { [Console]::Out.WriteLine("${t("Error de sintaxis de PowerShell (línea")} $($vipcodeError.Extent.StartLineNumber)): $($vipcodeError.Message)") }`,
+    `  if ($PSVersionTable.PSVersion.Major -lt 7 -and $vipcodeSource -match '&&|\\|\\|') { [Console]::Out.WriteLine('${t("Pista: esto es Windows PowerShell 5.1, que no tiene && ni ||. Separa los comandos con ; o usa: comando1; if ($?) { comando2 }")}') }`,
     "  exit 1",
     "}",
     "$global:vipcodeOk = $true",

@@ -6,6 +6,7 @@ import { readAuth, resolveCredentials } from "./auth.js";
 import { hasSecurity, localChangelog, sectionsBetween } from "./changelog.js";
 import { isAnonymous } from "./config.js";
 import { gitAdvice } from "./doctor.js";
+import { t } from "./i18n.js";
 import { VERSION } from "./meta.js";
 import { NOTICES_PATH, ensureHomeDir } from "./paths.js";
 import { commandShell, findProgram } from "./shell.js";
@@ -25,12 +26,13 @@ export function needsPrivacyNotice(app: App): boolean {
   }
 }
 
-export function privacyNotice(app: App): string {
+// «how»: cómo se conecta una cuenta desde donde se lee el aviso (en un editor no hay /connect)
+export function privacyNotice(app: App, how = t("con /connect")): string {
   const names = [...new Set(app.router.slots.filter((slot) => slot.anonymous).map((slot) => (slot.provider.label || slot.provider.name).replace(/ \(sin clave\)$/, "")))];
   return [
-    `Para que puedas empezar ya mismo, vipcode usa IAs gratuitas que no piden registro (${names.join(", ")}).`,
-    "Como son gratis, pueden guardar lo que les escribes para mejorar sus modelos, así que mejor no compartas contraseñas, claves ni datos privados.",
-    "Cuando quieras, conecta una cuenta gratuita con /connect y tendrás más mensajes y más modelos.",
+    t`Para que puedas empezar ya mismo, vipcode usa IAs gratuitas que no piden registro (${names.join(", ")}).`,
+    t("Como son gratis, pueden guardar lo que les escribes para mejorar sus modelos, así que mejor no compartas contraseñas, claves ni datos privados."),
+    t`Cuando quieras, conecta una cuenta gratuita ${how} y tendrás más mensajes y más modelos.`,
   ].join("\n");
 }
 
@@ -122,5 +124,5 @@ export function onlyAnonymous(app: App): boolean {
 
 export function anonymousNotice(app: App): string {
   const names = [...new Set(app.router.slots.map((slot) => (slot.provider.label || slot.provider.name).replace(/ \(sin clave\)/, "")))];
-  return `Estás usando IAs gratuitas sin registro (${names.join(", ")}). Consejo: conecta una cuenta gratuita con /connect para tener más mensajes y más modelos (y recuerda no compartir datos privados).`;
+  return t`Estás usando IAs gratuitas sin registro (${names.join(", ")}). Consejo: conecta una cuenta gratuita con /connect para tener más mensajes y más modelos (y recuerda no compartir datos privados).`;
 }

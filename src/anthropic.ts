@@ -9,6 +9,7 @@ import type { ChatCompletionMessageParam, ChatCompletionMessageToolCall, ChatCom
 import type { ModelConfig } from "./config.js";
 import type { CostUsage } from "./cost.js";
 import { debugLog } from "./debug.js";
+import { msg, t } from "./i18n.js";
 
 type Block = Record<string, any>;
 interface ClaudeMessage {
@@ -182,7 +183,7 @@ export function toClaude(messages: ChatCompletionMessageParam[]): { system: stri
       push("user", partsOf(message.content));
     } else if (message.role === "tool") {
       const parts = partsOf(message.content);
-      push("user", [{ type: "tool_result", tool_use_id: ids.get(message.tool_call_id) ?? String(message.tool_call_id || ""), content: parts.length > 0 ? parts : "(sin salida)" }]);
+      push("user", [{ type: "tool_result", tool_use_id: ids.get(message.tool_call_id) ?? String(message.tool_call_id || ""), content: parts.length > 0 ? parts : t("(sin salida)") }]);
     } else if (message.role === "assistant") {
       push("assistant", assistantBlocks(message, ids));
     }
@@ -215,7 +216,7 @@ function pairToolResults(messages: ClaudeMessage[]): ClaudeMessage[] {
         }
       }
       const answered = ids.map(
-        (id) => results.find((block) => block.tool_use_id === id) || { type: "tool_result", tool_use_id: id, content: "(sin resultado: se interrumpió)", is_error: true },
+        (id) => results.find((block) => block.tool_use_id === id) || { type: "tool_result", tool_use_id: id, content: t("(sin resultado: se interrumpió)"), is_error: true },
       );
       // Los resultados van primero y el texto detrás
       out.push({ role: "user", content: [...answered, ...rest.map(looseResult)] });
@@ -233,10 +234,10 @@ function pairToolResults(messages: ClaudeMessage[]): ClaudeMessage[] {
     }
   }
   if (out.length === 0 || out[0].role !== "user") {
-    out.unshift({ role: "user", content: [{ type: "text", text: "(continuación de una conversación anterior)" }] });
+    out.unshift({ role: "user", content: [{ type: "text", text: t("(continuación de una conversación anterior)") }] });
   }
   if (out[out.length - 1].role !== "user") {
-    out.push({ role: "user", content: [{ type: "text", text: "Continúa." }] });
+    out.push({ role: "user", content: [{ type: "text", text: t("Continúa.") }] });
   }
   return out;
 }
@@ -246,7 +247,7 @@ function looseResult(block: Block): Block {
     return block;
   }
   const text = typeof block.content === "string" ? block.content : textOf(block.content);
-  return { type: "text", text: `Resultado de una herramienta:\n${text || "(sin salida)"}` };
+  return { type: "text", text: t`Resultado de una herramienta:\n${text || t("(sin salida)")}` };
 }
 
 export function toClaudeTools(tools: ChatCompletionTool[] = []): Block[] {
@@ -348,18 +349,18 @@ function adjust(err: unknown, options: ClaudeOptions): ClaudeOptions | null {
 
 // Claude ha rechazado contestar por sus filtros de seguridad (y tampoco lo ha hecho el relevo, si lo tenía)
 const REFUSALS: Record<string, string> = {
-  cyber: "ciberseguridad",
-  cryptanalysis: "criptoanálisis",
-  bio: "biología",
-  frontier_llm: "desarrollo de modelos de IA",
-  reasoning_extraction: "le pide que escriba su razonamiento interno",
-  general_harms: "contenido que puede hacer daño",
+  cyber: msg("ciberseguridad"),
+  cryptanalysis: msg("criptoanálisis"),
+  bio: msg("biología"),
+  frontier_llm: msg("desarrollo de modelos de IA"),
+  reasoning_extraction: msg("le pide que escriba su razonamiento interno"),
+  general_harms: msg("contenido que puede hacer daño"),
 };
 
 export class ClaudeRefusal extends Error {
   constructor(category: unknown) {
-    const why = typeof category === "string" ? REFUSALS[category] || category : "";
-    super(`Claude no ha querido contestar por sus filtros de seguridad${why ? ` (${why})` : ""}. También saltan con trabajo normal: prueba a explicar para qué es`);
+    const why = typeof category === "string" ? t(REFUSALS[category] || category) : "";
+    super(t`Claude no ha querido contestar por sus filtros de seguridad${why ? ` (${why})` : ""}. También saltan con trabajo normal: prueba a explicar para qué es`);
   }
 }
 
@@ -378,7 +379,7 @@ export function claudeProblem(err: unknown, now = Date.now()): { kind: "unsuppor
       kind: "unsupported",
       retryAfterMs: 0,
       detail:
-        "este modelo solo funciona si Anthropic guarda 30 días lo que envías, y tu organización lo tiene quitado. Actívalo en platform.claude.com/data-controls/retention y escribe /reset-limits, o usa claude-opus-5-5, que no lo exige",
+        t("este modelo solo funciona si Anthropic guarda 30 días lo que envías, y tu organización lo tiene quitado. Actívalo en platform.claude.com/data-controls/retention y escribe /reset-limits, o usa claude-opus-5-5, que no lo exige"),
     };
   }
   // El tope de gasto del mes: el que has puesto tú en su consola (400) o el de tu nivel de cuenta (429, sin retry-after)
@@ -388,7 +389,7 @@ export function claudeProblem(err: unknown, now = Date.now()): { kind: "unsuppor
     return {
       kind: "daily",
       retryAfterMs: until > now ? until - now : 24 * 60 * 60 * 1000,
-      detail: "has llegado al tope de gasto del mes de tu cuenta de Anthropic (platform.claude.com/spending/spend-limits)",
+      detail: t("has llegado al tope de gasto del mes de tu cuenta de Anthropic (platform.claude.com/spending/spend-limits)"),
     };
   }
   return null;

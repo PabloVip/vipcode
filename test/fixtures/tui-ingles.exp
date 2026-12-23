@@ -1,0 +1,76 @@
+# La interfaz en inglés: un permiso que no se aprueba con la «s» de español, se aprueba con la «y», y /language es la pasa a
+# español en el momento (lo lanza test/idiomas.test.mjs)
+set timeout 30
+log_user 1
+set cli [lindex $argv 0]
+match_max -d 200000
+
+proc falla {motivo} {
+  puts "\nFALLO: $motivo"
+  exit 1
+}
+
+proc pausa {segundos} {
+  set fin [expr {[clock milliseconds] + int($segundos * 1000)}]
+  while {[clock milliseconds] < $fin} {
+    expect {
+      -timeout 0
+      "@@nunca-sale@@" {}
+      timeout {}
+    }
+    after 20
+  }
+}
+
+spawn -noecho node $cli
+stty rows 40 columns 120 < $spawn_out(slave,name)
+expect {
+  "Type your message" {}
+  timeout { falla "no arranca en inglés" }
+}
+pausa 0.3
+send "write it"
+pausa 0.3
+send "\r"
+expect {
+  "Create one.txt" {}
+  timeout { falla "no pregunta por el fichero" }
+}
+expect {
+  -re {\[y\][^\n]*Yes} {}
+  timeout { falla "la opción de aprobar no enseña su tecla" }
+}
+pausa 0.3
+# La «s» no es ninguna respuesta en inglés: el diálogo sigue ahí y no se ha escrito nada
+send "s"
+pausa 0.7
+if {[file exists one.txt]} {
+  falla "la «s» ha aprobado el cambio"
+}
+send "y"
+expect {
+  "FIN-INGLES" {}
+  timeout { falla "la «y» no lo aprueba" }
+}
+expect {
+  "Type your message" {}
+  timeout { falla "no vuelve a quedar libre" }
+}
+pausa 0.3
+send "/language es"
+pausa 0.3
+send "\r"
+expect {
+  "Escribe tu mensaje" {}
+  timeout { falla "/language no la pasa a español" }
+}
+pausa 0.5
+send "/exit"
+pausa 0.3
+send "\r"
+expect {
+  eof {}
+  timeout { falla "/exit no cierra la interfaz" }
+}
+puts "\nTUI-INGLES-OK"
+exit 0

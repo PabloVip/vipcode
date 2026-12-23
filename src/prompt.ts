@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import fg from "fast-glob";
 import type { AgentDefinition } from "./agents.js";
-import { BUILTIN_COMMANDS } from "./builtin-commands.js";
+import { BUILTIN_COMMANDS, commandName } from "./builtin-commands.js";
+import { language, t } from "./i18n.js";
 import { REPO_URL, VERSION } from "./meta.js";
 import { GLOBAL_INSTRUCTIONS_PATH, realInside } from "./paths.js";
 import { readRegular } from "./readfile.js";
@@ -20,13 +21,13 @@ function projectInstructions(root: string, extra: string[]): string {
   const parts: string[] = [];
   const global = readLimited(GLOBAL_INSTRUCTIONS_PATH);
   if (global.trim() !== "") {
-    parts.push(`# Instrucciones generales del usuario (~/.vipcode/AGENTS.md)\n${global}`);
+    parts.push(t`# Instrucciones generales del usuario (~/.vipcode/AGENTS.md)\n${global}`);
   }
   const names = ["AGENTS.md", "CLAUDE.md", ".vipcode.md"];
   for (const name of names) {
     const file = path.join(root, name);
     if (fs.existsSync(file) && realInside(file, root)) {
-      parts.push(`# Instrucciones del proyecto (${name})\n${readLimited(file)}`);
+      parts.push(t`# Instrucciones del proyecto (${name})\n${readLimited(file)}`);
       break;
     }
   }
@@ -44,7 +45,7 @@ function projectInstructions(root: string, extra: string[]): string {
         continue;
       }
       seen.add(file);
-      parts.push(`# Instrucciones (${path.relative(root, file).split(path.sep).join("/")})\n${readLimited(file, 8000)}`);
+      parts.push(t`# Instrucciones (${path.relative(root, file).split(path.sep).join("/")})\n${readLimited(file, 8000)}`);
     }
   }
   if (parts.length === 0) {
@@ -114,7 +115,8 @@ function topLevel(root: string): string {
 // Lo que el modelo tiene que saber de vipcode para no ir a buscarlo por el disco ni inventárselo: qué es, qué comandos
 // tiene la interfaz (los escribe la persona, no el modelo) y qué agentes hay
 function aboutVipcode(agentNames: string[]): string {
-  const commands = BUILTIN_COMMANDS.map((command) => `/${command.name}${command.args ? ` ${command.args}` : ""}`).join(", ");
+  // /idioma, solo en inglés: con vipcode ya en español nadie pregunta cómo ponerlo, y esto se paga en cada petición
+  const commands = BUILTIN_COMMANDS.filter((command) => command.name !== "idioma" || language() === "en").map((command) => `/${commandName(command)}${command.args ? ` ${t(command.args)}` : ""}`).join(", ");
   return `About yourself: you are vipcode ${VERSION} (${REPO_URL}), a terminal coding agent that routes each request to free cloud AI models and jumps to another provider when one runs out; the model answering may change between steps. The user types these slash commands in the vipcode interface (you cannot run them): ${commands}. \`vipcode -c\` continues the last session of the folder. Agents: ${agentNames.join(", ")}. If the user asks about vipcode itself, answer from this; never search the disk or the user's folders to learn about vipcode.`;
 }
 
@@ -154,7 +156,7 @@ export function systemPrompt(root: string, options: PromptOptions): string {
     rules.push(
       scriptRule(),
       "Every bash call starts again in the working directory: a cd in one call does not carry over to the next. Use the workdir argument (a folder relative to the project) instead of cd.",
-      "Nunca ejecutes servidores de desarrollo ni comandos en modo watch; para comprobar que compila usa el build. No crees carpetas con mkdir: write_file ya crea las carpetas padre. Usa siempre rutas relativas con /.",
+      t("Nunca ejecutes servidores de desarrollo ni comandos en modo watch; para comprobar que compila usa el build. No crees carpetas con mkdir: write_file ya crea las carpetas padre. Usa siempre rutas relativas con /."),
     );
   }
   if (has("background")) {
@@ -163,7 +165,7 @@ export function systemPrompt(root: string, options: PromptOptions): string {
   rules.push(
     "Call several tools in one turn when they are independent.",
     "If a tool returns an error, read it and fix your approach instead of repeating the same call. If the same thing fails twice, change strategy (for example, read the file again and rewrite it whole with write_file) or tell the user what blocks you.",
-    "Never end your reply announcing what you are about to do (\"Voy a…\", \"Ahora…\"): either do it now with tools, or stop and say clearly what is done and what is left.",
+    `Never end your reply announcing what you are about to do (${language() === "en" ? '"I\'ll…", "Now…"' : '"Voy a…", "Ahora…"'}): either do it now with tools, or stop and say clearly what is done and what is left.`,
   );
   if (has("todowrite")) {
     rules.push(
@@ -186,7 +188,7 @@ export function systemPrompt(root: string, options: PromptOptions): string {
   rules.push(
     "Files the user attaches with @path come inside <fichero> or <carpeta> tags in their message; they are already read.",
     "When you finish, reply with a short summary of what you changed. Do not paste whole files back.",
-    "Reply in the same language the user writes in (usually Spanish). Be concise; use Markdown only when it helps.",
+    `Reply in the same language the user writes in (usually ${language() === "en" ? "English" : "Spanish"}). Be concise; use Markdown only when it helps.`,
   );
 
   let agentText = "";

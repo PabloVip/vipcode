@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { locale, t } from "./i18n.js";
 
 // Cuánto se deja descansar a un modelo: qué límite es según lo que dice el proveedor que falta, hasta dónde se le cree y
 // cuánto se aparta a uno que falla una y otra vez
@@ -92,22 +93,22 @@ function endsMonth(time: number): boolean {
 // habla el mensaje del proveedor, si lo dice (a uno diario le puede faltar un minuto)
 export function limitName(ms: number, said?: "hour" | "day" | "month", now = Date.now()): string {
   if (said === "month" || (ms > DAY_LIMIT_MS && endsMonth(now + ms))) {
-    return "límite mensual agotado";
+    return t("límite mensual agotado");
   }
   if (ms > DAY_LIMIT_MS) {
-    return "límite de varios días";
+    return t("límite de varios días");
   }
   if (said === "day") {
-    return "límite diario agotado";
+    return t("límite diario agotado");
   }
   if (ms > HOUR_LIMIT_MS) {
-    return "límite diario";
+    return t("límite diario");
   }
   if (ms > MINUTE_LIMIT_MS || said === "hour") {
-    return "límite por hora";
+    return t("límite por hora");
   }
   // Sin decir cuánto falta no se sabe de cuándo es
-  return ms > 0 ? "límite por minuto" : "límite de peticiones";
+  return ms > 0 ? t("límite por minuto") : t("límite de peticiones");
 }
 
 // Cuánto se le deja en pausa si dice que vuelve dentro de «ms». Hasta una hora se le cree. Más, si no dice que sea un límite
@@ -142,18 +143,18 @@ export function waitText(ms: number): string {
     const rest = minutes % 60;
     return `${Math.floor(minutes / 60)} h${rest > 0 ? ` ${rest} min` : ""}`;
   }
-  return `${Math.round(ms / DAY_MS)} días`;
+  return t`${Math.round(ms / DAY_MS)} días`;
 }
 
 // Cuándo es: «a las 18:30», «mañana a las 9:05» o, más lejos, «el 2 de enero»
 export function whenText(time: number, now = Date.now()): string {
   const date = new Date(time);
-  const hour = date.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  const hour = date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
   if (date.toDateString() === new Date(now).toDateString()) {
-    return `a las ${hour}`;
+    return t`a las ${hour}`;
   }
   if (date.toDateString() === new Date(now + DAY_MS).toDateString()) {
-    return `mañana a las ${hour}`;
+    return t`mañana a las ${hour}`;
   }
-  return `el ${date.toLocaleDateString("es-ES", { day: "numeric", month: "long" })}`;
+  return t`el ${date.toLocaleDateString(locale(), { day: "numeric", month: "long" })}`;
 }

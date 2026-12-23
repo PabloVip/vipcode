@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
 import path from "node:path";
+import { isText, t } from "./i18n.js";
 import { isInside, protectedDirs } from "./paths.js";
 import type { Permission, PermissionReply, PermissionRequest } from "./permissions.js";
 
@@ -60,7 +61,7 @@ export function truncate(text: string, max = MAX_OUTPUT): string {
     return text;
   }
   const half = Math.floor(max / 2);
-  return `${text.slice(0, half)}\n\n[… ${text.length - max} caracteres omitidos …]\n\n${text.slice(-half)}`;
+  return t`${text.slice(0, half)}\n\n[… ${text.length - max} caracteres omitidos …]\n\n${text.slice(-half)}`;
 }
 
 // Ruta real siguiendo los enlaces simbólicos, aunque el destino (o parte de él) todavía no exista.
@@ -98,24 +99,24 @@ export function resolvePath(root: string, p: string | undefined, options: { writ
     // Los modelos pequeños piden «/» creyendo que es la carpeta del proyecto: se les dice cómo es, para que lo corrijan
     let hint = "";
     if (path.isAbsolute(input)) {
-      hint = ". Usa rutas relativas al proyecto: «.» es la carpeta del proyecto";
+      hint = t(". Usa rutas relativas al proyecto: «.» es la carpeta del proyecto");
     }
-    throw new Error(`La ruta ${p} está fuera del proyecto (${root})${hint}`);
+    throw new Error(t`La ruta ${p} está fuera del proyecto (${root})${hint}`);
   }
   // Un enlace simbólico dentro del proyecto tampoco puede llevar fuera (por ejemplo a ~/.ssh o a tus claves)
   const real = realPathOf(abs);
   const realRoot = realPathOf(root);
   if (!isInside(real, realRoot)) {
-    throw new Error(`La ruta ${p} es un enlace que lleva fuera del proyecto (${real})`);
+    throw new Error(t`La ruta ${p} es un enlace que lleva fuera del proyecto (${real})`);
   }
   // vipcode no puede tocarse a sí mismo: ni sus datos (claves, configuración) ni, para escribir, su instalación
   for (const { dir, read } of protectedDirs()) {
     const realDir = realPathOf(dir);
     if ((read || options.write) && isInside(real, realDir)) {
       if (read) {
-        throw new Error(`La ruta ${p} está en la carpeta de datos de vipcode (${dir}), que guarda tus claves y tu configuración: no se puede leer ni cambiar desde aquí.`);
+        throw new Error(t`La ruta ${p} está en la carpeta de datos de vipcode (${dir}), que guarda tus claves y tu configuración: no se puede leer ni cambiar desde aquí.`);
       }
-      throw new Error(`La ruta ${p} es parte de la instalación de vipcode (${dir}): vipcode no puede modificarse a sí mismo.`);
+      throw new Error(t`La ruta ${p} es parte de la instalación de vipcode (${dir}): vipcode no puede modificarse a sí mismo.`);
     }
   }
   return abs;
@@ -143,11 +144,16 @@ export function rel(root: string, abs: string): string {
   return r.split(path.sep).join("/");
 }
 
+// El resultado de una herramienta a la que le has dicho que no (sin mirar el texto a mano: cambia con el idioma)
+export function wasRejected(output: string): boolean {
+  return isText(output, "El usuario ha rechazado");
+}
+
 export function rejected(reply: PermissionReply, what: string): string {
   if (reply.feedback) {
-    return `El usuario ha rechazado ${what}. Motivo: ${reply.feedback}`;
+    return t`El usuario ha rechazado ${what}. Motivo: ${reply.feedback}`;
   }
-  return `El usuario ha rechazado ${what}.`;
+  return t`El usuario ha rechazado ${what}.`;
 }
 
 // Los modelos flojos mandan a veces los booleanos como texto, y «"false"» no puede contar como verdadero
