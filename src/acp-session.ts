@@ -22,6 +22,7 @@ import { BUILTIN_COMMANDS } from "./builtin-commands.js";
 import { type McpServerConfig, configNotices } from "./config.js";
 import { type JsonRpcPeer, RPC, RpcError } from "./jsonrpc.js";
 import { type PermissionReply, type PermissionRequest, SessionGrants, suggestPattern, touchesGitInternals, touchesVipcode, touchesVipcodeConfig } from "./permissions.js";
+import { refreshRetired } from "./remote-catalog.js";
 import { showControl, showLine, stripControl } from "./sanitize.js";
 import { inScope } from "./scope.js";
 import type { Session } from "./session.js";
@@ -174,8 +175,24 @@ export class AcpSession {
         }
       }
       this.sync();
+      this.skipRetired();
     });
     return this.starting;
+  }
+
+  // Como al abrir vipcode en la terminal: una vez al día, sin esperarla, la lista de modelos que ya no existen
+  private skipRetired() {
+    const { app } = this;
+    if (app.config.remoteCatalog !== false) {
+      void refreshRetired(app.config)
+        .then((changed) => {
+          if (changed && !this.closed) {
+            app.reloadProviders();
+            this.sync();
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   // ---------------------------------------------------------------- lo que se le cuenta al editor
@@ -395,7 +412,7 @@ export class AcpSession {
     ];
     const seen = new Set<string>();
     const availableCommands = list
-      .filter((command) => !seen.has(command.name) && seen.add(command.name))
+      .filter((command) => !TERMINAL_COMMANDS.has(command.name) && !seen.has(command.name) && seen.add(command.name))
       .map((command) => ({ name: command.name, description: showLine(command.description).slice(0, 300), ...(command.hint ? { input: { hint: command.hint } } : {}) }));
     const text = JSON.stringify(availableCommands);
     if (text !== this.sent.commands) {
@@ -461,12 +478,16 @@ export class AcpSession {
   // Pregunta algo en el editor. null si no hay respuesta (no contesta, se cancela, se cierra) o si contesta algo que no se le
   // ha ofrecido: nunca vale como un sí
   private async choose(toolCall: Json, choices: Choice[]): Promise<string | null> {
+    // Fuera de un mensaje no hay quien espere la pregunta (algo que llega tarde, ya cancelado)
+    if (!this.signal) {
+      return null;
+    }
     let answer: unknown;
     try {
       answer = await this.peer.request(
         "session/request_permission",
         { sessionId: this.id, toolCall, options: choices.map((choice) => ({ optionId: choice.id, name: choice.name, kind: choice.kind })) },
-        { signal: this.signal ?? undefined, timeoutMs: ANSWER_MS },
+        { signal: this.signal, timeoutMs: ANSWER_MS },
       );
     } catch (err) {
       console.error(`permiso sin respuesta: ${(err as Error).message}`);
@@ -694,8 +715,8 @@ export class AcpSession {
   private async command(text: string, signal: AbortSignal) {
     const { app } = this;
     const name = text.slice(1).split(/\s/)[0];
-    const own = app.commands.some((command) => command.name === name);
-    if (!own && TERMINAL_COMMANDS.has(name)) {
+    // Como en la terminal, los de vipcode van antes que uno tuyo (o del proyecto) que se llame igual
+    if (TERMINAL_COMMANDS.has(name)) {
       this.tell(
         name === "yolo"
           ? "/yolo no se puede activar desde el editor. Si quieres que no pregunte nada, añade --yolo a los argumentos de vipcode en la configuración del editor."
@@ -703,7 +724,7 @@ export class AcpSession {
       );
       return undefined;
     }
-    if (!own && name === "compact") {
+    if (name === "compact") {
       // Directamente, para poder cancelarlo
       await app.agent.compact(signal);
       this.tell("Conversación resumida: el modelo sigue con un resumen de lo anterior.");

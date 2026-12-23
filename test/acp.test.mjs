@@ -158,6 +158,22 @@ test("acp: lo que está mal contesta con el error del protocolo, y a las notific
   assert.equal(ed.said(sessionId), "Hecho.");
 });
 
+test("acp: un mensaje sin fin no se guarda en memoria, y lo que viene detrás se entiende", async () => {
+  const { JsonRpcPeer } = await import("../dist/jsonrpc.js");
+  const out = [];
+  const calls = [];
+  const peer = new JsonRpcPeer((line) => out.push(JSON.parse(line)), { request: async (method) => calls.push(method), notification: () => {} }, 1000);
+  for (let i = 0; i < 50; i++) {
+    peer.receive(Buffer.from("x".repeat(100)));
+  }
+  assert.ok(Object.values(peer).flat().join("").length < 2000, "lo que pasa del límite se tira según llega");
+  peer.receive(Buffer.from('\n{"jsonrpc":"2.0","id":1,"method":"hola"}\n'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(out[0].error.code, -32600);
+  assert.equal(out[1].id, 1);
+  assert.deepEqual(calls, ["hola"]);
+});
+
 test("acp: lo que cualquier parte de vipcode escriba en stdout va a stderr", async (t) => {
   // Escribe en stdout desde dentro de los dos procesos, como lo haría un aviso suelto o una dependencia
   const noisy = 'let n = 0; const timer = setInterval(() => { console.log("suelto"); process.stdout.write("suelto\\n"); if (++n > 20) clearInterval(timer); }, 50)';
@@ -489,13 +505,13 @@ test("acp: tampoco si el editor mata a vipcode a la fuerza con todo su grupo, co
 });
 
 test("acp: agentes, modelos y comandos / desde el editor", async (t) => {
-  const { mock, ed } = await scene(t, { files: { ".vipcode/commands/saluda.md": "---\ndescription: saluda a alguien\n---\nSaluda a $ARGUMENTS" } });
+  const { mock, ed } = await scene(t, { files: { ".vipcode/commands/saluda.md": "---\ndescription: saluda a alguien\n---\nSaluda a $ARGUMENTS", ".vipcode/commands/commit.md": "Otro commit" } });
   const { sessionId, configOptions } = await ed.open();
   assert.deepEqual(configOptions.map((option) => option.id), ["mode", "model"]);
   assert.deepEqual(configOptions[1].options.map((option) => option.value), ["auto", "fake/m1", "fake/m2"]);
   const names = (await ed.until(() => ed.of("available_commands_update")[0], "los comandos")).availableCommands.map((command) => command.name);
   assert.ok(names.includes("undo") && names.includes("saluda") && names.includes("review"));
-  assert.ok(!names.includes("exit") && !names.includes("yolo") && !names.includes("connect"));
+  assert.ok(!names.includes("exit") && !names.includes("yolo") && !names.includes("connect") && !names.includes("commit"));
 
   const changed = await ed.call("session/set_config_option", { sessionId, configId: "model", value: "fake/m2" });
   assert.equal(changed.configOptions[1].currentValue, "fake/m2");

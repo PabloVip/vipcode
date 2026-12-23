@@ -40,7 +40,7 @@ Type what you want to do ("fix the failing test", "add an export button", "expla
 - [Getting started](#getting-started) · [Providers](#providers)
 - [How it picks a model](#how-it-picks-a-model)
 - [Long conversations](#long-conversations)
-- [Usage](#usage): [in the interface](#in-the-interface) · [commands](#commands) · [agents](#agents) · [conversations](#conversations) · [what's left](#whats-left)
+- [Usage](#usage): [in the interface](#in-the-interface) · [commands](#commands) · [agents](#agents) · [conversations](#conversations) · [in your editor](#in-your-editor) · [what's left](#whats-left)
 - [Customize](#customize): [configuration](#configuration) · [hooks](#hooks) · [custom agents and commands](#custom-agents-and-commands) · [skills](#skills) · [project instructions](#project-instructions)
 - [Security and privacy](#security-and-privacy)
 - [FAQ](#faq)
@@ -154,6 +154,7 @@ vipcode -c                   # continue the last conversation in this folder
 vipcode --plan               # start with the planear agent (read-only)
 vipcode run "task"           # do the task without the interface and exit (handy in scripts)
 vipcode run --json "task"    # the same, with JSON output for scripts and CI
+vipcode acp                  # started by your editor (Zed, JetBrains, Neovim…): see “In your editor”
 vipcode limites              # how much of each free plan is left today
 vipcode models               # available models (refresh looks for new free models)
 vipcode doctor               # check that everything works
@@ -235,6 +236,43 @@ You can create your own: see [Custom agents and commands](#custom-agents-and-com
 Every conversation is saved automatically in `~/.vipcode/sessions/`, also as Markdown (`.md`) to read or share it. To go back to one: `vipcode -c` (the last one in this folder), `/sessions` (pick from the list) or `vipcode --resume <id or number>` (also with `vipcode run`). The id and the number are shown by `vipcode sessions`, by `/sessions` and at the end of `vipcode run`; number 1 is the most recent. You see the whole previous conversation and the model picks up where you left off.
 
 Only conversations from the folder you are in can be resumed: one from another folder carries what was done there (paths, half-done tasks, what it read from that project), and continuing it here would do those things in the wrong place. If you try, vipcode tells you which folder it belongs to so you can go there.
+
+### In your editor
+
+`vipcode acp` makes vipcode work inside editors that speak the [Agent Client Protocol](https://agentclientprotocol.com): Zed, the JetBrains IDEs, Neovim and [others](https://agentclientprotocol.com/get-started/clients). You don't type it yourself: the editor starts it. It uses your usual configuration and keys (and works without keys too).
+
+**Zed.** Open the agent settings (`agent: open settings` in the command palette) and, under **External Agents**, choose **Add Agent** → **Add Custom Agent**. Your `settings.json` opens; leave this in it:
+
+```json
+{
+  "agent_servers": {
+    "vipcode": { "type": "custom", "command": "vipcode", "args": ["acp"], "env": {} }
+  }
+}
+```
+
+Then, in the agent panel, start a new thread and pick **vipcode** from the menu.
+
+**JetBrains** (IntelliJ, PyCharm, WebStorm…). In the AI Chat menu, **Add Custom Agent** opens `~/.jetbrains/acp.json`:
+
+```json
+{
+  "agent_servers": {
+    "vipcode": { "command": "vipcode", "args": ["acp"], "env": {} }
+  }
+}
+```
+
+**Neovim and others.** With a compatible plugin (in Neovim, for example, CodeCompanion or avante.nvim), the program is `vipcode` and its argument is `acp`.
+
+If the editor can't find `vipcode`, put its full path in `command` (`which vipcode` tells you); on Windows, if that doesn't work either, use `node` with the path to vipcode's `dist/index.js` before `acp`. After `acp` you can add `--model`, `--agent`, `--plan` or `--yolo`.
+
+- You see the answer as it is written, each tool with its status and each change as a diff. You can cancel, choose agent and model, use the `/` commands that make sense in an editor (`/undo`, `/diff`, `/limites`, your own and your skills) and resume conversations: they are the same ones as in the terminal.
+- **Permissions.** They are asked in the editor, with the same rules as in the terminal. If you don't answer (30 minutes), cancel or close the editor, the answer is no.
+- **Folders with their own configuration.** With your first message it tells you what it would change and asks whether to use it; until you say yes, it isn't used.
+- **MCP servers from the editor.** vipcode uses them too. They only get what is set for them in the editor, never your vipcode keys. If one has the same name as one in your configuration, yours is used.
+- It works with what is saved on disk: save your unfinished changes first (what you mention in a message does arrive as it is on screen, if the editor sends it). Commands are run by vipcode, not in the editor's terminal.
+- When you close the editor, everything the agent left running is stopped.
 
 ### In scripts and CI
 

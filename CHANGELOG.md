@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **vipcode dentro de tu editor.** Con `vipcode acp`, vipcode funciona como agente en los editores que hablan el [Agent Client Protocol](https://agentclientprotocol.com): Zed, los de JetBrains, Neovim y otros. Ves la respuesta en directo, las herramientas con su estado y los cambios como diffs; apruebas los permisos en el editor; puedes cancelar, elegir agente y modelo, usar los comandos `/` y retomar conversaciones (las mismas que las de la terminal). Se respeta todo lo de siempre: tus reglas de permisos, la confianza en la carpeta (te lo pregunta en el editor antes de usar su configuración) y los límites de la carpeta. Si no contestas a un permiso, es que no; los servidores MCP del editor no reciben tus claves, y al cerrar el editor, aunque mate a vipcode a la fuerza, no queda nada en marcha. Cómo ponerlo en cada editor, en el README.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad

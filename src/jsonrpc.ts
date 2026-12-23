@@ -51,6 +51,7 @@ export class JsonRpcPeer {
   constructor(
     private readonly write: (text: string) => void,
     private readonly handlers: RpcHandlers,
+    private readonly maxMessage = MAX_MESSAGE,
   ) {}
 
   // Un trozo de la entrada: puede traer media línea o varias
@@ -65,7 +66,7 @@ export class JsonRpcPeer {
       this.size = 0;
       this.skipping = false;
       if (skipped) {
-        this.fail(null, new RpcError(RPC.invalidRequest, `El mensaje es demasiado grande (más de ${MAX_MESSAGE / 1024 / 1024} MB).`));
+        this.fail(null, new RpcError(RPC.invalidRequest, `El mensaje es demasiado grande (más de ${Math.round(this.maxMessage / 1024 / 1024)} MB).`));
       } else if (line.trim() !== "") {
         this.line(line);
       }
@@ -78,7 +79,7 @@ export class JsonRpcPeer {
       return;
     }
     this.size += text.length;
-    if (this.size > MAX_MESSAGE) {
+    if (this.size > this.maxMessage) {
       this.parts = [];
       this.skipping = true;
     } else {
