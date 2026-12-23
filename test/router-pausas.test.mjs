@@ -189,6 +189,17 @@ test("si el que no quiere imágenes falla y otro contesta sin ellas, no es la mi
   assert.equal(status("ve/m").available, true);
 });
 
+test("si los que ven imágenes están agotados, sin ellas tampoco se empieza por uno apartado por fallar", async (t) => {
+  const limit = { status: 429, headers: { "retry-after": "1800" }, json: { error: { message: "Rate limit exceeded" } } };
+  const mock = await startMock(({ path: url }) => (url.startsWith("/ve/") ? limit : url.startsWith("/malo/") ? RAW_400 : { text: "ok" }));
+  t.after(() => mock.close());
+  const { ask } = makeRouter([provider("malo", mock.url, ["m"]), provider("ve", mock.url, [{ id: "m", context: 100000, vision: true }]), provider("bueno", mock.url, ["m"])]);
+  await ask();
+  await ask();
+  assert.equal(await ask(IMAGE), "bueno/m");
+  assert.equal(asked(mock, "malo"), 2);
+});
+
 test("varios subagentes a la vez con el mismo modelo cuentan como un fallo, no como varios seguidos", async (t) => {
   const mock = await startMock(async ({ path: url }) => {
     await new Promise((resolve) => setTimeout(resolve, 50));

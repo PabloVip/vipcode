@@ -1439,6 +1439,7 @@ export class Router {
           needsVision = false;
           // Sin las imágenes ya es otra petición: que la conteste otro no dice nada de los que han fallado
           failed = [];
+          faulty = false;
           estTokens = estimateTokens(messages) + estimateTokens(request.tools || []);
           handlers.onNotice?.("Los modelos que aceptan imágenes no están disponibles; sigo sin las imágenes.");
           continue;
