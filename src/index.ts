@@ -762,6 +762,9 @@ async function main() {
     }
   }
   app.setYolo(options.yolo);
+  if (options.yolo && options.command === "") {
+    configNotices.push(app.yoloNotice());
+  }
   await app.detectLocalModels();
   if (options.tutorial) {
     app.startTutorial();

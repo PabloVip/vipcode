@@ -41,6 +41,8 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 | `src/acp.ts`, `src/acp-session.ts`, `src/acp-content.ts`, `src/acp-process.ts`, `src/jsonrpc.ts` | `vipcode acp`, para los editores: lo que piden, cada conversación, la traducción de mensajes y herramientas, sus dos procesos y el JSON-RPC |
 | `src/scope.ts` | Separar lo de cada conversación cuando un proceso lleva varias (`vipcode acp`) |
 | `src/process.ts` | Parar un comando con todo lo que haya lanzado, esperar a uno sin quedarse colgado y el registro de los que siguen vivos |
+| `src/sandbox.ts`, `src/sandbox-config.ts`, `src/sandbox-policy.ts` | Los comandos aislados: cuándo, su configuración, y qué se puede escribir y qué no se puede leer |
+| `src/seatbelt.ts`, `src/bubblewrap.ts` | Lo mismo, dicho a macOS (`sandbox-exec`) y a Linux (`bwrap`) |
 | `src/long-running.ts` | Qué comandos no terminan solos (servidores de desarrollo, modos «watch») |
 | `src/mcp.ts`, `src/mcp-auth.ts`, `src/lsp.ts`, `src/skills.ts` | Servidores MCP y sus sesiones, servidores de lenguaje y skills |
 | `src/tui/` | La interfaz de pantalla completa: conversación, ratón, diálogos, estilos y criaturas |
@@ -51,7 +53,7 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 npm test
 ```
 
-Compila y pasa todas las pruebas con `node --test`, con un servidor de IA de mentira (`test/helpers/mock-llm.mjs`) y carpetas temporales: nunca tocan tu `~/.vipcode`. Las de la interfaz (`test/fixtures/*.exp`) manejan vipcode en una pseudo-terminal con [expect](https://core.tcl-lang.org/expect/), que viene con macOS y en Linux se instala con `sudo apt-get install expect`; sin él se saltan. En GitHub, cada cambio pasa por Linux (Node 22 y 24), macOS y Windows.
+Compila y pasa todas las pruebas con `node --test`, con un servidor de IA de mentira (`test/helpers/mock-llm.mjs`) y carpetas temporales: nunca tocan tu `~/.vipcode`. Las de la interfaz (`test/fixtures/*.exp`) manejan vipcode en una pseudo-terminal con [expect](https://core.tcl-lang.org/expect/), que viene con macOS y en Linux se instala con `sudo apt-get install expect`; sin él se saltan. Las de los comandos aislados se saltan en Linux si no está bubblewrap (`sudo apt-get install bubblewrap`). En GitHub, cada cambio pasa por Linux (Node 22 y 24), macOS y Windows.
 
 ## Normas
 

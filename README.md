@@ -216,7 +216,7 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/usage` | Tokens usados, lo gastado en modelos de pago (en la sesión, hoy y en cada modelo) y lo que ha pasado en la conversación: modelos (y cuál ha hecho el trabajo principal, los subagentes y los resúmenes), cambios de modelo, atascos y errores (solo cuentas) |
 | `/procesos [parar [id]]` | Lo que el agente ha dejado en segundo plano, como unas pruebas largas: verlo, pararlo y ver cómo acabaron los que han terminado hace poco |
 | `/mcp [login\|logout <servidor>]`, `/lsp` | Estado de los servidores MCP y de lenguaje; iniciar o cerrar sesión en los MCP que lo piden |
-| `/yolo [on\|off]` | Aprobar todo sin preguntar durante la sesión (menos leer ficheros con secretos y escribir en la configuración de git) |
+| `/yolo [on\|off]` | Aprobar todo sin preguntar durante la sesión (menos leer ficheros con secretos y escribir en la configuración de git); te dice si los comandos van [aislados](#comandos-aislados) |
 | `/reset-limits` | Olvidar las pausas guardadas (por límites y de los modelos que fallan) |
 | `/update` | Actualizar vipcode |
 | `/init` | Crea o mejora `AGENTS.md` con las instrucciones del proyecto |
@@ -339,6 +339,7 @@ La tuya está en `~/.vipcode/config.json`, y un proyecto puede traer la suya en 
 - **order**: modelos que van primero. **disabledProviders**: proveedores que no quieres usar.
 - **providers**: un servidor tuyo compatible con la API de OpenAI (o cambios en los modelos de uno del catálogo).
 - **permission**: `allow`, `ask` o `deny` para `edit`, `bash`, `webfetch`, `mcp` y `secrets` (leer ficheros que suelen guardar claves); en `bash` y `mcp` gana el patrón más concreto. Las reglas `deny` se respetan incluso con `--yolo`. Piénsatelo antes de poner `webfetch` en `allow`: un texto malicioso podría hacer que el modelo mande tus datos a una web sin preguntarte.
+- **sandbox**: `true` para que los comandos del agente vayan [aislados del resto del ordenador](#comandos-aislados) (apagado de serie).
 - **mcp**: servidores MCP locales (`command`) o remotos (`url`); si uno remoto pide iniciar sesión, `/mcp` lo dice y `/mcp login <servidor>` la inicia en el navegador. La sesión se recuerda y se renueva sola, y vipcode nunca abre el navegador ni se registra en un servidor sin que lo pidas. Si un servidor no deja registrarse solo, crea tu aplicación en ese servicio y ponla en `"oauth": { "clientId": "…", "clientSecret": "{env:NOMBRE}", "scope": "…", "callbackPort": 3334 }`; con tu propia cabecera `Authorization` o con `"oauth": false`, vipcode no se mete. Un servidor local no recibe tus variables de entorno (ni tus claves), solo lo imprescindible para arrancar: lo que necesite, ponlo en `environment`. Ahí, en `headers` y en `oauth`, `{env:NOMBRE}` se cambia por esa variable tuya. Sus herramientas se llaman `servidor_herramienta`; si dos acaban con el mismo nombre, la segunda lleva `_2` detrás.
 - **keyless**: `false` para no usar nunca los proveedores sin clave. **checkUpdates**: `false` para no buscar versiones nuevas.
 - **remoteCatalog**: `false` para no descargar las listas de [modelos retirados y con problemas](#seguridad-y-privacidad) (los del catálogo que han desaparecido y los que fallan estos días); entonces vipcode los sigue probando hasta que una versión nueva los quite.
@@ -459,7 +460,7 @@ Después de cada edición, le pasa al modelo los errores que encuentre el servid
 
 ## Seguridad y privacidad
 
-- **Permisos.** Antes de editar un fichero, ejecutar un comando, salir a internet o usar una herramienta MCP, vipcode pregunta enseñando el comando entero. Solo se aprueban solos unos pocos comandos que no cambian nada (`git status`, `git diff`, `git log`, `ls`…), y nunca si miran fuera del proyecto o pueden ejecutar programas (como `git difftool`). Si la carpeta `.git` del proyecto, o la de un submódulo, puede hacer que git ejecute programas al mirarlo (filtros propios, `include`, algunos hooks…), se pregunta antes de cualquier comando con git, también con `/yolo`, y te dice por qué. Con `--yolo` o `/yolo` se aprueba todo menos lo que tengas en `deny`: úsalo solo en carpetas sin nada que perder.
+- **Permisos.** Antes de editar un fichero, ejecutar un comando, salir a internet o usar una herramienta MCP, vipcode pregunta enseñando el comando entero. Solo se aprueban solos unos pocos comandos que no cambian nada (`git status`, `git diff`, `git log`, `ls`…), y nunca si miran fuera del proyecto o pueden ejecutar programas (como `git difftool`). Si la carpeta `.git` del proyecto, o la de un submódulo, puede hacer que git ejecute programas al mirarlo (filtros propios, `include`, algunos hooks…), se pregunta antes de cualquier comando con git, también con `/yolo`, y te dice por qué. Con `--yolo` o `/yolo` se aprueba todo menos lo que tengas en `deny`: úsalo solo en carpetas sin nada que perder, y mejor con los [comandos aislados](#comandos-aislados).
 - **Lo que trae un proyecto no se ejecuta solo.** vipcode no arranca programas de la carpeta del proyecto (ni servidores de lenguaje de su `node_modules`, ni un `git` o un `rg` que traiga), no lee `AGENTS.md`, agentes, comandos ni skills que sean enlaces a ficheros de fuera, y pregunta siempre, también con `/yolo`, antes de escribir en `.git` (también la de un submódulo o un repositorio dentro de otro), en `.gitmodules` o en la carpeta de hooks (`.husky`, `.githooks` o la de `core.hooksPath`): git ejecuta lo que hay ahí cuando lo usas.
 - **Carpetas en las que confías.** Un proyecto puede traer su propia configuración de vipcode, y eso podría arrancar programas (servidores, [hooks](#hooks)) o mandar tus claves a otro sitio. Por eso vipcode no la usa hasta que confías en la carpeta: te enseña qué cambiaría y te pregunta (`vipcode trust` y `vipcode untrust` lo cambian a mano). Los servidores de lenguaje que ejecutan código de la carpeta también esperan a que confíes en ella, aunque no traiga configuración: en ese caso, usa `vipcode trust`. El agente tampoco puede cambiarla sin preguntarte, ni con `/yolo`, y si cambia, se te vuelve a preguntar.
 - **Ficheros e internet.** Solo lee, busca y escribe dentro de la carpeta del proyecto, y no puede leer ni cambiar tus claves ni su configuración. Antes de entrar en una dirección de tu ordenador o de tu red (tu router, `localhost`…) pregunta siempre, aunque tengas `webfetch` en `allow`.
@@ -472,6 +473,39 @@ Después de cada edición, le pasa al modelo los errores que encuentre el servid
 - **Modelos retirados.** Los modelos gratis desaparecen sin aviso. La vigilancia diaria del repositorio publica cuáles del catálogo ya no están en la lista de su proveedor en dos días distintos, para que una lista publicada a medias un día no quite nada (`modelos-retirados.json`, en la release `vigilancia` de GitHub), y vipcode la descarga una vez al día en segundo plano (como mucho 64 KB, con 10 s de tiempo máximo) y se los salta; en `/models` salen como «retirado». La petición no lleva nada tuyo, solo «vipcode/versión» como nombre del programa. Esa lista solo puede **quitar** modelos del catálogo que trae vipcode: nunca añade proveedores, modelos, direcciones ni cabeceras, así que no puede cambiar a dónde van tus datos ni tus claves. Si algo de ella no cuadra (otro formato, una fecha rara, más de 200 modelos), se ignora entera; y si quitaría todos los modelos de un proveedor, más de la cuarta parte del catálogo o todos los que puedes usar, también. Los modelos que hayas puesto tú en `providers` no se quitan nunca. Para no descargarla, pon `"remoteCatalog": false` en la configuración.
 - **Modelos con problemas.** A veces un modelo sigue existiendo pero falla siempre durante unos días. La misma vigilancia publica cuáles son (`modelos-con-problemas.json`, en la misma release), y vipcode descarga esa lista a la vez que la de retirados, con los mismos límites y sin nada tuyo. Solo puede dejar esos modelos **detrás de los demás**: no quita ni añade nada, y no cambia el orden de tus favoritos, del modelo que fijes con `/model` ni de lo que pongas en `order`. Cuando el modelo vuelve a funcionar sale de la lista, y una lista de más de tres días ya no vale. En `/models` lo dice al lado del modelo. `"remoteCatalog": false` también la desactiva.
 - **Planes gratuitos.** Los proveedores sin clave y varios planes gratis pueden guardar lo que les envías o usarlo para entrenar sus modelos. No mandes contraseñas ni código confidencial; para eso usa un modelo local (Ollama, LM Studio) y pon `"keyless": false` en la configuración.
+
+### Comandos aislados
+
+Un comando aprobado puede hacer lo mismo que tú: borrar tu carpeta personal o leer tus claves de SSH. Con `"sandbox": true` en tu `~/.vipcode/config.json`, los comandos que ejecuta el agente (también en segundo plano) van aislados del resto del ordenador. Viene apagado, y lo aconsejamos sobre todo si usas `/yolo`. Es una segunda barrera: los permisos se siguen preguntando igual.
+
+| Sistema | Con qué |
+|---|---|
+| macOS | `sandbox-exec`, que ya viene |
+| Linux y WSL 2 | [bubblewrap](https://github.com/containers/bubblewrap): `sudo apt install bubblewrap` (o dnf, pacman, apk). Si Ubuntu no le deja funcionar, `vipcode doctor` te dice qué hacer |
+| Windows | No se puede: usa WSL 2 |
+
+**Qué hace.** Los comandos solo escriben en el proyecto, en temporales y en unas cachés aparte (y en el almacén de pnpm, si lo usas). No leen lo que suele guardar secretos en tu carpeta personal (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.vipcode`, los llaveros, los navegadores, el historial de la terminal…), no reciben tus claves del entorno ni ven las de otros programas, y no pueden hablar con docker, el agente de ssh o tmux. Tampoco cambian lo que se ejecutaría después sin aislar: `.git/config`, los hooks de git, `.gitmodules`, `.husky`, `.githooks` y la configuración de vipcode. `npm install`, `npm test`, `git commit`, Python o Cargo funcionan como siempre.
+
+**Ajustes.** En vez de `true`, un objeto:
+
+```json
+{ "sandbox": { "network": "local", "write": ["~/otra-carpeta"], "hide": ["~/clientes", ".env"] } }
+```
+
+- **network**: `true` (lo de serie), con internet; `"local"`, solo con este ordenador, para pruebas que arrancan un servidor (en Linux, solo con lo que arranque el propio comando); `false`, sin red (en Linux es igual que `"local"`).
+- **write**: otras carpetas, que ya existan, en las que se puede escribir. **hide**: otras cosas que no se pueden leer.
+- La configuración de un proyecto puede activarlo o endurecerlo (menos red, más cosas en `hide`), nunca relajar la tuya.
+
+**Si algo no funciona aislado,** el agente lo sabe y puede pedir ejecutarlo fuera: se te pregunta siempre, también con `/yolo`. Pasa con `sudo`, `docker`, `ps`, `git push` con tu llavero o tu clave de ssh, `git config`, `git init`, los commits firmados y los navegadores de las pruebas de principio a fin. Y si has pedido aislar y aquí no se puede, no se ejecuta sin más: se te pregunta antes de cada comando (en `vipcode run` sin terminal, se rechaza). `vipcode doctor`, `/config` y `/yolo` dicen cómo van los comandos.
+
+**Qué no protege:**
+
+- **El proyecto.** Un comando puede leerlo entero (también su `.env`, si no lo pones en `hide`), cambiarlo y borrarlo. `/undo` recupera lo que no ignore git.
+- **Lo que ejecutes tú después.** Puede dejar algo en `package.json`, en un `Makefile` o en `.vscode`, y se ejecutará sin aislar cuando lo uses. Tampoco impide preparar un repositorio de git nuevo en una subcarpeta (en Linux) o uno sin `.git` («bare»): mira los cambios antes de usarlos.
+- **Tus datos, si hay red.** Con internet, lo que un comando puede leer lo puede enviar, y llega a los servicios de tu ordenador y de tu red (una base de datos sin contraseña, por ejemplo). Los demás ficheros de tu carpeta personal, como tus documentos, se pueden leer: usa `hide`, o `"network": false`.
+- **`/tmp` en macOS**, que comparten todos los programas. En Linux los comandos tienen uno propio.
+- **Lo que no ejecuta el agente con su herramienta de comandos:** lo que escribes tú con `!`, tus hooks, `/commit` y los servidores MCP y de lenguaje van sin aislar.
+- **Fallos del sistema.** No es una máquina virtual: un fallo de macOS o de Linux puede dejar salir. Para código en el que no confías nada, usa una.
 
 Si encuentras un fallo de seguridad, avísalo en privado como explica [SECURITY.md](SECURITY.md).
 

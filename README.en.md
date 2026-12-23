@@ -218,7 +218,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/usage` | Tokens used, what you spent on paid models (this session, today and per model) and what happened in the conversation: models (and which one did the main work, the subagents and the summaries), model switches, stuck models and errors (just counts) |
 | `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it, stop it and see how the recently finished ones ended |
 | `/mcp [login\|logout <server>]`, `/lsp` | Status of MCP and language servers; sign in or out of the MCP servers that require it |
-| `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets and writing to the git configuration) |
+| `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets and writing to the git configuration); it tells you whether commands run [isolated](#isolated-commands) |
 | `/reset-limits` | Forget the saved pauses (limits and models that keep failing) |
 | `/update` | Update vipcode |
 | `/init` | Creates or improves `AGENTS.md` with the project's instructions |
@@ -341,6 +341,7 @@ Yours is in `~/.vipcode/config.json`, and a project can bring its own in `vipcod
 - **order**: models that go first. **disabledProviders**: providers you don't want to use.
 - **providers**: a server of yours compatible with the OpenAI API (or changes to the models of a catalog provider).
 - **permission**: `allow`, `ask` or `deny` for `edit`, `bash`, `webfetch`, `mcp` and `secrets` (reading files that usually hold keys); in `bash` and `mcp` the most specific pattern wins. `deny` rules apply even with `--yolo`. Think twice before setting `webfetch` to `allow`: a malicious text could make the model send your data to a website without asking.
+- **sandbox**: `true` to run the agent's commands [isolated from the rest of the computer](#isolated-commands) (off by default).
 - **mcp**: local (`command`) or remote (`url`) MCP servers; if a remote one requires signing in, `/mcp` says so and `/mcp login <server>` does it in your browser. The session is remembered and renewed by itself, and vipcode never opens the browser or registers with a server unless you ask. If a server doesn't allow registering automatically, create your own app on that service and put it in `"oauth": { "clientId": "…", "clientSecret": "{env:NAME}", "scope": "…", "callbackPort": 3334 }`; with your own `Authorization` header or `"oauth": false`, vipcode stays out of it. A local server doesn't get your environment variables (or your keys), only what it needs to start: put whatever it needs in `environment`. There, in `headers` and in `oauth`, `{env:NAME}` is replaced by that variable of yours. Its tools are named `server_tool`; if two end up with the same name, the second gets `_2` appended.
 - **keyless**: `false` to never use the keyless providers. **checkUpdates**: `false` to not look for new versions.
 - **remoteCatalog**: `false` to not download the lists of [retired and failing models](#security-and-privacy) (catalog models that have disappeared, and those failing these days); vipcode then keeps trying them until a new version removes them.
@@ -461,7 +462,7 @@ After every edit, it passes the model the errors found by the language server: f
 
 ## Security and privacy
 
-- **Permissions.** Before editing a file, running a command, going online or using an MCP tool, vipcode asks, showing the full command. Only a few commands that don't change anything are approved automatically (`git status`, `git diff`, `git log`, `ls`…), and never if they look outside the project or can run programs (like `git difftool`). If the project's `.git` folder, or a submodule's, can make git run programs just by looking at it (custom filters, `include`, some hooks…), vipcode asks before any command that uses git, even with `/yolo`, and tells you why. With `--yolo` or `/yolo` everything is approved except what you set to `deny`: use it only in folders with nothing to lose.
+- **Permissions.** Before editing a file, running a command, going online or using an MCP tool, vipcode asks, showing the full command. Only a few commands that don't change anything are approved automatically (`git status`, `git diff`, `git log`, `ls`…), and never if they look outside the project or can run programs (like `git difftool`). If the project's `.git` folder, or a submodule's, can make git run programs just by looking at it (custom filters, `include`, some hooks…), vipcode asks before any command that uses git, even with `/yolo`, and tells you why. With `--yolo` or `/yolo` everything is approved except what you set to `deny`: use it only in folders with nothing to lose, and preferably with [isolated commands](#isolated-commands).
 - **What a project brings doesn't run by itself.** vipcode doesn't start programs from the project folder (no language servers from its `node_modules`, no `git` or `rg` it may bring), ignores `AGENTS.md`, agents, commands or skills that are symlinks to files outside it, and always asks, even with `/yolo`, before writing into `.git` (including that of a submodule or a repository inside another), `.gitmodules` or the hooks folder (`.husky`, `.githooks` or the one in `core.hooksPath`): git runs what is there when you use it.
 - **Folders you trust.** A project can bring its own vipcode configuration, which could start programs (servers, [hooks](#hooks)) or send your keys elsewhere. That's why vipcode ignores it until you trust the folder: it shows you what would change and asks (`vipcode trust` and `vipcode untrust` change it manually). Language servers that run code from the folder also wait until you trust it, even if it brings no configuration: in that case, use `vipcode trust`. The agent can't change it without asking you either, not even with `/yolo`, and if it changes, you're asked again.
 - **Files and the internet.** It only reads, searches and writes inside the project folder, and can't read or change your keys or its own configuration. Before visiting an address on your computer or your network (your router, `localhost`…) it always asks, even with `webfetch` set to `allow`.
@@ -473,6 +474,39 @@ After every edit, it passes the model the errors found by the language server: f
 - **Retired models.** Free models disappear without notice. The repository's daily check publishes which catalog models are missing from their provider's model list on two different days, so that a list published half-done one day removes nothing (`modelos-retirados.json`, in the `vigilancia` GitHub release), and vipcode downloads it once a day in the background (at most 64 KB, with a 10 s timeout) and skips them; `/models` shows them as «retirado». The request carries nothing of yours, only «vipcode/version» as the program name. That list can only **remove** models from the catalog that ships with vipcode: it never adds providers, models, addresses or headers, so it cannot change where your data or your keys go. If anything in it doesn't add up (another format, an odd date, more than 200 models), it is ignored entirely; and also if it would remove every model of a provider, more than a quarter of the catalog or all the models you can use. Models you added yourself in `providers` are never removed. To not download it, set `"remoteCatalog": false` in the configuration.
 - **Failing models.** Sometimes a model still exists but fails every time for a few days. The same daily check publishes which ones (`modelos-con-problemas.json`, in the same release), and vipcode downloads that list together with the retired one, with the same limits and nothing of yours. It can only put those models **behind the others**: it removes and adds nothing, and it doesn't change the order of your favorites, of the model you pin with `/model` or of what you set in `order`. When the model works again it leaves the list, and a list more than three days old no longer counts. `/models` says so next to the model. `"remoteCatalog": false` turns this off too.
 - **Free plans.** Keyless providers and several free plans may store what you send or use it to train their models. Don't send passwords or confidential code; for that, use a local model (Ollama, LM Studio) and set `"keyless": false` in the configuration.
+
+### Isolated commands
+
+An approved command can do whatever you can: delete your home folder or read your SSH keys. With `"sandbox": true` in your `~/.vipcode/config.json`, the commands the agent runs (background ones too) are isolated from the rest of the computer. It's off by default, and we recommend it especially if you use `/yolo`. It's a second barrier: permissions are still asked as usual.
+
+| System | With what |
+|---|---|
+| macOS | `sandbox-exec`, already included |
+| Linux and WSL 2 | [bubblewrap](https://github.com/containers/bubblewrap): `sudo apt install bubblewrap` (or dnf, pacman, apk). If Ubuntu doesn't let it work, `vipcode doctor` tells you what to do |
+| Windows | Not possible: use WSL 2 |
+
+**What it does.** Commands can only write to the project, to temporary folders and to separate caches (and to pnpm's store, if you use it). They can't read what usually holds secrets in your home folder (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.vipcode`, keychains, browsers, terminal history…), they don't get the keys in your environment or see those of other programs, and they can't talk to docker, the ssh agent or tmux. They can't change what would later run without isolation either: `.git/config`, git hooks, `.gitmodules`, `.husky`, `.githooks` and vipcode's configuration. `npm install`, `npm test`, `git commit`, Python or Cargo work as usual.
+
+**Settings.** Instead of `true`, an object:
+
+```json
+{ "sandbox": { "network": "local", "write": ["~/other-folder"], "hide": ["~/clients", ".env"] } }
+```
+
+- **network**: `true` (the default), with internet; `"local"`, only this computer, for tests that start a server (on Linux, only what the command itself starts); `false`, no network (on Linux, the same as `"local"`).
+- **write**: other existing folders that can be written to. **hide**: other things that can't be read.
+- A project's configuration can turn it on or make it stricter (less network, more in `hide`), never relax yours.
+
+**If something doesn't work isolated,** the agent knows and can ask to run it outside: you're always asked, even with `/yolo`. It happens with `sudo`, `docker`, `ps`, `git push` with your keychain or ssh key, `git config`, `git init`, signed commits and the browsers of end-to-end tests. And if you asked for isolation and it isn't possible here, commands don't just run: you're asked before each one (in `vipcode run` without a terminal, it's refused). `vipcode doctor`, `/config` and `/yolo` tell you how commands run.
+
+**What it doesn't protect:**
+
+- **The project.** A command can read all of it (including its `.env`, unless you put it in `hide`), change it and delete it. `/undo` recovers what git doesn't ignore.
+- **What you run later.** It can leave something in `package.json`, a `Makefile` or `.vscode`, which will run without isolation when you use it. It doesn't prevent preparing a new git repository in a subfolder (on Linux) or a bare one either: look at the changes before using them.
+- **Your data, if there's network.** With internet, whatever a command can read it can send, and it can reach the services on your computer and network (a database without a password, for instance). The other files in your home folder, such as your documents, can be read: use `hide`, or `"network": false`.
+- **`/tmp` on macOS**, shared by all programs. On Linux commands get their own.
+- **What the agent doesn't run with its command tool:** what you type with `!`, your hooks, `/commit` and the MCP and language servers aren't isolated.
+- **System flaws.** It's not a virtual machine: a bug in macOS or Linux may let a command out. For code you don't trust at all, use one.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

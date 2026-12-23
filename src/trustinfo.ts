@@ -30,6 +30,7 @@ const SETTINGS: Record<string, string> = {
   maxSteps: "los pasos por mensaje",
   autoCompactTokens: "cuándo se resume la conversación",
   bashTimeoutMs: "cuánto pueden durar los comandos",
+  sandbox: "el aislamiento de los comandos (solo puede activarlo o endurecerlo)",
   maxWaitMs: "cuánto se espera a una IA ocupada",
   firstResponseMs: "cuánto se espera a que una IA empiece a contestar",
   stickyWaitMs: "cuánto se espera al modelo de la tarea antes de cambiar a otro",

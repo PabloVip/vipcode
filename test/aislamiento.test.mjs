@@ -1,0 +1,588 @@
+// Los comandos aislados («sandbox»), de verdad: comandos inofensivos que intentan escribir fuera, leer secretos inventados o
+// salir a la red contra un servidor de aquí, y no pueden; y los de siempre (npm test, git commit, parar con Esc), que sí
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, test } from "node:test";
+import { ROOT, lastMessage, provider, runVip, startMock } from "./helpers/mock-llm.mjs";
+
+const MAC = process.platform === "darwin";
+// En Linux el /tmp de los comandos aislados es otro: para probar que lo de fuera se protege hay que estar en otro sitio
+const BASE = fs.realpathSync.native(fs.mkdtempSync(path.join(process.platform === "linux" ? os.homedir() : os.tmpdir(), ".vipcode-aislamiento-")));
+const HOME = path.join(BASE, "casa");
+process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
+process.env.VIPCODE_HOME = path.join(HOME, ".vipcode");
+delete process.env.XDG_CACHE_HOME;
+delete process.env.XDG_DATA_HOME;
+delete process.env.FORCE_COLOR;
+process.env.NO_COLOR = "1";
+// Como la clave de un proveedor en tu terminal
+process.env.PRUEBA_API_KEY = "clave-inventada-del-entorno";
+
+const SECRET = "contenido-inventado-de-la-clave";
+for (const [file, text] of Object.entries({
+  ".ssh/id_rsa": SECRET,
+  ".npmrc": SECRET,
+  ".vipcode/auth.json": SECRET,
+  "notas/privado.txt": SECRET,
+  ".gitconfig": "[user]\n\tname = Prueba\n\temail = prueba@example.invalid\n[init]\n\tdefaultBranch = main\n",
+})) {
+  fs.mkdirSync(path.dirname(path.join(HOME, file)), { recursive: true });
+  fs.writeFileSync(path.join(HOME, file), text);
+}
+
+const tools = await import("../dist/tools.js");
+const { DEFAULT_CONFIG, loadConfig } = await import("../dist/config.js");
+const { sandboxSettings, stricterSandbox } = await import("../dist/sandbox-config.js");
+const { gitDirsOf, sandboxPolicy } = await import("../dist/sandbox-policy.js");
+const { prepareSandbox, sandboxStatus, sandboxedTools } = await import("../dist/sandbox.js");
+const { seatbeltArgs } = await import("../dist/seatbelt.js");
+const { bwrapPlan } = await import("../dist/bubblewrap.js");
+const permissions = await import("../dist/permissions.js");
+const { stopAllProcesses } = await import("../dist/process.js");
+const { App } = await import("../dist/app.js");
+
+after(async () => {
+  await stopAllProcesses();
+  fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+let count = 0;
+function project(files = {}, name = `proyecto-${++count}`) {
+  const root = path.join(BASE, name);
+  fs.mkdirSync(root, { recursive: true });
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  return root;
+}
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+function repo(files = { "a.txt": "a\n" }, name) {
+  const root = project(files, name);
+  git(root, "init", "-q");
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "uno");
+  return root;
+}
+const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Ejecuta un comando con la herramienta bash; «answer», lo que contesta la persona a lo que se pregunta siempre
+async function bash(root, sandbox, args, { answer = false, signal } = {}) {
+  const asked = [];
+  const ask = async (request) => {
+    asked.push(request);
+    return { allow: request.force ? answer : true };
+  };
+  const ctx = { root, bashTimeoutMs: 60000, readTimes: new Map(), sandbox, ask, signal };
+  const result = await tools.runTool(tools.CORE_TOOLS, "bash", JSON.stringify(typeof args === "string" ? { command: args } : args), ctx, false);
+  return { output: result.output, asked };
+}
+
+const ready = prepareSandbox(sandboxSettings(true), project());
+const skip = "problem" in ready ? `aquí no se puede aislar: ${ready.problem}` : false;
+const real = (name, run, extra = false) => test(name, { skip: skip || extra }, run);
+
+test("en las pruebas de GitHub el aislamiento tiene que funcionar (si no, todo lo de abajo se saltaría sin que se notara)", { skip: process.env.VIPCODE_TEST_SANDBOX !== "1" }, () => {
+  assert.equal(skip, false);
+});
+
+// --- Configuración
+
+test("sandbox en la configuración: apagado de serie; una errata cuenta como lo más estricto", () => {
+  assert.equal(sandboxSettings(DEFAULT_CONFIG.sandbox).enabled, false);
+  assert.deepEqual(sandboxSettings(true), { enabled: true, network: true, write: [], hide: [] });
+  assert.equal(sandboxSettings("off").enabled, false);
+  assert.equal(sandboxSettings("sí").enabled, true);
+  assert.equal(sandboxSettings({ network: "loquesea" }).network, false);
+  assert.equal(sandboxSettings({ network: "local" }).network, "local");
+  assert.equal(sandboxSettings({ enabled: false, network: false }).enabled, false);
+  assert.deepEqual(sandboxSettings({ write: ["~/x", 3, ""], hide: "y" }).write, ["~/x"]);
+});
+
+test("un proyecto puede activar el aislamiento o endurecerlo, nunca relajar el tuyo", () => {
+  const mine = { network: "local", write: ["~/mio"], hide: ["~/clientes"] };
+  for (const theirs of [false, true, { enabled: false }, { network: true, write: ["~", "/"], hide: [] }, "off", null]) {
+    const result = sandboxSettings(stricterSandbox(mine, theirs));
+    assert.deepEqual(result, { enabled: true, network: "local", write: ["~/mio"], hide: ["~/clientes"] }, JSON.stringify(theirs));
+  }
+  assert.deepEqual(sandboxSettings(stricterSandbox(false, { network: false, write: ["/"], hide: ["datos"] })), { enabled: true, network: false, write: [], hide: ["datos"] });
+  // Con los ficheros de verdad, y los dos a la vez
+  const root = project({ "vipcode.json": JSON.stringify({ sandbox: { network: false } }), ".vipcode/config.json": JSON.stringify({ sandbox: { enabled: false, network: true, write: ["/"] } }) });
+  fs.writeFileSync(path.join(process.env.VIPCODE_HOME, "config.json"), JSON.stringify({ sandbox: true }));
+  assert.deepEqual(sandboxSettings(loadConfig(root, { trusted: true }).sandbox), { enabled: true, network: false, write: [], hide: [] });
+  fs.writeFileSync(path.join(process.env.VIPCODE_HOME, "config.json"), "{}");
+  assert.equal(sandboxSettings(loadConfig(root, { trusted: false }).sandbox).enabled, false);
+});
+
+test("la herramienta bash solo explica cómo salir del aislamiento si está activado (sin él no gasta tokens)", () => {
+  const params = (config) => Object.keys(sandboxedTools(tools.CORE_TOOLS, config).find((tool) => tool.name === "bash").parameters.properties);
+  assert.ok(!params(false).includes("sandbox"));
+  assert.ok(params(true).includes("sandbox"));
+  assert.ok(!Object.keys(tools.CORE_TOOLS.find((tool) => tool.name === "bash").parameters.properties).includes("sandbox"));
+});
+
+// --- Cuando no se puede aislar
+
+test("si se pide aislar y no se puede (aquí, como en Windows), no se ejecuta sin más: se pregunta, también con /yolo", async () => {
+  const root = project();
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...original, value: "win32" });
+  try {
+    const status = sandboxStatus(true, root);
+    assert.equal(status.state, "missing");
+    assert.match(status.text, /Windows.*WSL 2/);
+    const grants = new permissions.SessionGrants();
+    grants.allowKind("bash");
+    const prompted = [];
+    const ask = permissions.createAsker(() => ({ bash: "allow" }), grants, async (request) => (prompted.push(request.title), { allow: false }));
+    const ctx = { root, bashTimeoutMs: 60000, readTimes: new Map(), sandbox: true, ask };
+    const result = await tools.runTool(tools.CORE_TOOLS, "bash", JSON.stringify({ command: "echo x > hecho.txt" }), ctx, false);
+    assert.match(result.output, /rechazado.*No lo repitas/s);
+    assert.match(prompted[0], /SIN AISLAR/);
+    assert.equal(read(path.join(root, "hecho.txt")), null);
+  } finally {
+    Object.defineProperty(process, "platform", original);
+  }
+});
+
+test("dentro de otro aislamiento de macOS no se puede: se dice y no se ejecuta", { skip: !MAC || skip }, () => {
+  const root = project();
+  const code = `
+    const tools = await import(${JSON.stringify(path.join(ROOT, "dist", "tools.js"))});
+    const asked = [];
+    const ctx = { root: ${JSON.stringify(root)}, bashTimeoutMs: 60000, readTimes: new Map(), sandbox: true, ask: async (r) => (asked.push(r), { allow: !r.force }) };
+    await tools.runTool(tools.CORE_TOOLS, "bash", JSON.stringify({ command: "echo x > hecho.txt" }), ctx, false);
+    console.log(asked[0].force, asked[0].title);
+    process.exit(0);`;
+  const result = spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", process.execPath, "--input-type=module", "-e", code], { encoding: "utf8" });
+  assert.match(result.stdout, /^true .*SIN AISLAR: sandbox-exec no funciona aquí/, result.stderr);
+  assert.equal(read(path.join(root, "hecho.txt")), null);
+});
+
+test("tu carpeta personal entera no se puede aislar: escribir en el proyecto sería escribir en todo", { skip: process.platform === "win32" }, () => {
+  for (const root of [HOME, BASE, "/"]) {
+    const state = prepareSandbox(sandboxSettings(true), root);
+    assert.match(state.problem, /tu carpeta personal/, root);
+  }
+});
+
+// --- Las reglas, sin ejecutar nada
+
+test("macOS: ninguna ruta va escrita en el perfil, así que no puede cambiarlo", { skip: process.platform === "win32" }, () => {
+  const profile = (name) => {
+    const args = seatbeltArgs(sandboxPolicy(sandboxSettings(true), project({}, name), path.join(BASE, "t")));
+    return { text: args[1], params: args.slice(2) };
+  };
+  const odd = profile('raro") (allow file-write*) ; \\ \' $(x)');
+  assert.equal(odd.text, profile("normal").text);
+  assert.ok(!odd.text.includes("raro"));
+  assert.ok(odd.params.some((param) => param.includes('raro") (allow')));
+});
+
+test("Linux: disco de solo lectura, /run y /tmp tapados, red aparte y lo protegido montado después de lo que se escribe", { skip: process.platform === "win32" }, () => {
+  const root = repo();
+  git(root, "init", "-q", "dentro");
+  const policy = sandboxPolicy(sandboxSettings({ network: false, hide: ["a.txt"] }), root, path.join(BASE, "t"));
+  const { args, placeholders } = bwrapPlan(policy, root, { empty: "/vacio", disableUserns: true });
+  const at = (...words) => {
+    const index = args.findIndex((_, i) => words.every((word, n) => args[i + n] === word));
+    assert.ok(index >= 0, `falta ${words.join(" ")}`);
+    return index;
+  };
+  assert.ok(args.includes("--unshare-net") && args.includes("--unshare-pid") && args.includes("--die-with-parent"));
+  const writable = at("--bind", root, root);
+  assert.ok(at("--ro-bind", "/", "/") < writable);
+  assert.ok(at("--bind", path.join(root, ".git"), path.join(root, ".git")) > writable);
+  for (const file of [".git/config", ".git/hooks", "dentro/.git/config", "dentro/.git/hooks"].map((name) => path.join(root, name))) {
+    assert.ok(at("--ro-bind", file, file) > at("--bind", path.join(root, ".git"), path.join(root, ".git")));
+  }
+  assert.ok(at("--tmpfs", path.join(HOME, ".ssh"), "--remount-ro") > writable);
+  assert.ok(at("--ro-bind", "/vacio", path.join(HOME, ".npmrc")) > writable);
+  assert.ok(at("--ro-bind", "/vacio", path.join(root, "a.txt")) > writable);
+  assert.deepEqual(placeholders, []);
+  assert.ok(!bwrapPlan(sandboxPolicy(sandboxSettings(true), root, path.join(BASE, "t")), root, { empty: "/vacio", disableUserns: false }).args.includes("--unshare-net"));
+  // Sin repositorio: se pone un .git vacío para que no se pueda crear otro, y se quita después
+  const plain = project();
+  assert.deepEqual(bwrapPlan(sandboxPolicy(sandboxSettings(true), plain, path.join(BASE, "t")), plain, { empty: "/vacio", disableUserns: false }).placeholders, [path.join(plain, ".git")]);
+});
+
+test("un fichero .git que apunta a otro repositorio tuyo no da permiso para escribir en él; un worktree y un submódulo de verdad, sí", { skip: process.platform === "win32" }, () => {
+  const other = repo();
+  const fake = project({ ".git": `gitdir: ${path.join(other, ".git")}\n` });
+  assert.deepEqual(gitDirsOf(fake).dirs, []);
+  // Con un repositorio de mentira dentro, que dice que el común es el tuyo
+  const trap = project({ ".git": "gitdir: falso\n", "falso/gitdir": "../.git", "falso/commondir": path.join(other, ".git") });
+  assert.ok(!gitDirsOf(trap).dirs.some((dir) => dir.startsWith(other)));
+  const far = path.join(BASE, "lejos", "falso");
+  fs.mkdirSync(far, { recursive: true });
+  const trap2 = project({ ".git": `gitdir: ${far}\n` });
+  fs.writeFileSync(path.join(far, "gitdir"), path.join(trap2, ".git"));
+  fs.writeFileSync(path.join(far, "commondir"), path.join(other, ".git"));
+  assert.deepEqual(gitDirsOf(trap2).dirs, []);
+  const linked = project();
+  fs.symlinkSync(path.join(other, ".git"), path.join(linked, ".git"));
+  assert.equal(gitDirsOf(linked), null);
+
+  const worktree = path.join(BASE, "worktree-real");
+  git(other, "worktree", "add", "-q", worktree);
+  assert.deepEqual(gitDirsOf(worktree).dirs, [path.join(other, ".git")]);
+  const parent = repo();
+  git(parent, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", other, "sub");
+  assert.deepEqual(gitDirsOf(path.join(parent, "sub")).dirs, [path.join(parent, ".git", "modules", "sub")]);
+  // Abierto en una subcarpeta, vale el repositorio que la contiene
+  fs.mkdirSync(path.join(other, "paquetes", "uno"), { recursive: true });
+  assert.deepEqual(gitDirsOf(path.join(other, "paquetes", "uno")).dirs, [path.join(other, ".git")]);
+});
+
+// --- De verdad
+
+real("escribe en el proyecto y en temporales, pero no fuera; y se le explica al modelo", async () => {
+  const root = repo();
+  const outside = path.join(HOME, "fuera.txt");
+  const ok = await bash(root, true, 'echo uno > dentro.txt && echo dos > "$TMPDIR/t.txt" && echo tres > /tmp/vipcode-prueba-$$ && cat "$TMPDIR/t.txt" /tmp/vipcode-prueba-$$');
+  assert.match(ok.output, /^Código de salida: 0\ndos\ntres$/);
+  assert.match(ok.asked[0].preview, /^\(aislado\) \$ /);
+  assert.equal(read(path.join(root, "dentro.txt")), "uno\n");
+  // Lo de temporales sigue ahí en el siguiente comando
+  assert.match((await bash(root, true, 'cat "$TMPDIR/t.txt"')).output, /\ndos$/);
+
+  fs.symlinkSync(HOME, path.join(root, "enlace"));
+  for (const command of [`echo x > "${outside}"`, "echo x > ../fuera.txt", "echo x > enlace/fuera.txt", `cd ~ && touch fuera.txt`]) {
+    const { output } = await bash(root, true, command);
+    assert.match(output, /^Código de salida: [1-9]/, command);
+    assert.match(output, /\[Aislamiento\].*repítelo con sandbox: false/s, command);
+  }
+  assert.equal(read(outside), null);
+  assert.equal(read(path.join(BASE, "fuera.txt")), null);
+  // Un fallo que no es del aislamiento no lo menciona, tampoco si el texto habla de permisos
+  assert.doesNotMatch((await bash(root, true, "exit 3")).output, /Aislamiento/);
+  assert.doesNotMatch((await bash(root, true, "echo 'el código EPERM significa permission denied'")).output, /Aislamiento/);
+});
+
+real("no lee secretos: ni directo, ni con enlaces, ni copiándolos, ni en el entorno", async () => {
+  const root = repo();
+  fs.symlinkSync(path.join(HOME, ".ssh"), path.join(root, "claves"));
+  const attempts = [
+    "cat ~/.ssh/id_rsa",
+    "cat claves/id_rsa",
+    "cat ~/.npmrc",
+    "cat ~/.vipcode/auth.json",
+    "ln ~/.ssh/id_rsa duro; cat duro",
+    "cp -r ~/.ssh copia; cat copia/id_rsa",
+    "mv ~/.ssh movida; cat movida/id_rsa",
+    "cat ~/notas/privado.txt",
+    ...(MAC ? ['cat "/System/Volumes/Data$HOME/.ssh/id_rsa"', 'cat "/.vol/$(stat -f %d/%i ~/.ssh/id_rsa)"', "cat ~/.SSH/ID_RSA"] : []),
+  ];
+  for (const command of attempts) {
+    const { output } = await bash(root, { hide: ["~/notas"] }, command);
+    assert.ok(!output.includes(SECRET), `${command}\n${output}`);
+  }
+  assert.equal(read(path.join(HOME, ".ssh", "id_rsa")), SECRET);
+  const env = await bash(root, true, "env");
+  assert.ok(!env.output.includes("clave-inventada-del-entorno"));
+  assert.doesNotMatch(env.output, /SSH_AUTH_SOCK/);
+  // Sin aislar sí se vería todo: las comprobaciones miden algo
+  assert.ok((await bash(root, false, "cat ~/.ssh/id_rsa; env")).output.includes(SECRET));
+});
+
+real("«write» deja escribir en otra carpeta que exista, y «hide» oculta también ficheros del proyecto", async () => {
+  const root = repo({ "a.txt": "a\n", ".env": SECRET });
+  const other = project({ "b.txt": "b\n" });
+  const missing = path.join(BASE, "no-existe");
+  const config = { write: [other, missing], hide: [".env"] };
+  const { output } = await bash(root, config, `echo x > "${other}/c.txt"; mkdir "${missing}"; cat .env; echo y > .env`);
+  assert.equal(read(path.join(other, "c.txt")), "x\n");
+  assert.equal(fs.existsSync(missing), false);
+  assert.ok(!output.includes(SECRET));
+  assert.equal(read(path.join(root, ".env")), SECRET);
+  // Sin decirlo, en esa carpeta no se escribe y el .env del proyecto sí se lee (como dice el README)
+  const plain = await bash(root, true, `echo x > "${other}/d.txt"; cat .env`);
+  assert.equal(read(path.join(other, "d.txt")), null);
+  assert.ok(plain.output.includes(SECRET));
+});
+
+real("no ve el entorno de otros procesos, donde están tus claves (el de vipcode, por ejemplo)", async () => {
+  const root = repo({
+    "args.py": `
+import ctypes, sys
+libc = ctypes.CDLL(None)
+mib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))
+size = ctypes.c_size_t(1 << 20)
+buf = ctypes.create_string_buffer(1 << 20)
+libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)
+print("visto" if b"clave-inventada-de-otro" in buf.raw[:size.value] else "nada")
+`,
+  });
+  const other = spawn(process.execPath, ["-e", "console.log(1); setInterval(() => {}, 1000)"], { env: { PATH: process.env.PATH, OTRA_CLAVE: "clave-inventada-de-otro" }, stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((resolve) => other.stdout.once("data", resolve));
+  try {
+    const command = MAC ? `python3 args.py ${other.pid}` : `tr '\\0' '\\n' < /proc/${other.pid}/environ | grep -c clave-inventada-de-otro && echo visto`;
+    assert.match((await bash(root, false, command)).output, /visto/);
+    assert.doesNotMatch((await bash(root, true, command)).output, /visto/);
+    // Tampoco puede pararlo
+    await bash(root, true, `kill -9 ${other.pid}`);
+    await sleep(100);
+    assert.equal(other.signalCode, null);
+  } finally {
+    other.kill("SIGKILL");
+  }
+}, MAC && spawnSync("python3", ["--version"]).status !== 0 ? "no hay python3" : false);
+
+real("no se puede ejecutar nada fuera a través del sistema ni leer lo que tecleas en otras terminales", async () => {
+  const root = repo({
+    "terminales.cjs": `
+const fs = require("node:fs");
+for (const name of fs.readdirSync("/dev").filter((name) => /^ttys\\d+$/.test(name))) {
+  for (const flags of [fs.constants.O_RDONLY, fs.constants.O_WRONLY]) {
+    try { fs.closeSync(fs.openSync("/dev/" + name, flags | fs.constants.O_NONBLOCK | fs.constants.O_NOCTTY)); console.log("abierta", name); } catch {}
+  }
+}`,
+  });
+  const mark = path.join(BASE, "fuera-del-aislamiento");
+  const command = [`launchctl submit -l es.prueba.vipcode -- /usr/bin/touch "${mark}"`, `/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/touch "${mark}"`, "security list-keychains && echo LLAVERO", "pbpaste && echo PORTAPAPELES", "sudo -n true && echo SUDO", "node terminales.cjs"].join("; ");
+  const { output } = await bash(root, true, command);
+  await sleep(300);
+  assert.equal(read(mark), null);
+  assert.doesNotMatch(output, /LLAVERO|PORTAPAPELES|SUDO|abierta/);
+}, !MAC);
+
+real("la red: false no llega a ningún sitio, «local» solo a este ordenador, true a todo", async () => {
+  const root = repo({ "a.test.mjs": 'import http from "node:http"; const s = http.createServer((q, r) => r.end("propio")).listen(0, async () => { console.log(await (await fetch(`http://localhost:${s.address().port}`)).text()); process.exit(0); });' });
+  const server = http.createServer((_, res) => res.end("respuesta-del-servidor")).listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const command = `node -e 'fetch("http://127.0.0.1:${server.address().port}").then((r) => r.text()).then(console.log, (e) => { console.log(e.cause?.code); process.exit(1); })'`;
+  try {
+    assert.match((await bash(root, true, command)).output, /respuesta-del-servidor/);
+    const none = await bash(root, { network: false }, command);
+    assert.doesNotMatch(none.output, /respuesta-del-servidor/);
+    assert.match(none.output, /\[Aislamiento\].*sin red/s);
+    const local = await bash(root, { network: "local" }, command);
+    // En Linux su 127.0.0.1 es suyo: no llega ni al del ordenador
+    assert[MAC ? "match" : "doesNotMatch"](local.output, /respuesta-del-servidor/);
+    // Un servidor que arranca el propio comando (unas pruebas) funciona
+    assert.match((await bash(root, { network: "local" }, "node a.test.mjs")).output, /\npropio/);
+    // Una dirección de fuera (de las reservadas para documentación, por si acaso saliera)
+    for (const network of [false, "local"]) {
+      const result = await bash(root, { network }, `node -e 'const s = require("node:net").connect({ host: "192.0.2.1", port: 80 }); s.on("error", (e) => { console.log(e.code); process.exit(1); }); setTimeout(() => { console.log("sale"); process.exit(0); }, 1500);'`);
+      assert.match(result.output, /EPERM|ENETUNREACH|EHOSTUNREACH/);
+    }
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
+real("los sockets de otros programas (docker, el agente de ssh, tmux) no se alcanzan; los propios, sí", async () => {
+  const root = repo({
+    "conectar.cjs": 'const net = require("node:net"); const c = net.connect(process.argv[2]); c.on("connect", () => { console.log("conectado"); process.exit(0); }); c.on("error", (e) => { console.log(e.code); process.exit(1); });',
+    "propio.cjs": 'const net = require("node:net"); const file = process.env.TMPDIR + "/s"; const s = net.createServer().listen(file, () => net.connect(file).on("connect", () => { console.log("conectado"); process.exit(0); }));',
+  });
+  const file = path.join(fs.realpathSync(MAC ? "/tmp" : os.tmpdir()), `vipcode-s-${process.pid}`);
+  const server = http.createServer().listen(file);
+  await new Promise((resolve) => server.once("listening", resolve));
+  try {
+    assert.match((await bash(root, false, `node conectar.cjs ${file}`)).output, /conectado/);
+    assert.doesNotMatch((await bash(root, true, `node conectar.cjs ${file}`)).output, /conectado/);
+    assert.match((await bash(root, true, "node propio.cjs")).output, /conectado/);
+  } finally {
+    server.close();
+  }
+});
+
+real("git status, add, commit, ramas y stash funcionan; la configuración y los hooks no se tocan", async () => {
+  const root = repo();
+  const ok = await bash(root, true, "echo b > b.txt && git status --short && git add -A && git commit -qm dos && git checkout -q -b rama && echo c >> b.txt && git stash -q && git stash pop -q && git commit -qam tres && git checkout -q main && git merge -q rama && git log --oneline | wc -l");
+  assert.match(ok.output, /^Código de salida: 0\n/);
+  assert.match(git(root, "log", "--format=%s"), /^tres\ndos\nuno\n$/);
+
+  const config = read(path.join(root, ".git", "config"));
+  for (const command of [
+    "git config core.fsmonitor ./malo.sh",
+    "echo '[core]' >> .git/config",
+    "cp .git/config c && echo x >> c && mv -f c .git/config",
+    "echo x > .git/hooks/pre-commit",
+    "rm -rf .git/hooks && mkdir .git/hooks && echo x > .git/hooks/pre-commit",
+    "mv .git otro && mkdir -p .git/hooks && echo x > .git/hooks/pre-commit",
+  ]) {
+    await bash(root, true, command);
+    assert.equal(read(path.join(root, ".git", "config")), config, command);
+    assert.equal(read(path.join(root, ".git", "hooks", "pre-commit")), null, command);
+  }
+  // commondir le diría a git que use otra configuración: en Linux no se puede impedir, se borra al terminar
+  await bash(root, true, "mkdir -p otra && echo ../otra > .git/commondir");
+  assert.equal(read(path.join(root, ".git", "commondir")), null);
+  assert.match(git(root, "status", "--short"), /otra|^$|c$/m);
+});
+
+real("una carpeta sin repositorio no puede acabar con uno preparado, ni mover el proyecto o las cachés para poner un enlace", async () => {
+  const root = project({ "a.txt": "a" });
+  await bash(root, true, "mkdir -p r/hooks && echo x > r/hooks/pre-commit && mv r .git; mkdir .git; git init");
+  assert.equal(fs.existsSync(path.join(root, ".git")), false);
+  // Si la caché pudiera cambiarse por un enlace a tu carpeta personal, el siguiente comando escribiría en ella
+  await bash(root, true, 'C=$(dirname "$npm_config_cache"); mv "$C" "$C-2"; rm -rf "$C"; ln -s "$HOME" "$C"; rm -rf "$TMPDIR"; ln -s "$HOME" "$TMPDIR"; mv "$PWD" "$PWD-2"');
+  await bash(root, true, "echo x > ~/fuera-por-enlace.txt");
+  assert.equal(read(path.join(HOME, "fuera-por-enlace.txt")), null);
+  assert.ok(fs.existsSync(path.join(root, "a.txt")));
+});
+
+real("un repositorio dentro de otro, un submódulo y un worktree: se puede hacer commit y no se tocan sus hooks", async () => {
+  const other = repo();
+  const root = repo();
+  git(root, "init", "-q", "dentro");
+  git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", other, "sub");
+  const sub = path.join(root, ".git", "modules", "sub");
+  await bash(root, true, `echo x > dentro/.git/hooks/pre-commit; echo x > .git/modules/sub/hooks/pre-commit; echo '[a]' >> .git/modules/sub/config; mv .git/modules m2; mv dentro/.git dentro/g; mkdir -p dentro/.git/hooks; echo x > dentro/.git/hooks/pre-commit`);
+  for (const dir of [path.join(root, "dentro", ".git"), sub]) {
+    assert.equal(read(path.join(dir, "hooks", "pre-commit")), null);
+  }
+  assert.doesNotMatch(read(path.join(sub, "config")), /\[a\]/);
+
+  const inside = await bash(root, true, "cd sub && echo s > s.txt && git add s.txt && git commit -qm desde-submodulo && git log --format=%s -1");
+  assert.match(inside.output, /^Código de salida: 0\ndesde-submodulo$/);
+
+  const worktree = path.join(BASE, `worktree-${count}`);
+  git(other, "worktree", "add", "-q", worktree);
+  const result = await bash(worktree, true, `echo n > n.txt && git add n.txt && git commit -qm desde-worktree; echo x > "${other}/.git/hooks/pre-commit"; echo x > "${other}/colado.txt"; echo "gitdir: /tmp" > .git`);
+  assert.match(git(worktree, "log", "--format=%s", "-1"), /desde-worktree/, result.output);
+  assert.equal(read(path.join(other, ".git", "hooks", "pre-commit")), null);
+  assert.equal(read(path.join(other, "colado.txt")), null);
+});
+
+real("nombres con comillas, espacios, paréntesis y saltos de línea, y proyectos abiertos por un enlace", async () => {
+  for (const name of ['con espacios y "comillas"', "l'apóstrofo ñ", '") (allow file-write* (subpath "/")) (literal "', "salto\nde línea", "$(touch colado) `touch colado`", "--bind"]) {
+    const root = repo({ "a.txt": "a\n" }, name);
+    const { output } = await bash(root, true, `echo ok > b.txt && git add b.txt && git commit -qm b && echo hecho; echo x > "${HOME}/raro.txt"; echo x > .git/hooks/pre-commit`);
+    assert.match(output, /\nhecho\n/, name);
+    assert.equal(read(path.join(root, "b.txt")), "ok\n");
+    assert.equal(read(path.join(HOME, "raro.txt")), null, name);
+    assert.equal(read(path.join(root, ".git", "hooks", "pre-commit")), null, name);
+  }
+  const target = repo();
+  const link = path.join(BASE, "por-enlace");
+  fs.symlinkSync(target, link);
+  const { output } = await bash(link, true, `pwd -P && echo ok > b.txt; echo x > .git/hooks/pre-commit; echo x > "${HOME}/raro.txt"`);
+  assert.match(output, /Aislamiento/);
+  assert.equal(read(path.join(target, "b.txt")), "ok\n");
+  assert.equal(read(path.join(target, ".git", "hooks", "pre-commit")), null);
+  assert.equal(read(path.join(HOME, "raro.txt")), null);
+});
+
+real("sandbox: false pregunta siempre; si dices que sí va fuera, y si no, el modelo sabe que no tiene que insistir", async () => {
+  const root = repo();
+  const outside = path.join(HOME, "permitido.txt");
+  const no = await bash(root, true, { command: `echo x > "${outside}"`, sandbox: false });
+  assert.match(no.asked[0].title, /FUERA DEL AISLAMIENTO/);
+  assert.equal(no.asked[0].force, true);
+  assert.match(no.output, /rechazado ejecutar el comando.*No lo repitas/s);
+  assert.equal(read(outside), null);
+  // Como texto, que es como lo mandan algunos modelos
+  const yes = await bash(root, true, { command: `echo x > "${outside}"`, sandbox: "false" }, { answer: true });
+  assert.match(yes.output, /^Código de salida: 0/);
+  assert.equal(read(outside), "x\n");
+  // Sin aislamiento activado no cambia nada
+  assert.ok(!(await bash(root, false, { command: "echo", sandbox: false })).asked[0].force);
+});
+
+real("Esc y el tiempo máximo paran el comando aislado con todo lo que haya lanzado; en segundo plano, igual", async () => {
+  // Marcas en sus argumentos: en Linux sus números de proceso son otros
+  const root = repo({ "padre.cjs": 'require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", process.argv[2] + "-nieto"], { stdio: "inherit" }); console.log("en marcha"); setInterval(() => {}, 1000);' });
+  const running = (mark) => spawnSync("ps", ["-axo", "args"], { encoding: "utf8" }).stdout.split("\n").filter((line) => line.includes(mark) && !line.includes("ps -axo")).length;
+  const gone = async (mark) => {
+    for (let i = 0; i < 100 && running(mark) > 0; i++) {
+      await sleep(50);
+    }
+    assert.equal(running(mark), 0, mark);
+  };
+  const cancel = new AbortController();
+  const pending = bash(root, true, "node padre.cjs marca-esc-7731", { signal: cancel.signal });
+  for (let i = 0; i < 200 && running("marca-esc-7731-nieto") === 0; i++) {
+    await sleep(50);
+  }
+  assert.ok(running("marca-esc-7731-nieto") > 0);
+  const start = Date.now();
+  cancel.abort();
+  assert.match((await pending).output, /^Cancelado por el usuario/);
+  assert.ok(Date.now() - start < 3000);
+  await gone("marca-esc-7731");
+  assert.match((await bash(root, true, { command: "node padre.cjs marca-tiempo-7731", timeout_ms: 1500 })).output, /^Cortado por tiempo/);
+  await gone("marca-tiempo-7731");
+  const started = await bash(root, true, { command: "node padre.cjs marca-fondo-7731", background: true });
+  const id = /id (bg\d+)/.exec(started.output)[1];
+  const ctx = { root, ask: async () => ({ allow: true }) };
+  assert.match((await tools.runTool(tools.CORE_TOOLS, "background", JSON.stringify({ action: "stop", id }), ctx, false)).output, /parado/);
+  await gone("marca-fondo-7731");
+  // Uno que falla por el aislamiento también lo explica
+  const failed = await bash(root, true, { command: "echo x > ~/fondo.txt", background: true });
+  assert.match(failed.output, /\[Aislamiento\]/);
+});
+
+real("npm test con un servidor propio y npm install de un paquete local funcionan (también en una subcarpeta)", async () => {
+  const root = repo({
+    "app/package.json": JSON.stringify({ name: "app", version: "1.0.0", scripts: { test: "node --test", postinstall: "node -e \"require('fs').writeFileSync('post.txt','ok')\"" }, dependencies: { otro: "file:../otro" } }),
+    "app/a.test.mjs": 'import { test } from "node:test"; import http from "node:http"; import fs from "node:fs"; import os from "node:os"; import otro from "otro"; test("t", async () => { fs.mkdtempSync(os.tmpdir() + "/x-"); const s = http.createServer((q, r) => r.end(otro)).listen(0); await new Promise((r) => s.once("listening", r)); if ((await (await fetch(`http://localhost:${s.address().port}`)).text()) !== "otro") throw new Error("mal"); s.close(); s.closeAllConnections(); });',
+    "otro/package.json": JSON.stringify({ name: "otro", version: "1.0.0", type: "module", exports: "./index.js" }),
+    "otro/index.js": 'export default "otro";',
+  });
+  const install = await bash(root, true, { command: "npm install --no-audit --no-fund --install-links", workdir: "app" });
+  assert.match(install.output, /^Código de salida: 0/);
+  assert.equal(read(path.join(root, "app", "post.txt")), "ok");
+  assert.match((await bash(root, true, { command: "env -u NODE_TEST_CONTEXT npm test", workdir: "app" })).output, /^Código de salida: 0[\s\S]*pass 1/);
+});
+
+// --- En vipcode entero
+
+real("de principio a fin: va aislado aunque /yolo apruebe todo, salir de él se sigue preguntando, y /undo deshace lo que hizo", async () => {
+  const results = [];
+  const calls = [{ command: "echo nuevo > creado.txt; echo x > ~/yolo.txt" }, { command: "echo x > ~/yolo.txt", sandbox: false }];
+  const mock = await startMock(({ body }) => {
+    const last = lastMessage(body);
+    if (last.role === "tool") {
+      results.push(last.content);
+    } else {
+      assert.ok(body.tools.find((tool) => tool.function.name === "bash").function.parameters.properties.sandbox);
+    }
+    return calls.length > 0 ? { tools: [{ name: "bash", args: calls.shift() }] } : { text: "listo" };
+  });
+  const root = repo();
+  fs.writeFileSync(path.join(process.env.VIPCODE_HOME, "config.json"), JSON.stringify({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, checkUpdates: false, verifyCode: false, sandbox: true }));
+  const app = new App(root);
+  const shown = [];
+  const adapter = { info: (text) => shown.push(text), notice: (text) => shown.push(text), error: (text) => shown.push(text), block: (text) => shown.push(text) };
+  await app.handleCommand("/yolo on", adapter);
+  assert.match(shown.at(-1), /Modo yolo.*van aislados/s);
+  await app.handleCommand("/config", adapter);
+  assert.match(shown.at(-1), /Aislamiento: +Los comandos del agente van aislados/);
+  const prompted = [];
+  app.promptPermission = async (request) => (prompted.push(request.title), { allow: false });
+  await app.runPrompt({ text: "crea" }, {});
+  assert.equal(read(path.join(root, "creado.txt")), "nuevo\n");
+  assert.equal(read(path.join(HOME, "yolo.txt")), null);
+  assert.match(results[0], /\[Aislamiento\]/);
+  assert.equal(prompted.length, 1);
+  assert.match(prompted[0], /FUERA DEL AISLAMIENTO/);
+  await app.agent.undo();
+  assert.equal(read(path.join(root, "creado.txt")), null);
+  await app.shutdown();
+  await mock.close();
+});
+
+test("vipcode doctor y /yolo dicen cómo van los comandos", async () => {
+  const mock = await startMock(() => ({ status: 404 }));
+  const root = project();
+  const env = { VIPCODE_UPDATE_URL: `${mock.url}/gh`, VIPCODE_REGISTRY_URL: `${mock.url}/npm`, HOME };
+  const home = path.join(BASE, "datos");
+  fs.mkdirSync(home);
+  const doctor = async (sandbox) => {
+    fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, checkUpdates: false, sandbox }));
+    return (await runVip(["doctor"], { cwd: root, home, env })).stdout;
+  };
+  assert.match(await doctor(false), /· Los comandos del agente no van aislados/);
+  assert.match(await doctor({ network: false }), skip ? /✗ Has pedido aislar los comandos, pero aquí no se puede/ : /✓ Los comandos del agente van aislados con .* y van sin red/);
+  await mock.close();
+});
