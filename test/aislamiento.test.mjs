@@ -305,6 +305,25 @@ real("«write» deja escribir en otra carpeta que exista, y «hide» oculta tamb
   const plain = await bash(root, true, `echo x > "${other}/d.txt"; cat .env`);
   assert.equal(read(path.join(other, "d.txt")), null);
   assert.ok(plain.output.includes(SECRET));
+  // Las que pones en los ficheros de arranque de la terminal: ni leyéndolos ni porque los lea ella sola
+  const startup = [".bash_profile", ".profile", ".bashrc", ".zshrc", ".zshenv", ".config/fish/config.fish"];
+  const others = [".zsh_sessions/a.history", ".local/share/fish/fish_history", ".claude.json", ".m2/settings.xml", ".cache/huggingface/token", ".config/stripe/config.toml", `${MAC ? "Library/Application Support" : ".config"}/Code/User/globalStorage/state.vscdb`];
+  for (const file of [...startup, ...others]) {
+    fs.mkdirSync(path.dirname(path.join(HOME, file)), { recursive: true });
+    fs.writeFileSync(path.join(HOME, file), `export OTRA_API_KEY=${SECRET}\n`);
+  }
+  process.env.BASH_ENV = path.join(root, "arranque.sh");
+  fs.writeFileSync(process.env.BASH_ENV, "echo ARRANQUE-LEIDO\n");
+  try {
+    const { output } = await bash(root, true, `env; echo "[$OTRA_API_KEY]"; ${[...startup, ...others].map((file) => `cat "$HOME/${file}"`).join("; ")}; true`);
+    assert.match(output, /\n\[\]\n/);
+    assert.ok(!output.includes(SECRET), output);
+    assert.doesNotMatch(output, /ARRANQUE-LEIDO/);
+    // El PATH es el de vipcode
+    assert.ok(output.includes(`\nPATH=${process.env.PATH}\n`), output);
+  } finally {
+    delete process.env.BASH_ENV;
+  }
 });
 
 real("no ve el entorno de otros procesos, donde están tus claves (el de vipcode, por ejemplo)", async () => {

@@ -121,6 +121,13 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
   } catch (err) {
     return { problem: (err as Error).message, fix: "" };
   }
+// El comando, sin que la terminal lea antes tus ficheros de arranque (.bash_profile, .zshenv…): volverían a poner en el entorno
+// las claves que se han quitado. El PATH es el que ya tiene vipcode
+function quietShell(shell: Shell, command: string): string[] {
+  const options: Record<string, string[]> = { zsh: ["-f"], fish: ["--no-config"] };
+  return [...(options[shell.name] ?? []), "-c", command];
+}
+
   if (process.platform === "linux" && !findBwrap(policy.root)) {
     return { problem: t("no está bubblewrap"), fix: t("Instálalo: sudo apt install bubblewrap (o dnf, pacman o apk)") };
   }
@@ -215,7 +222,7 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
     ...PLAIN,
     label: t("(aislado) "),
     launch(shell, command, cwd, env) {
-      wrapped = wrap(policy, { file: shell.file, args: shell.args(command) }, cwd, env);
+      wrapped = wrap({ ...policy, tmp: newTmp() }, { file: shell.file, args: quietShell(shell, command) }, cwd, env);
       enter(wrapped);
       return wrapped;
     },

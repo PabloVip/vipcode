@@ -57,24 +57,61 @@ const SECRETS = [
   ".cargo/credentials",
   ".cargo/credentials.toml",
   ".gem/credentials",
+  ".config/stripe",
+  ".config/configstore",
+  ".config/composer/auth.json",
+  ".composer/auth.json",
+  ".m2/settings.xml",
+  ".gradle/gradle.properties",
+  ".yarnrc.yml",
+  ".s3cfg",
+  ".boto",
+  ".fly",
+  ".kaggle",
+  ".huggingface",
+  ".cache/huggingface/token",
+  ".cache/huggingface/stored_tokens",
   // Lo que has escrito en las terminales
   ".bash_history",
   ".zsh_history",
   ".python_history",
+  ".zsh_sessions",
+  ".local/share/fish",
   ".node_repl_history",
   ".psql_history",
   ".mysql_history",
   // Las cuentas de otros agentes
+  ".sqlite_history",
+  ".rediscli_history",
+  ".irb_history",
+  ".lesshst",
+  // Los ficheros de arranque de las terminales: ahí se ponen las claves con «export» (el README lo aconseja)
+  ".profile",
+  ".bash_profile",
+  ".bash_login",
+  ".bashrc",
+  ".zshenv",
+  ".zprofile",
+  ".zshrc",
+  ".zlogin",
+  ".config/fish",
   ".claude/.credentials.json",
+  ".claude.json",
   ".codex/auth.json",
   ".gemini/oauth_creds.json",
   ".local/share/opencode/auth.json",
 ];
-// Llaveros, correo, mensajes y navegadores (con sus sesiones abiertas)
-const SECRETS_MAC = ["Keychains", "Cookies", "Safari", "Mail", "Messages", "HTTPStorages", "WebKit", "Containers", "Group Containers", ...["Google", "Chromium", "BraveSoftware", "Firefox", "Microsoft Edge", "Arc", "Vivaldi", "com.operasoftware.Opera"].map((name) => `Application Support/${name}`)].map((name) => `Library/${name}`);
-const SECRETS_LINUX = [".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".config/vivaldi", ".mozilla", ".thunderbird", ".local/share/keyrings", ".local/share/kwalletd", ".pki", ".var/app", "snap/firefox", "snap/chromium", ".Xauthority"];
+// Los programas de escritorio que guardan sesiones abiertas: navegadores, editores (con las claves de sus extensiones), chats
+const EDITORS = ["Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf"].map((name) => `${name}/User/globalStorage`);
+const BROWSERS_MAC = ["Google", "Chromium", "BraveSoftware", "Firefox", "Microsoft Edge", "Arc", "Vivaldi", "com.operasoftware.Opera"];
+// Y llaveros, correo y mensajes
+const SECRETS_MAC = ["Keychains", "Cookies", "Safari", "Mail", "Messages", "HTTPStorages", "WebKit", "Containers", "Group Containers", ...[...BROWSERS_MAC, "Slack", "discord", ...EDITORS].map((name) => `Application Support/${name}`)].map((name) => `Library/${name}`);
+const SECRETS_LINUX = [
+  ...["google-chrome", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "Slack", "discord", ...EDITORS].map((name) => `.config/${name}`),
+  ...[".mozilla", ".thunderbird", ".local/share/keyrings", ".local/share/kwalletd", ".pki", ".var/app", "snap/firefox", "snap/chromium", ".Xauthority"],
+];
 // Variables con las que esos ficheros pueden estar en otro sitio
-const SECRET_VARS = ["GNUPGHOME", "KUBECONFIG", "DOCKER_CONFIG", "CLOUDSDK_CONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "XAUTHORITY"];
+const SECRET_VARS = ["HISTFILE", "GNUPGHOME", "KUBECONFIG", "DOCKER_CONFIG", "CLOUDSDK_CONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "XAUTHORITY"];
 
 // Lo del proyecto que otros programas ejecutan después: los hooks de git de siempre y la configuración de vipcode
 export const LOCKED_NAMES = [".gitmodules", ".husky", ".githooks", "vipcode.json", ".vipcode/config.json"];
@@ -150,6 +187,9 @@ export function sandboxPolicy(settings: SandboxSettings, projectRoot: string, tm
   const secrets = [...SECRETS, ...(process.platform === "darwin" ? SECRETS_MAC : SECRETS_LINUX)].map((name) => path.join(home, name));
   const variables = SECRET_VARS.flatMap((name) => (process.env[name] || "").split(path.delimiter)).filter((value) => path.isAbsolute(value));
   // Cada una como se escribe y con los enlaces seguidos: ~/.ssh puede ser un enlace a otro disco
+  if (process.env.ZDOTDIR && path.isAbsolute(process.env.ZDOTDIR)) {
+    variables.push(...[".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zsh_history", ".zsh_sessions"].map((name) => path.join(process.env.ZDOTDIR!, name)));
+  }
   const hidden = unique([...secrets, ...variables, ...settings.hide.map((entry) => expand(entry, root))].flatMap((file) => [file, realPath(file)])).filter((file) => !isInside(root, file));
   const data = unique([HOME_DIR, realPath(HOME_DIR)]);
   const locked = [
@@ -189,12 +229,14 @@ export function parentsOf(files: string[]): string[] {
 // se alcanzan, y sin la variable los programas lo dicen claro en vez de intentarlo
 const OUTSIDE_VARS = /^(SSH_AUTH_SOCK|SSH_AGENT_PID|GPG_AGENT_INFO|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|TMUX|TMUX_PANE|STY|DOCKER_HOST|WSL_INTEROP|npm_config_cache)$/i;
 
+// Con estas, una terminal lee un fichero tuyo al arrancar aunque no se le pida
+const STARTUP_VARS = /^(BASH_ENV|ENV|ZDOTDIR)$/;
 // El entorno de un comando aislado: sin tus claves, con sus temporales y con cachés aparte. Las cachés de siempre no se
 // comparten porque lo que se guarda en ellas se ejecuta después sin aislar (npx, los crates de cargo…)
 export function sandboxEnv(env: Record<string, string | undefined>, policy: SandboxPolicy, tmp: string): Record<string, string> {
   const clean: Record<string, string> = {};
   for (const [name, value] of Object.entries(withoutSecrets(env))) {
-    if (!OUTSIDE_VARS.test(name)) {
+    if (!OUTSIDE_VARS.test(name) && !STARTUP_VARS.test(name)) {
       clean[name] = value;
     }
   }
