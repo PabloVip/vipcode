@@ -14,7 +14,7 @@ function runExpect(script, ws, env = {}) {
   return new Promise((resolve) => {
     const child = spawn("expect", [path.join(ROOT, "test", "fixtures", script), CLI], {
       cwd: ws.proj,
-      env: { ...systemEnv(ws.home), VIPCODE_HOME: ws.home, TERM: "xterm-256color", LANG: "en_US.UTF-8", ...env },
+      env: { ...systemEnv(ws.home), VIPCODE_HOME: ws.home, TERM: "xterm-256color", ...env },
     });
     const chunks = [];
     child.stdout.on("data", (d) => chunks.push(d));
