@@ -1588,12 +1588,14 @@ test("seguridad (auditoría): nada de lo que trae un proyecto se ejecuta ni se l
 });
 
 test("seguridad (auditoría): webfetch pregunta siempre por las direcciones internas y el registro oculta claves", async () => {
-  for (const address of ["127.0.0.1", "10.1.2.3", "192.168.1.1", "172.20.0.1", "169.254.169.254", "::1", "fd00::1", "::ffff:127.0.0.1"]) {
+  for (const address of ["127.0.0.1", "10.1.2.3", "192.168.1.1", "172.20.0.1", "169.254.169.254", "::", "::1", "fd00::1", "fe80::1", "fe80::1%en0", "febf::1", "fec0::1", "::ffff:127.0.0.1", "[::ffff:7f00:1]", "0:0:0:0:0:FFFF:7F00:1", "::ffff:a9fe:a9fe", "::127.0.0.1", "64:ff9b::10.0.0.1", "2002:c0a8:101::1"]) {
     assert.ok(tools.isInternalAddress(address), address);
   }
-  for (const address of ["8.8.8.8", "1.1.1.1", "2606:4700::1111"]) {
+  for (const address of ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "::ffff:8.8.8.8", "64:ff9b::808:808", "2002:808:808::1", "ff00::1", "fe00::1"]) {
     assert.ok(!tools.isInternalAddress(address), address);
   }
+  // Como llega la dirección a webfetch: el navegador la reescribe
+  assert.ok(await tools.isInternalHost(new URL("http://[::ffff:127.0.0.1]/").hostname));
   assert.ok(await tools.isInternalHost("localhost"));
   assert.ok(await tools.isInternalHost("router"));
   // Con webfetch en allow, una dirección interna se pregunta igualmente
