@@ -40,7 +40,7 @@ import { formatTodos, resolvePath, truncate } from "./tools.js";
 import { wildcardMatch } from "./match.js";
 import { showControl, showLine, stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
-import { type ProjectTrust, projectTrust } from "./trust.js";
+import { type ProjectTrust, projectTrust, unreadableReason } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
 export interface SelectItem<T> {
@@ -209,7 +209,11 @@ export class App {
     this.trust = projectTrust(root);
     this.trusted = options.trusted ?? this.trust.trusted;
     if (!this.trusted) {
-      const notice = showLine(`No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`);
+      const notice = showLine(
+        this.trust.unreadable.length > 0
+          ? `${unreadableReason(this.trust)}.`
+          : `No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`,
+      );
       if (!configNotices.includes(notice)) {
         configNotices.push(notice);
       }

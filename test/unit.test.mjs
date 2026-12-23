@@ -1094,7 +1094,7 @@ test("confianza: tu carpeta de datos no es configuración «del proyecto», y el
   const personal = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-personal-"));
   config.loadConfig(personal);
   fs.symlinkSync(HOME, path.join(personal, ".vipcode"), "junction");
-  assert.deepEqual(trust.projectTrust(personal), { files: [], sources: [], fingerprint: null, trusted: true, folderTrusted: false });
+  assert.deepEqual(trust.projectTrust(personal), { files: [], sources: [], unreadable: [], fingerprint: null, trusted: true, folderTrusted: false });
   assert.deepEqual(config.projectConfigFiles(personal), []);
   // Tus agentes son tuyos aunque estén dentro de la carpeta en la que abres vipcode
   writeFile(path.join(HOME, "agents", "mio.md"), "---\npermission:\n  bash: allow\n---\nHaz.");

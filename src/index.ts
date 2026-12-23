@@ -21,7 +21,7 @@ import { JsonRun } from "./runjson.js";
 import { appendHistory, exportMarkdown, listSessions, loadSession, resolveSession, saveExport } from "./session.js";
 import { showLine } from "./sanitize.js";
 import { createSkill, installSkills, loadSkills, removeSkill } from "./skills.js";
-import { type ProjectTrust, projectTrust, trustProject, untrustProject } from "./trust.js";
+import { type ProjectTrust, projectTrust, trustProject, unreadableReason, untrustProject } from "./trust.js";
 import { describeTrust, joinList } from "./trustinfo.js";
 import { prepareTutorial } from "./tutorial.js";
 import { restartVipcode, updateVipcode } from "./update.js";
@@ -652,6 +652,11 @@ async function main() {
   }
   if (options.command === "trust") {
     const trust = projectTrust(root);
+    if (trust.unreadable.length > 0) {
+      ui.error(`${unreadableReason(trust)}. No sé qué trae, así que no puedo darla por buena: quítalo o arréglalo y vuelve a probar.`);
+      process.exitCode = 1;
+      return;
+    }
     // Sin configuración también vale: es lo que deja arrancar los servidores de lenguaje que ejecutan código de la carpeta y usar
     // su git sin preguntar cuando puede ejecutar programas
     if (!trust.fingerprint) {
@@ -732,7 +737,7 @@ async function main() {
   // En la interfaz se pregunta si usar la configuración del proyecto; con «run» se avisa y no se usa. Se aprueba lo que
   // has visto: si la carpeta cambia mientras contestas, no se usa
   const trust = projectTrust(root);
-  if (!trust.trusted && options.command === "" && process.stdin.isTTY && (await askTrust(trust))) {
+  if (!trust.trusted && trust.unreadable.length === 0 && options.command === "" && process.stdin.isTTY && (await askTrust(trust))) {
     trustProject(root, trust);
   }
   const app = new App(root, { session, agentName: options.agent || undefined });

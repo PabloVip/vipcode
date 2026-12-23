@@ -339,7 +339,8 @@ function hooksPaths(repo: string, gitEntry: string): string[] {
   const found: string[] = [];
   for (const config of configs) {
     let section = "";
-    const text = readRegular(config) || "";
+    // Sin tope: si no se leyera por ser grande, no se reconocerían los hooks que pone
+    const text = readRegular(config, Number.POSITIVE_INFINITY) || "";
     for (const line of text.split(/\r?\n/)) {
       const header = /^\s*\[\s*([^\]\s"]+)/.exec(line);
       if (header) {
