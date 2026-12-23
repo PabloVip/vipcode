@@ -142,10 +142,10 @@ export function validateProblems(data: unknown, now = Date.now()): Check<"conPro
 
 type Applied = { ok: true; models: Map<string, string> } | { ok: false; reason: string };
 
-// Lo que se retira de verdad (o se deja detrás) con el catálogo de esta versión: solo pares proveedor/modelo que ya están en el catálogo
-// integrado (los que no, se saltan: serán de otra versión de vipcode, y no pueden añadir nada). Y nunca deja a nadie sin
-// modelos: si quitaría un proveedor entero o demasiados de golpe, no vale nada de la lista. Con los que fallan, lo mismo:
-// así nadie puede usarla para apartar a un proveedor entero y mandar las conversaciones a otro
+// Lo que se retira de verdad (o se deja detrás) con el catálogo de esta versión: solo pares proveedor/modelo que ya están
+// en el catálogo integrado (los que no, se saltan: serán de otra versión de vipcode, y no pueden añadir nada). Y nunca deja a
+// nadie sin modelos: si quitaría un proveedor entero o demasiados de golpe, no vale nada de la lista. Con los que fallan, lo
+// mismo: así nadie puede usarla para apartar a un proveedor entero y mandar las conversaciones a otro
 function applicable(entries: RemoteEntry[], verb: string): Applied {
   const providers = CATALOG.filter((provider) => !provider.local && provider.models.length > 0);
   const total = providers.reduce((sum, provider) => sum + provider.models.length, 0);
@@ -280,7 +280,8 @@ async function readLimited(response: Response, max: number): Promise<string> {
 // Como mucho una vez al día, en segundo plano: descarga una lista y la guarda. true si han cambiado sus modelos.
 // Nunca falla: si algo va mal, se queda la de antes y se apunta en el registro de depuración
 async function refreshList<Field extends string>(kind: ListKind<Field>, config: Partial<Config>, apply: (list: RemoteList<Field>) => Applied, now: number): Promise<boolean> {
-  const keysOf = (list: RemoteList<Field> | null) => (list?.[kind.field] || []).map((entry) => `${entry.proveedor}/${entry.modelo}`).sort().join("\n");
+  // Lo que vale ahora, no lo guardado: si la de antes había caducado, volver a tener los mismos modelos también es un cambio
+  const inUse = () => [...savedModels(kind, config, apply).keys()].sort().join("\n");
   const url = sourceUrl(kind, config);
   if (!url) {
     return false;
@@ -289,6 +290,7 @@ async function refreshList<Field extends string>(kind: ListKind<Field>, config: 
   if (typeof cache.checked === "number" && cache.checked <= now && now - cache.checked < RETIRED_CHECK_MS) {
     return false;
   }
+  const used = inUse();
   // Se apunta antes de preguntar: si no hay conexión, tampoco se vuelve a intentar hasta mañana
   const before = cache.list || null;
   writeCache(kind, { checked: now, list: before });
@@ -302,7 +304,7 @@ async function refreshList<Field extends string>(kind: ListKind<Field>, config: 
       // Todavía no hay lista publicada: no hay ningún modelo en ella
       await response.body?.cancel().catch(() => {});
       writeCache(kind, { checked: now, list: null });
-      return keysOf(before) !== "";
+      return inUse() !== used;
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
@@ -325,7 +327,7 @@ async function refreshList<Field extends string>(kind: ListKind<Field>, config: 
       throw new Error("es más vieja que la guardada");
     }
     writeCache(kind, { checked: now, list: check.list });
-    return keysOf(before) !== keysOf(check.list);
+    return inUse() !== used;
   } catch (err) {
     debugLog(`${kind.label}:`, (err as Error).message);
     return false;

@@ -143,12 +143,17 @@ test("vigilancia: un modelo que falla se confirma, y al que fallaba en el banco 
   assert.deepEqual(mine.problems.map((one) => [one.model, Boolean(one.broken)]), [["saldo", false], ["clave", false], ["pago", false], ["roto", true]]);
 });
 
-test("vigilancia: el resultado del banco solo vale unos días", () => {
+test("vigilancia: el resultado del banco solo vale unos días, y nada si después ya ha contestado", () => {
   const notices = Array(2).fill("kilo/x: 400 Provider returned error → pruebo otro");
   const result = { date: "2026-12-21T17:28:54.741Z", runs: [{ notices }, { notices }] };
-  assert.deepEqual([...vigilar.benchSuspects(result, new Date("2026-12-22T14:00:00Z"))], [["kilo/x", { failed: 4, asked: 4, date: "2026-12-21" }]]);
-  assert.equal(vigilar.benchSuspects(result, new Date("2026-12-25T14:00:00Z")).size, 0);
-  assert.equal(vigilar.benchSuspects(result, new Date("2026-12-20T14:00:00Z")).size, 0);
+  const suspects = (day, previous = null) => [...vigilar.benchSuspects(result, previous, new Date(`2026-12-${day}T14:00:00Z`)).keys()];
+  assert.deepEqual([...vigilar.benchSuspects(result, null, new Date("2026-12-22T14:00:00Z"))], [["kilo/x", { failed: 4, asked: 4, date: "2026-12-21" }]]);
+  assert.deepEqual([suspects("25"), suspects("20")], [[], []]);
+  // La vigilancia de antes del banco no dice nada de él; la de después, sí: si ya no está en su lista, es que contestó
+  const list = (generado, models) => ({ formato: 1, generado, conProblemas: models.map((modelo) => ({ proveedor: "kilo", modelo, desde: "2026-12-20" })) });
+  assert.deepEqual(suspects("22", list("2026-12-21T15:25:00Z", [])), ["kilo/x"]);
+  assert.deepEqual(suspects("23", list("2026-12-22T14:03:00Z", [])), []);
+  assert.deepEqual(suspects("23", list("2026-12-22T14:03:00Z", ["x"])), ["kilo/x"]);
   assert.equal(vigilar.benchSuspects({ ...result, date: "ayer" }).size, 0);
   assert.equal(vigilar.benchSuspects(null).size, 0);
 });
@@ -270,6 +275,10 @@ test("modelos con problemas: vipcode los deja detrás, sin quitarlos y sin tocar
     assert.equal(await answers(router), key(best));
     fs.writeFileSync(CACHE, JSON.stringify({ ...saved, list: { ...saved.list, generado: stamp(Date.now() - 3 * DAY - 60000) } }));
     assert.equal(await answers(new Router(cfg, providers, null)), key(best));
+    // Si la nueva trae los mismos que la caducada, también es un cambio: hay que volver a dejarlos detrás
+    reply = { json: { formato: 1, generado: stamp(), conProblemas: saved.list.conProblemas } };
+    assert.equal(await remote.refreshProblems(cfg, tomorrow + remote.RETIRED_CHECK_MS + 1000), true);
+    assert.equal(await answers(new Router(cfg, providers, null)), key(other));
   } finally {
     delete process.env.VIPCODE_REMOTE_CATALOG_URL;
     fs.rmSync(CACHE, { force: true });

@@ -382,14 +382,22 @@ export function buildProblems(results, previous = null, now = new Date()) {
   return { list, warning: null };
 }
 
-// Los que fallaban casi siempre en el último resultado del banco, si es reciente
-export function benchSuspects(result, now = new Date()) {
+// Los que fallaban casi siempre en el último resultado del banco, si es reciente. previous: la lista de la vigilancia
+// anterior; si es posterior al banco y no está en ella, es que desde entonces ya ha contestado, y lo del banco no cuenta
+export function benchSuspects(result, previous = null, now = new Date()) {
   const at = Date.parse(result?.date);
   if (!Number.isFinite(at) || at > now.getTime() || now.getTime() - at > BENCH_MAX_AGE_MS) {
     return new Map();
   }
+  const old = previous ? validateProblems(previous, now.getTime()) : { ok: false };
+  const checked = old.ok && Date.parse(old.list.generado) > at;
+  const failing = new Set(old.ok ? old.list.conProblemas.map((entry) => `${entry.proveedor}/${entry.modelo}`) : []);
   const date = new Date(at).toISOString().slice(0, 10);
-  return new Map(failingModels(result).map(({ model, failed, asked }) => [model, { failed, asked, date }]));
+  return new Map(
+    failingModels(result)
+      .filter(({ model }) => !checked || failing.has(model))
+      .map(({ model, failed, asked }) => [model, { failed, asked, date }]),
+  );
 }
 
 // El resultado del banco que se ha descargado, o null si no hay (la vigilancia no depende de él)
@@ -445,7 +453,8 @@ async function main() {
   // Todos a la vez (cada uno pregunta a sus modelos de uno en uno)
   const providers = CATALOG.filter((provider) => !provider.local);
   const valueOf = (flag) => (process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : undefined);
-  const suspects = benchSuspects(readBench(valueOf("--banco")));
+  const problemsBefore = valueOf("--problemas") ? await published("modelos-con-problemas.json") : null;
+  const suspects = benchSuspects(readBench(valueOf("--banco")), problemsBefore);
   const results = await Promise.all(providers.map((provider) => checkProvider(provider, { suspects })));
   const report = renderReport(results);
   console.log(report);
@@ -465,7 +474,7 @@ async function main() {
   }
   const problemsFile = valueOf("--problemas");
   if (problemsFile) {
-    const { list, warning } = buildProblems(results, await published("modelos-con-problemas.json"));
+    const { list, warning } = buildProblems(results, problemsBefore);
     if (warning) {
       console.log(`\n⚠ ${warning}`);
     }

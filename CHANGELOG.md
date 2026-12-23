@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **vipcode deja para el final los modelos gratis que fallan estos días.** Un modelo puede seguir existiendo y no funcionar: en diciembre, el mejor de los que no piden clave estuvo dos días dando error a todo, y vipcode lo probaba el primero en cada paso. Ahora la vigilancia diaria de vipcode comprueba cuáles fallan y publica la lista, y vipcode la descarga una vez al día, junto a la de modelos retirados, y los prueba después de los demás. No los quita, no toca tus favoritos, tu `/model` ni tu `order`, y cuando la vigilancia los ve funcionar otra vez recuperan su sitio, como mucho un día después (la lista caduca a los tres días). En `/models` lo dice al lado de cada uno. Con `"remoteCatalog": false` no se descarga ninguna de las dos.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad
