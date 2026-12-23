@@ -30,7 +30,8 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 | `src/index.ts` | La línea de comandos: `vipcode`, `vipcode run`, `auth`, `skills`, `doctor`… |
 | `src/app.ts` | La aplicación: configuración, proveedores, comandos con `/` y sesiones |
 | `src/agent.ts` | El agente: el bucle de pedir al modelo, ejecutar herramientas y seguir, y los subagentes |
-| `src/router.ts` | Elige el modelo y cambia de uno a otro: límites, pausas, saturados, lentos, proveedores caídos y el cálculo de tokens |
+| `src/router.ts`, `src/router-types.ts` | Elige el modelo y cambia de uno a otro (límites, pausas, saturados, lentos, proveedores caídos y gasto), y los tipos de lo que se le pide y lo que devuelve |
+| `src/router-messages.ts`, `src/router-replies.ts` | Los mensajes que se mandan a cada proveedor (con el cálculo de tokens), y qué significan sus errores y sus cabeceras de límites |
 | `src/context.ts` | La versión resumida de las conversaciones que no caben en los modelos libres |
 | `src/catalog.ts`, `src/discovery.ts` | Los proveedores gratuitos y sus modelos, y cómo se descubren los nuevos |
 | `src/tools.ts`, `src/tools-base.ts` | La lista de herramientas del agente y cómo se ejecuta cada llamada, y lo común a todas: qué es una herramienta y que ninguna ruta salga del proyecto |

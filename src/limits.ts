@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import pc from "picocolors";
 import type { ProviderConfig } from "./config.js";
-import type { LimitSnapshot, LimitWindow, Router, Slot } from "./router.js";
+import type { Router } from "./router.js";
+import type { LimitSnapshot, LimitWindow, Slot } from "./router-types.js";
 
 // Cuánto te queda de cada plan gratis: lo que dice el proveedor en sus cabeceras y, si no lo dice, sus límites
 // conocidos menos lo que ha pedido vipcode

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import crypto from "node:crypto";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
-import { estimateTokens } from "./router.js";
+import { estimateTokens } from "./router-messages.js";
 import { truncate } from "./tools-base.js";
 
 // Cuando la conversación entera no cabe en ningún modelo libre, al modelo se le manda una vista: un resumen de lo de
