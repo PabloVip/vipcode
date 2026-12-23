@@ -863,6 +863,34 @@ test("seguridad: las instantáneas no ejecutan nada de un repositorio metido en 
   }
 });
 
+test("/undo no toca un repositorio que ha aparecido (ni lo que se llama igual en su carpeta), sigue con lo demás y lo dice", async () => {
+  const dir = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  const put = (name, text) => (fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }), fs.writeFileSync(path.join(dir, name), text));
+  const read = (name) => fs.readFileSync(path.join(dir, name), "utf8");
+  put("b.txt", "uno\n");
+  put("sub/a.txt", "lo de antes\n");
+  const snapshots = new Snapshots(dir, true);
+  const first = await snapshots.track();
+  // Un mensaje borra una carpeta; en el siguiente aparece ahí un repositorio con un fichero que se llama igual
+  fs.rmSync(path.join(dir, "sub"), { recursive: true });
+  const second = await snapshots.track();
+  put("b.txt", "dos\n");
+  const sub = repo(path.join(dir, "sub"));
+  const third = await snapshots.track();
+  put("sub/a.txt", "mi trabajo\n");
+  const intact = () => assert.deepEqual([read("sub/a.txt"), git(sub, "log", "--format=%s")], ["mi trabajo\n", "uno\n"]);
+  assert.deepEqual(await snapshots.revert(second, third), { files: ["b.txt"], kept: ["sub/"] });
+  assert.equal(read("b.txt"), "uno\n");
+  intact();
+  assert.deepEqual(await snapshots.revert(first, second), { files: [], kept: ["sub/a.txt"] });
+  intact();
+  assert.deepEqual((await snapshots.revert(third, second)).files, ["b.txt"]);
+  // Y sin instantánea del final, lo mismo
+  assert.deepEqual(await snapshots.restore(first), ["b.txt"]);
+  assert.equal(read("b.txt"), "uno\n");
+  intact();
+});
+
 test("seguridad: un hook tuyo con git no se ejecuta en un repositorio que ejecuta programas hasta que confías en la carpeta", async () => {
   const mark = marker();
   const dir = repo();

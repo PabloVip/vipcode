@@ -135,6 +135,7 @@ export const COMMANDS: Record<string, string> = {
   "Usa la skill «{0}» para esto.{1}\n\n{2}": "Use the skill \"{0}\" for this.{1}\n\n{2}",
   "Comando desconocido: {0}. Escribe /help": "Unknown command: {0}. Type /help",
   "agente: {0}": "agent: {0}",
+  "No he {0} nada en {1}: es un repositorio de git, y lo que tiene dentro no está en las instantáneas. Si sobra, bórralo tú.": "I haven't {0} anything in {1}: it's a git repository, and what's inside isn't in the snapshots. If you don't need it, delete it yourself.",
   "No he {0} este fichero porque ha cambiado después de ese mensaje (lo has editado tú, o algo que siguió en marcha), y no quiero pisar ese trabajo: {1}. Si quieres, cámbialo a mano o pídeselo al agente.": "I haven't {0} this file because it changed after that message (you edited it, or something that kept running did), and I don't want to overwrite that work: {1}. If you like, change it by hand or ask the agent.",
   "No he {0} estos ficheros porque han cambiado después de ese mensaje (lo has editado tú, o algo que siguió en marcha), y no quiero pisar ese trabajo: {1}. Si quieres, cámbialo a mano o pídeselo al agente.": "I haven't {0} these files because they changed after that message (you edited them, or something that kept running did), and I don't want to overwrite that work: {1}. If you like, change them by hand or ask the agent.",
   // src/app-commit.ts

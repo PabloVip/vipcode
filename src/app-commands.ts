@@ -670,8 +670,14 @@ export function commandSuggestions(app: App): { name: string; description: strin
   return list;
 }
 
-// /undo y /redo: los ficheros que no se han tocado porque han cambiado después de ese mensaje
-function keptNotice(files: string[], done: string): string {
+// /undo y /redo: los ficheros que no se han tocado porque han cambiado después de ese mensaje, y los repositorios (acabados en /)
+function keptNotice(all: string[], done: string): string {
+  const repos = all.filter((file) => file.endsWith("/"));
+  const files = all.filter((file) => !file.endsWith("/"));
+  if (repos.length > 0) {
+    const text = t`No he ${done} nada en ${repos.join(", ")}: es un repositorio de git, y lo que tiene dentro no está en las instantáneas. Si sobra, bórralo tú.`;
+    return files.length > 0 ? `${text}\n${keptNotice(files, done)}` : text;
+  }
   if (files.length === 1) {
     return t`No he ${done} este fichero porque ha cambiado después de ese mensaje (lo has editado tú, o algo que siguió en marcha), y no quiero pisar ese trabajo: ${files[0]}. Si quieres, cámbialo a mano o pídeselo al agente.`;
   }
