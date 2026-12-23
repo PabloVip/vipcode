@@ -27,8 +27,9 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 const { App } = await import("../dist/app.js");
 const { cleanCommitMessage, commitLine } = await import("../dist/commit.js");
 
+// git lanza tras cada commit una limpieza en segundo plano, que cambia .git mientras la prueba lo copia o lo borra: aquí no
 function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8" });
+  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, encoding: "utf8" });
 }
 
 // Un repositorio con un commit y quién eres configurado solo en él

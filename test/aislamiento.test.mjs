@@ -63,7 +63,8 @@ function project(files = {}, name = `proyecto-${++count}`) {
   }
   return root;
 }
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+// git lanza tras cada commit una limpieza en segundo plano, que cambia .git mientras la prueba lo copia o lo borra: aquí no
+const git = (cwd, ...args) => execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 function repo(files = { "a.txt": "a\n" }, name) {
   const root = project(files, name);
   git(root, "init", "-q");

@@ -33,7 +33,8 @@ const { projectTrust, trustProject } = await import("../dist/trust.js");
 after(() => fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 const unix = { skip: process.platform === "win32" && "en Windows no hay aislamiento" };
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+// git lanza tras cada commit una limpieza en segundo plano, que cambia .git mientras la prueba lo copia o lo borra: aquí no
+const git = (cwd, ...args) => execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 let count = 0;
 function put(root, files) {
   for (const [file, text] of Object.entries(files)) {
@@ -259,7 +260,7 @@ test("cada cosa se avisa una vez, a la persona y al modelo, y lo que has aprobad
 
 const trusted = (root) => (trustProject(root, undefined, { git: true }), root);
 // Lo que diría vipcode si se abriera otra vez
-const reopened = (root) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `import { trustsGit } from ${JSON.stringify(new URL("../dist/git-risk.js", import.meta.url).href)}; console.log(trustsGit(process.argv[1], process.argv[1]))`, root], { encoding: "utf8" }));
+const reopened = (root) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `import { trustsGit } from ${JSON.stringify(new URL("../dist/git-risk.js", import.meta.url).href)}; console.log(String(trustsGit(process.argv[1], process.argv[1])))`, root], { encoding: "utf8" }));
 
 test("si aparece algo se pierde la confianza en ese git, también la de las carpetas de arriba, y se dice; vuelve con «vipcode trust»", unix, async () => {
   const outer = path.join(BASE, `codigo-${++count}`);

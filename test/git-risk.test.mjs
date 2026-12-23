@@ -39,7 +39,8 @@ const { sandboxSettings } = await import("../dist/sandbox-config.js");
 const trust = await import("../dist/trust.js");
 
 const slash = (file) => file.replace(/\\/g, "/");
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+// git lanza tras cada commit una limpieza en segundo plano, que cambia .git mientras la prueba lo copia o lo borra: aquí no
+const git = (cwd, ...args) => execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 let count = 0;
 
 function repo(dir = path.join(shared.dir, `repo${++count}`)) {

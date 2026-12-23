@@ -29,8 +29,9 @@ const { checkFinding, parseFindings, splitParts, REVIEWER } = await import("../d
 const { hideKeys, reviewBase, reviewChanges, safeGit } = await import("../dist/review-diff.js");
 const { trustProject } = await import("../dist/trust.js");
 
+// git lanza tras cada commit una limpieza en segundo plano, que cambia .git mientras la prueba lo copia o lo borra: aquí no
 function git(cwd, ...args) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 }
 
 // Un repositorio con un commit

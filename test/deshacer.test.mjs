@@ -22,7 +22,8 @@ const { App } = await import("../dist/app.js");
 const { Snapshots } = await import("../dist/snapshot.js");
 const tools = await import("../dist/tools.js");
 
-const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=x", "-c", "user.email=x@example.com", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+// git lanza tras cada commit una limpieza en segundo plano, que cambia .git mientras la prueba lo copia o lo borra: aquí no
+const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "maintenance.auto=false", "-c", "user.name=x", "-c", "user.email=x@example.com", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 
 // Un proyecto temporal con lo justo para cambiarlo y mirar cómo queda
 function project(files) {
