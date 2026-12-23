@@ -115,7 +115,8 @@ function topLevel(root: string): string {
 // Lo que el modelo tiene que saber de vipcode para no ir a buscarlo por el disco ni inventárselo: qué es, qué comandos
 // tiene la interfaz (los escribe la persona, no el modelo) y qué agentes hay
 function aboutVipcode(agentNames: string[]): string {
-  const commands = BUILTIN_COMMANDS.map((command) => `/${commandName(command)}${command.args ? ` ${t(command.args)}` : ""}`).join(", ");
+  // /idioma, solo en inglés: con vipcode ya en español nadie pregunta cómo ponerlo, y esto se paga en cada petición
+  const commands = BUILTIN_COMMANDS.filter((command) => command.name !== "idioma" || language() === "en").map((command) => `/${commandName(command)}${command.args ? ` ${t(command.args)}` : ""}`).join(", ");
   return `About yourself: you are vipcode ${VERSION} (${REPO_URL}), a terminal coding agent that routes each request to free cloud AI models and jumps to another provider when one runs out; the model answering may change between steps. The user types these slash commands in the vipcode interface (you cannot run them): ${commands}. \`vipcode -c\` continues the last session of the folder. Agents: ${agentNames.join(", ")}. If the user asks about vipcode itself, answer from this; never search the disk or the user's folders to learn about vipcode.`;
 }
 

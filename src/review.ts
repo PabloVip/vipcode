@@ -9,7 +9,8 @@ import { type AgentDefinition, MAIN_AGENT } from "./agents.js";
 import type { UiAdapter } from "./app-types.js";
 import type { Config } from "./config.js";
 import { afterText, language, msg, t } from "./i18n.js";
-import { type ChangedFile, type DiffLine, changesOutside, hiddenMark, hideKeys, reviewBase, reviewChanges, safeGit } from "./review-diff.js";
+import { hiddenMark } from "./debug.js";
+import { type ChangedFile, type DiffLine, changesOutside, hideKeys, reviewBase, reviewChanges, safeGit } from "./review-diff.js";
 import type { Router } from "./router.js";
 import { estimateTokens } from "./router-messages.js";
 import { showLine, stripControl } from "./sanitize.js";
@@ -23,6 +24,7 @@ import { joinList } from "./trustinfo.js";
 // ficheros con claves ni los pide
 export const REVIEWER: AgentDefinition = {
   name: "revisor",
+  english: "reviewer",
   description: msg("Revisa tus cambios (solo lectura)"),
   mode: "subagent",
   prompt:

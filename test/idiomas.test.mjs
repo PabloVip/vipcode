@@ -99,7 +99,6 @@ const UNTRANSLATED = [
   ["src/permission-keys.ts", /^y$/, "una tecla"],
   ["src/prompt.ts", /^For tasks with 3 or more steps/, "ya está en inglés"],
   ["src/remote-catalog.ts", /./, "registro de depuración"],
-  ["src/review-diff.ts", /^\[clave oculta\]$/, "lo que pone redactKeys, para cambiarlo por el texto traducido"],
   ["src/review.ts", /^Answer in Spanish/, "lo que se le pide al modelo en español (en inglés hay otro)"],
   ["src/router.ts", /^ninguna$/, "registro de depuración"],
   ["src/runjson.ts", /^todos$/, "un campo del JSON"],
@@ -256,6 +255,8 @@ test("idiomas: en inglés, el prompt y las herramientas no gastan más que en es
       const tools = toolDefinitions([...CORE_TOOLS, taskTool(agents.filter((item) => item.mode !== "primary"))]);
       return { tools, text: systemPrompt(ws.proj, { agent, toolNames: tools.map((tool) => tool.function.name), instructions: [], agentNames: agents.map((item) => item.name) }) + JSON.stringify(tools) };
     });
+  assert.match(sent("en", agents[0]).text, /\/language \[auto/);
+  assert.doesNotMatch(sent("es", agents[0]).text, /\/idioma/, "en español el prompt es el de siempre");
   for (const agent of agents) {
     const [es, en] = ["es", "en"].map((lang) => sent(lang, agent));
     assert.ok(en.text.length <= es.text.length, `${agent.name}: ${en.text.length} letras en inglés y ${es.text.length} en español`);
@@ -284,7 +285,7 @@ test("idiomas: los fallos de los proveedores se clasifican igual en los dos idio
 });
 
 test("idiomas: /review entiende la respuesta del modelo en los dos formatos que pide", async () => {
-  const { formatFindings, parseFindings, reviewPrompt } = await load("review");
+  const { REVIEWER, formatFindings, parseFindings, reviewPrompt } = await load("review");
   const answers = {
     es: "### GRAVE a.js:3\nCódigo: `x()`\nQué pasa: no existe\nFalla con: cualquier entrada",
     en: "### HIGH a.js:3\nCode: `x()`\nProblem: no existe\nFails with: cualquier entrada",
@@ -300,6 +301,14 @@ test("idiomas: /review entiende la respuesta del modelo en los dos formatos que 
   assert.match(prompt("en"), /HIGH path\/file/);
   assert.doesNotMatch(prompt("en"), /Spanish|GRAVE/);
   assert.match(speaking("en", () => formatFindings(parsed[0].findings)), /High[\s\S]*\*\*Fails with:\*\*/);
+  assert.deepEqual(["es", "en"].map((lang) => speaking(lang, () => agentLabel(REVIEWER))), ["revisor", "reviewer"]);
+});
+
+test("idiomas: lo que se pone en el sitio de una clave también se traduce, y se sigue ocultando igual", async () => {
+  const { redactKeys, redactSecrets } = await load("debug");
+  const hidden = (lang) => speaking(lang, () => [redactKeys("sk-abcdefghijkl"), redactSecrets("Authorization: Bearer zzzzzzzzzzzz")]);
+  assert.deepEqual(hidden("es"), ["[clave oculta]", "Authorization: Bearer [clave oculta]"]);
+  assert.deepEqual(hidden("en"), ["[hidden key]", "Authorization: Bearer [hidden key]"]);
 });
 
 // Lo que sale por la terminal, sin nada en español

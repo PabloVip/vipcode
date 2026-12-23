@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { type GitResult, runGit } from "./commit.js";
-import { redactKeys } from "./debug.js";
+import { hiddenMark, redactKeys } from "./debug.js";
 import { msg, t } from "./i18n.js";
 import { isInside } from "./paths.js";
 import { showLine } from "./sanitize.js";
@@ -447,11 +447,6 @@ function readNew(root: string, file: ChangedFile) {
   }
 }
 
-// Lo que se pone en el sitio de una clave
-export function hiddenMark(): string {
-  return t("[clave oculta]");
-}
-
 // Claves escritas en el código: se tapan antes de mandarlo, sin romper lo demás de la línea. «sure»: tiene la forma de una
 // clave de verdad (las otras son contraseñas entre comillas y parecidos, que en unas pruebas serán inventadas)
 export function hideKeys(lines: DiffLine[]): { lines: DiffLine[]; sure: number[] } {
@@ -460,7 +455,7 @@ export function hideKeys(lines: DiffLine[]): { lines: DiffLine[]; sure: number[]
   // Dentro de una clave privada, que ocupa muchas líneas: se tapa entera y se cuenta una vez
   let inside = false;
   const hidden = lines.map((line) => {
-    let text = redactKeys(line.text).replaceAll("[clave oculta]", mark);
+    let text = redactKeys(line.text);
     const starts = !inside && /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(line.text);
     if (line.kind === "+" && !inside && (starts || text !== line.text)) {
       sure.push(line.line);

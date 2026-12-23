@@ -129,7 +129,9 @@ export function scan(files = sourceFiles()) {
           if (HIDDEN_CALLS.test(text.slice(node.expression.pos, node.expression.end).trim())) {
             // Los argumentos que son texto no se enseñan; lo que tengan dentro, sí se mira
             visit(node.expression);
-            node.arguments.forEach(visitHidden);
+            // …menos lo que un replace pone en su sitio
+            const shown = /\.replace(All)?$/.test(text.slice(node.expression.pos, node.expression.end)) ? 1 : Infinity;
+            node.arguments.forEach((item, i) => (i < shown ? visitHidden(item) : visit(item)));
             return;
           }
         }
