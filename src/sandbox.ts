@@ -7,7 +7,7 @@ import path from "node:path";
 import { bwrapPlan, findBwrap } from "./bubblewrap.js";
 import { realPath } from "./permissions.js";
 import { type SandboxSettings, sandboxSettings } from "./sandbox-config.js";
-import { type SandboxPolicy, pnpmDirs, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
+import { type SandboxPolicy, pnpmDirs, sandboxCacheDir, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
 import { SANDBOX_EXEC, seatbeltArgs } from "./seatbelt.js";
 import { type Shell, findProgram } from "./shell.js";
 
@@ -115,12 +115,12 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
   }
   let policy: SandboxPolicy;
   try {
-    // En Linux solo se puede montar lo que existe
-    if (process.platform === "linux" && findProgram("pnpm")) {
+    // Solo se deja escribir en lo que existe
+    if (findProgram("pnpm")) {
       pnpmDirs().forEach((dir) => fs.mkdirSync(dir, { recursive: true }));
     }
+    fs.mkdirSync(sandboxCacheDir(), { recursive: true, mode: 0o700 });
     policy = sandboxPolicy(settings, root, sessionDirs().tmp);
-    fs.mkdirSync(policy.cache, { recursive: true, mode: 0o700 });
   } catch (err) {
     return { problem: (err as Error).message, fix: "" };
   }

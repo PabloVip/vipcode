@@ -171,7 +171,8 @@ export function sandboxPolicy(settings: SandboxSettings, projectRoot: string, tm
   return {
     root,
     network: settings.network,
-    writable: unique([root, ...gitDirs, cache, ...pnpmDirs(home).map(realPath), ...extra]),
+    // Las de fuera, solo si existen: en el sitio de una que no existe, un comando podría crear un enlace a cualquier otra
+    writable: unique([root, ...gitDirs, cache, ...[...pnpmDirs(home).map(realPath), ...extra].filter((dir) => fs.existsSync(dir))]),
     hidden: unique([...hidden, ...data]),
     locked: unique(locked),
     gitDirs,

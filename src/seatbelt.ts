@@ -41,17 +41,17 @@ const BASE = `(version 1)
   (global-name "com.apple.system.notification_center")
   (global-name "com.apple.FSEvents"))
 (allow ipc-posix-sem ipc-posix-shm)
-(allow user-preference-read)
 
-; Terminales nuevas (script, expect, pty de Python), no las que ya están abiertas
+; Leer, todo menos lo que se oculta más abajo
+(allow file-read*)
+
+; Terminales nuevas (script, expect, pty de Python), no las que ya están abiertas: en ellas se lee lo que tecleas
+(deny file-read* (regex #"^/dev/ttys[0-9]+$"))
 (allow pseudo-tty)
 (allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
 (allow file-read* file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 (allow file-write-data file-ioctl (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper"))
 (allow file-write-data (regex #"^/dev/fd/[0-9]+$"))
-
-; Leer, todo menos lo que se oculta más abajo
-(allow file-read*)
 `;
 
 const NETWORK = `
@@ -84,6 +84,12 @@ export function seatbeltArgs(policy: SandboxPolicy): string[] {
   const each = (filter: string, files: string[]) => files.map((file) => `  (${filter} ${param(file)})`).join("\n");
   const root = param(policy.root);
   const git = LOCKED_GIT_NAMES.map(anyCase).join("|");
+  // Los repositorios de los submódulos y las fichas de los worktrees, que están dentro de la carpeta de git: ni su configuración ni
+  // mover sus carpetas (se pondrían otras en su lugar)
+  const nested = (dir: string, prefix: string) => `(deny file-write*
+  (require-all (subpath ${dir}) (regex #"${prefix}/modules/(.*/)?(${git})(/|$)"))
+  (require-all (subpath ${dir}) (regex #"${prefix}/worktrees/[^/]+/(${git}|gitdir)(/|$)")))
+(deny file-write-unlink (require-all (subpath ${dir}) (regex #"${prefix}/(modules|worktrees)(/|$)") (vnode-type DIRECTORY)))`;
   const sections = [
     BASE,
     policy.network === true ? NETWORK : policy.network === "local" ? LOCAL_NETWORK : "",
@@ -95,15 +101,13 @@ export function seatbeltArgs(policy: SandboxPolicy): string[] {
     `\n; Lo que se ejecutaría después sin aislar\n(deny file-write*\n${each("subpath", policy.locked)}
   (require-all (subpath ${root}) (regex #"/${anyCase(".git")}(/(${git})(/|$)|$)"))
   (require-all (subpath ${root}) (require-not (regex #"/node_modules/")) (regex #"/(${LOCKED_NAMES.map(anyCase).join("|")})(/|$)")))`,
-    ...policy.gitDirs.map((dir) => {
-      const value = param(dir);
-      return `(deny file-write*
-  (require-all (subpath ${value}) (regex #"/modules/(.*/)?(${git})(/|$)"))
-  (require-all (subpath ${value}) (regex #"/worktrees/[^/]+/(${git}|gitdir)(/|$)")))`;
-    }),
+    nested(root, `/${anyCase(".git")}`),
+    ...policy.gitDirs.map((dir) => nested(param(dir), "")),
     // Los secretos: ni leerlos ni cambiarlos. Que existen y cuánto ocupan sí se ve (si no, fallaría hasta «ls -la ~»)
     `\n; Secretos\n(deny file-read* file-write*\n${each("subpath", policy.hidden)})\n(allow file-read-metadata)`,
-    `(deny file-write-unlink\n${each("literal", parentsOf([policy.root, ...policy.locked, ...policy.hidden, ...policy.gitDirs].concat(policy.gitDirs.map((dir) => `${dir}/x`))))})`,
+    // Ni quitar o mover las carpetas que llevan a todo lo anterior: en su lugar se pondría otra, o un enlace a tu carpeta personal
+    // que el siguiente comando seguiría
+    `(deny file-write-unlink\n${each("literal", parentsOf([...[...policy.writable, policy.tmp].map((dir) => `${dir}/x`), ...policy.locked, ...policy.hidden]))})`,
   ];
   return ["-p", sections.join("\n"), ...params];
 }
