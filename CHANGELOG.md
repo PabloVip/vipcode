@@ -4,6 +4,11 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Seguridad
+
+- **vipcode ya no se baja paquetes de npm sin decírtelo.** Al editar JavaScript, el TypeScript que trae vipcode lanzaba por su cuenta un `npm install` en segundo plano para bajarse los tipos de las dependencias del proyecto a la caché de tu usuario (sin ejecutar sus scripts), y seguía en marcha después de cerrar vipcode. Ahora está desactivado: para los errores que vipcode le enseña al modelo no hacía falta.
+- **Dependencias con fallos de seguridad conocidos, al día.** La importante es cross-spawn (7.1.2), que en Windows lanza los programas instalados con npm y no escapaba bien algunos argumentos. En vipcode esos argumentos nunca los pone el modelo (son fijos, o los de tu configuración), así que no se podía aprovechar. Las demás (hono, @hono/node-server y es-toolkit) llegan con otras librerías y vipcode no usa la parte afectada.
+
 ### Añadido
 
 - **Claude Opus 5.6 y Sonnet 5.6**, para quien use su clave de Anthropic. Cuestan lo mismo que los 5.5, que siguen en el catálogo, y pasan a ser los primeros de cada tamaño. Piensan con esfuerzo medio, el que recomienda Anthropic para empezar; con `reasoningEffort` en el modelo puedes poner más o menos (también `xhigh` y `max`).
@@ -23,6 +28,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Cuando otro Claude coge el relevo a mitad de una respuesta**, porque el primero la rechaza por sus filtros, ya no se ejecutan las llamadas a herramientas que había empezado el primero, y el gasto cuenta lo de los dos, cada uno a su precio.
 - **Una respuesta de Claude cortada porque no le cabe más en el contexto** se trata como cortada: sus llamadas a medias no se ejecutan.
 - **Los límites largos dicen lo que son.** OVHcloud contestó que faltaban 888.070 segundos y vipcode decía «límite por minuto → pausa 888070 s». Ahora dice qué límite es según lo que dura (por minuto, por hora, diario, mensual) y en unidades que se entienden («dice que vuelve en 10 días»), también en `/models`. Además, si el proveedor dice que tarda más de una hora sin decir que sea un límite diario, vipcode lo vuelve a probar antes, a los 10 minutos y cada vez más tarde, y ninguna pausa pasa de un día: muchos límites son por IP y se acaban al cambiar de red. Y entiende más formas de decir cuánto falta («try again in 20 seconds», «450ms», «2 hours»), que antes contaban como un minuto.
+- **Vuelven los errores de TypeScript y JavaScript después de cada edición.** Desde el 17 de diciembre, quien instalaba o actualizaba vipcode recibía TypeScript 7.1, que cambió por dentro, y vipcode dejaba de ver los errores sin decir nada. Ahora funciona con esa versión, no se pasa solo a otra sin haberla probado y, si aun así no arranca, `/lsp` dice por qué.
 
 ## [0.6.0] - 2026-12-17
 

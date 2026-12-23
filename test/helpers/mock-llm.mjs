@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeTemp } from "../../scripts/temporales.mjs";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const CLI = path.join(ROOT, "dist", "index.js");
@@ -198,8 +199,12 @@ export function tempWorkspace(files = {}) {
       return fs.existsSync(path.join(proj, name));
     },
     cleanup() {
-      // En Windows una carpeta no se puede borrar mientras algún programa la use: se reintenta un poco
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      // Se reintenta un poco, por si un programa que se está cerrando todavía la usa. Si ni así, la prueba falla: queda
+      // alguno en marcha
+      const error = removeTemp(dir);
+      if (error) {
+        throw error;
+      }
     },
   };
 }
