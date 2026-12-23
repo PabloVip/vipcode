@@ -4,6 +4,23 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Claude Opus 5.6 y Sonnet 5.6**, para quien use su clave de Anthropic. Cuestan lo mismo que los 5.5, que siguen en el catálogo, y pasan a ser los primeros de cada tamaño. Piensan con esfuerzo medio, el que recomienda Anthropic para empezar; con `reasoningEffort` en el modelo puedes poner más o menos (también `xhigh` y `max`).
+- **Los errores propios de Anthropic, explicados.** Si tu organización no tiene la retención de datos que exige Opus 5.6, vipcode te dice dónde activarla y sigue con otro modelo. Si llegas al tope de gasto del mes de tu cuenta, lo dice y no vuelve a intentarlo hasta la fecha que da Anthropic. Y si Claude rechaza una petición por sus filtros de seguridad, dice por qué motivo.
+
+### Cambiado
+
+- **Si trabajas solo con Claude, los subagentes van a Sonnet y no a Opus**, que cuesta el doble. Para que usen otro, pon `subagent` en `models` de tu configuración.
+- **Las respuestas de Claude pueden ser el doble de largas** (128.000 tokens, contando lo que piensa) antes de cortarse.
+
+### Corregido
+
+- **Un Claude recién salido ya no queda detrás del anterior.** Mientras LLM Stats no tiene su nota, vipcode usa la de la versión anterior más cercana; antes, Opus 5.6 se habría quedado con la de Opus 5, por debajo de Opus 5.5.
+- **Claude conserva lo que ha razonado entre una herramienta y la siguiente.** vipcode le cambiaba el identificador a sus llamadas al devolvérselas, y eso puede invalidar el razonamiento que va detrás.
+- **Cuando otro Claude coge el relevo a mitad de una respuesta**, porque el primero la rechaza por sus filtros, ya no se ejecutan las llamadas a herramientas que había empezado el primero, y el gasto cuenta lo de los dos, cada uno a su precio.
+- **Una respuesta de Claude cortada porque no le cabe más en el contexto** se trata como cortada: sus llamadas a medias no se ejecutan.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad
