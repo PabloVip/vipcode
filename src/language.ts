@@ -14,14 +14,14 @@ export type LanguageSetting = "auto" | Language;
 export const LANGUAGE_NAMES: Record<Language, string> = { es: "Español", en: "English" };
 
 // En estos se entiende mejor el español que el inglés
-const SPANISH = /^(es|ca|gl|eu)\b/i;
+const SPANISH = /^(es|ca|gl|eu)(?![a-z])/i;
 
 export function languageSetting(value: unknown): LanguageSetting {
   const text = String(value ?? "").trim().toLowerCase();
-  if (/^es\b|^español$|^espanol$|^spanish$|^castellano$/.test(text)) {
+  if (/^es(?![a-zñ])|^español$|^espanol$|^spanish$|^castellano$/.test(text)) {
     return "es";
   }
-  return /^en\b|^english$|^ingl[eé]s$/.test(text) ? "en" : "auto";
+  return /^en(?![a-z])|^english$|^ingl[eé]s$/.test(text) ? "en" : "auto";
 }
 
 // El idioma del sistema, como «es_ES.UTF-8» o «en-US», o null si no se sabe. Primero lo que diga el entorno (la terminal);
