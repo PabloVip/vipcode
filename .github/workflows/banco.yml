@@ -2,7 +2,8 @@ name: Banco de tareas
 
 # Una vez a la semana mide cómo terminan el trabajo los modelos gratis (scripts/banco-tareas.mjs): cuántas tareas resuelven,
 # con pruebas que decide el script y no el modelo, y cuántas veces dicen que está hecho sin estarlo. El informe sale en el
-# resumen de la tarea y el resultado se guarda para compararlo con --comparar. No abre avisos: es una medida, no una alarma.
+# resumen de la tarea y el resultado se guarda para compararlo con --comparar. No abre avisos: es una medida, no una alarma
+# (la vigilancia diaria lee el último resultado y vuelve a preguntar a los modelos que fallaban casi siempre).
 # También se puede lanzar a mano desde la pestaña Actions, y entonces compararla con una versión publicada: las dos se
 # intercalan tarea a tarea y se alterna cuál va primero, para que ninguna se quede con el cupo de los mejores modelos.
 on:

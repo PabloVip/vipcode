@@ -1206,7 +1206,7 @@ test("vigilancia: dice qué modelos del catálogo ya no existen o no contestan, 
     apiKeyEnv: "GROQ_API_KEY",
     models: [{ id: "vivo", context: 1000, reasoningEffort: "medium" }, { id: "roto", context: 1000 }, { id: "limitado", context: 1000 }, { id: "desaparecido", context: 1000 }],
   };
-  const result = await vigilar.checkProvider(provider, { env: { GROQ_API_KEY: secret }, pauseMs: 0, timeoutMs: 5000 });
+  const result = await vigilar.checkProvider(provider, { env: { GROQ_API_KEY: secret }, pauseMs: 0, confirmMs: 0, timeoutMs: 5000 });
   assert.deepEqual(
     result.problems.map((problem) => [problem.model, problem.detail.split(":")[0]]),
     [
@@ -1217,7 +1217,7 @@ test("vigilancia: dice qué modelos del catálogo ya no existen o no contestan, 
   assert.deepEqual(result.warnings, [{ model: "limitado", detail: "límite de peticiones" }]);
   // Se le pregunta como lo hace vipcode: con una herramienta, con su nivel de razonamiento y con la clave
   const chats = mock.chats();
-  assert.deepEqual(chats.map((chat) => chat.body.model), ["vivo", "roto", "limitado"]);
+  assert.deepEqual(chats.map((chat) => chat.body.model), ["vivo", "roto", "roto", "limitado"]);
   assert.equal(chats[0].body.tools[0].function.name, "leer_fichero");
   assert.equal(chats[0].body.reasoning_effort, "medium");
   assert.ok(!("reasoning_effort" in chats[1].body));

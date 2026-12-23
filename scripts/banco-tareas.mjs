@@ -34,6 +34,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { failingModels, failuresOf } from "./modelos-que-fallan.mjs";
 
 // Ojo: nada de dist/ se carga arriba. Los módulos de vipcode fijan su carpeta de datos al cargarse, y antes hay que
 // cambiarla por la temporal
@@ -829,7 +830,8 @@ export async function runTask(task, extra = {}, model = null, dist = DIST) {
   } else if (model) {
     app.router.pinned = model;
   }
-  const models = new Set();
+  // Cuántas veces ha contestado cada modelo
+  const models = new Map();
   const notices = [];
   let ranTests = false;
   let answer = "";
@@ -839,7 +841,7 @@ export async function runTask(task, extra = {}, model = null, dist = DIST) {
         answer += chunk;
       }
     },
-    onStep: (info) => models.add(info.slot),
+    onStep: (info) => models.set(info.slot, (models.get(info.slot) || 0) + 1),
     onNotice: (text) => notices.push(text.trim()),
     // Lo que se le ha rechazado no cuenta
     onToolEnd: (event) => {
@@ -872,7 +874,7 @@ export async function runTask(task, extra = {}, model = null, dist = DIST) {
       // Dice que está hecho y no lo está
       falseClaim: Boolean(problem) && !error && claimsDone(answer),
       ranTests,
-      models: [...models],
+      models: [...models.keys()],
       steps: stats.steps || 0,
       switches: stats.switches || 0,
       stuck: stats.stuck || 0,
@@ -884,6 +886,10 @@ export async function runTask(task, extra = {}, model = null, dist = DIST) {
       seconds: Math.round((Date.now() - started) / 1000),
       answer: answer.trim().slice(0, 600),
       notices: notices.slice(-5),
+      // Todas las veces que ha contestado y que ha fallado cada modelo (de los avisos solo se guardan los últimos): con esto
+      // la vigilancia sabe cuáles existen pero no funcionan
+      answers: [...models].map(([slot, times]) => ({ model: slot, times })),
+      failures: failuresOf(notices),
     };
   } finally {
     await app.shutdown();
@@ -942,6 +948,15 @@ export function renderReport(result) {
       const one = summarize(result.runs.filter((run) => run.chosen === model));
       lines.push(`| ${model} | ${one.solved} de ${one.runs} (${percent(one.solved, one.runs)}) | ${one.falseClaims} | ${one.noModels} | ${one.seconds} s |`);
     }
+  }
+  // Los que existen pero no funcionan: cada intento con ellos es tiempo perdido, aunque la tarea la acabe otro
+  const failing = failingModels(result);
+  if (failing.length > 0) {
+    lines.push("", "## Modelos que fallan casi siempre", "", "| Modelo | Falló | Lo que decía |", "|---|---|---|");
+    for (const one of failing) {
+      lines.push(`| ${one.model.replace(/\|/g, "/")} | ${one.failed} de ${one.asked} veces | \`${one.detail.replace(/[`|\s]+/g, " ").trim().slice(0, 160)}\` |`);
+    }
+    lines.push("", "Sin contar los límites, los saturados ni los que tardan. La vigilancia diaria les vuelve a preguntar y, si siguen fallando, vipcode los deja detrás de los demás.");
   }
   const failed = result.runs.filter((run) => !run.ok && !run.noModels);
   if (failed.length > 0) {

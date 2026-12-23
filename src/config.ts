@@ -239,7 +239,8 @@ export interface Config {
   autoUpdateModels: boolean;
   // Mirar cada hora en npm y GitHub si hay una versión nueva de vipcode
   checkUpdates: boolean;
-  // Descargar una vez al día la lista de modelos del catálogo que ya no existen, para saltárselos
+  // Descargar una vez al día las listas de modelos del catálogo que ya no existen, para saltárselos, y de los que fallan
+  // estos días, para dejarlos detrás
   remoteCatalog: boolean;
   // Usar los proveedores gratuitos que no piden clave (Kilo, OVHcloud, LLM7, Pollinations); pueden guardar lo que envías
   keyless: boolean;

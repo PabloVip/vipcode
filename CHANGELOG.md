@@ -8,6 +8,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 - **Claude Opus 5.6 y Sonnet 5.6**, para quien use su clave de Anthropic. Cuestan lo mismo que los 5.5, que siguen en el catálogo, y pasan a ser los primeros de cada tamaño. Piensan con esfuerzo medio, el que recomienda Anthropic para empezar; con `reasoningEffort` en el modelo puedes poner más o menos (también `xhigh` y `max`).
 - **Los errores propios de Anthropic, explicados.** Si tu organización no tiene la retención de datos que exige Opus 5.6, vipcode te dice dónde activarla y sigue con otro modelo. Si llegas al tope de gasto del mes de tu cuenta, lo dice y no vuelve a intentarlo hasta la fecha que da Anthropic. Y si Claude rechaza una petición por sus filtros de seguridad, dice por qué motivo.
+- **vipcode deja para el final los modelos gratis que fallan estos días.** Un modelo puede seguir existiendo y no funcionar: en diciembre, el mejor de los que no piden clave estuvo dos días dando error a todo, y vipcode lo probaba el primero en cada paso. Ahora la vigilancia diaria de vipcode comprueba cuáles fallan y publica la lista, y vipcode la descarga una vez al día, junto a la de modelos retirados, y los prueba después de los demás. No los quita, no toca tus favoritos, tu `/model` ni tu `order`, y cuando la vigilancia los ve funcionar otra vez recuperan su sitio, como mucho un día después (la lista caduca a los tres días). En `/models` lo dice al lado de cada uno. Con `"remoteCatalog": false` no se descarga ninguna de las dos.
 
 ### Cambiado
 

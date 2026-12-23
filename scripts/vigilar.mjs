@@ -11,6 +11,10 @@
 //                                        además escribe la lista de modelos retirados que descarga vipcode y la de los
 //                                        que faltan hoy (la tarea diaria sube las dos a la release «vigilancia»; ver
 //                                        src/remote-catalog.ts)
+//   node scripts/vigilar.mjs --problemas modelos-con-problemas.json --banco banco.json
+//                                        además escribe la lista de los que siguen existiendo pero fallan, que vipcode deja
+//                                        detrás de los demás. Con un resultado reciente del banco de tareas, a los que
+//                                        fallaban allí les pregunta con más cuidado
 //
 // Las claves salen del entorno (en GitHub, de los secretos del repositorio). Un proveedor sin clave solo se comprueba si
 // funciona sin ella o si su lista de modelos es pública. Las claves nunca salen en el informe: el aviso es público.
@@ -19,6 +23,7 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { failingModels } from "./modelos-que-fallan.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const load = (file) => import(pathToFileURL(path.join(root, "dist", file)).href);
@@ -26,7 +31,7 @@ const { CATALOG } = await load("catalog.js");
 const { parseModels } = await load("discovery.js");
 const { redactSecrets } = await load("debug.js");
 const { REPO_URL } = await load("meta.js");
-const { validateRetired, applicableRetired } = await load("remote-catalog.js");
+const { validateRetired, applicableRetired, validateProblems, applicableProblems } = await load("remote-catalog.js");
 
 // La herramienta de la pregunta: un modelo que no acepta herramientas no le sirve a vipcode
 const PROBE_TOOL = {
@@ -40,6 +45,13 @@ const PROBE_TOOL = {
 
 export const LABEL = "vigilancia";
 export const TITLE = "Vigilancia: hay modelos del catálogo que no funcionan";
+
+// Lo que falla puede ser la cuenta de quien vigila (su clave, su saldo, su país), no el modelo: con clave, eso no se publica
+const YOUR_ACCOUNT = /api[ _-]?key|credit|balance|billing|payment|quota|account|permission|region|location/i;
+// Entre las dos preguntas a un modelo que falla: un fallo suelto no es un modelo roto
+const CONFIRM_MS = 20000;
+// Lo que vale un resultado del banco de tareas si hoy no se puede comprobar el modelo
+const BENCH_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 
 function envNames(provider) {
   if (!provider.apiKeyEnv) {
@@ -87,15 +99,27 @@ export function redact(text, env = process.env) {
   return `\`${clean.length > 140 ? `${clean.slice(0, 139)}…` : clean}\``;
 }
 
-// Qué ha pasado al preguntar a un modelo: «ok», «problema» (hay que cambiar el catálogo) o «pasajero» (límites, errores
-// del servidor: no se avisa solo por eso)
+// El error que cuenta de verdad: las pasarelas (Kilo, OpenRouter) contestan «Provider returned error» y meten dentro el del
+// proveedor de detrás, que es el que dice qué pasa
+function innerError(text) {
+  try {
+    const raw = JSON.parse(text)?.error?.metadata?.raw;
+    return typeof raw === "string" && raw.trim() !== "" ? raw : text;
+  } catch {
+    return text;
+  }
+}
+
+// Qué ha pasado al preguntar a un modelo: «ok», «problema» (hay que mirarlo) o «pasajero» (límites, errores del servidor:
+// no se avisa solo por eso). «broken»: el que falla es el modelo, no la clave ni el plan; si se confirma, se publica para
+// que vipcode lo deje detrás
 export function classifyProbe(status, text) {
   const lower = String(text || "").toLowerCase();
   if (status >= 200 && status < 300) {
     return { kind: "ok" };
   }
   if (status === 404 || /not found|does not exist|no longer available|decommissioned|deprecated|unknown model|invalid model|model_not_found/.test(lower)) {
-    return { kind: "problema", detail: "no existe o ya no está disponible" };
+    return { kind: "problema", detail: "no existe o ya no está disponible", broken: true };
   }
   if (status === 401) {
     return { kind: "problema", detail: "la clave no vale" };
@@ -109,13 +133,14 @@ export function classifyProbe(status, text) {
     }
     return { kind: "pasajero", detail: "límite de peticiones" };
   }
-  if (status === 400 && /tool|function/.test(lower)) {
-    return { kind: "problema", detail: "no acepta herramientas" };
+  // (NVIDIA llama «function» a cada modelo desplegado: «Function …: DEGRADED…» no habla de herramientas)
+  if (status === 400 && /tool|function.?call|support.{0,20}function/.test(lower)) {
+    return { kind: "problema", detail: "no acepta herramientas", broken: true };
   }
   if (status >= 500 || status === 408) {
     return { kind: "pasajero", detail: status === 503 ? "saturado (503)" : `error del servidor (${status})` };
   }
-  return { kind: "problema", detail: `error ${status}` };
+  return { kind: "problema", detail: `error ${status}`, broken: true };
 }
 
 function headersFor(provider, key) {
@@ -134,8 +159,9 @@ async function readBody(response) {
   }
 }
 
-// Comprueba un proveedor: su lista de modelos y, si se puede usar, una pregunta a cada modelo del catálogo
-export async function checkProvider(provider, { env = process.env, fetchImpl = fetch, pauseMs = 1500, timeoutMs = 60000 } = {}) {
+// Comprueba un proveedor: su lista de modelos y, si se puede usar, una pregunta a cada modelo del catálogo. suspects: los que
+// fallaban casi siempre en el último banco de tareas («proveedor/modelo» → sus cuentas)
+export async function checkProvider(provider, { env = process.env, fetchImpl = fetch, pauseMs = 1500, timeoutMs = 60000, confirmMs = CONFIRM_MS, suspects = new Map() } = {}) {
   const result = { name: provider.name, how: "", problems: [], warnings: [] };
   const { key, baseURL, missing, keyName } = credentialsFor(provider, env);
   if (!baseURL) {
@@ -177,14 +203,7 @@ export async function checkProvider(provider, { env = process.env, fetchImpl = f
     return result;
   }
   result.how = key === "no-key" ? "sin clave: lista de modelos y una pregunta a cada uno" : "con clave: lista de modelos y una pregunta a cada uno";
-  const gone = new Set(result.problems.map((problem) => problem.model));
-  for (const [index, model] of provider.models.entries()) {
-    if (gone.has(model.id)) {
-      continue;
-    }
-    if (index > 0 && pauseMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, pauseMs));
-    }
+  const ask = async (model) => {
     const body = { model: model.id, messages: [{ role: "user", content: "Contesta solo «ok»." }], tools: [PROBE_TOOL], tool_choice: "auto" };
     if (model.reasoningEffort) {
       body.reasoning_effort = model.reasoningEffort;
@@ -193,14 +212,47 @@ export async function checkProvider(provider, { env = process.env, fetchImpl = f
       const response = await fetchImpl(`${baseURL}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
       const text = await readBody(response);
       const verdict = classifyProbe(response.status, text);
-      if (verdict.kind === "problema") {
-        result.problems.push({ model: model.id, detail: `${verdict.detail}: ${redact(text, env)}` });
-      } else if (verdict.kind === "pasajero") {
-        result.warnings.push({ model: model.id, detail: verdict.detail });
+      if (verdict.kind !== "problema") {
+        return verdict;
       }
+      const broken = Boolean(verdict.broken) && (key === "no-key" || !YOUR_ACCOUNT.test(text));
+      return { ...verdict, broken, detail: `${verdict.detail}: ${redact(innerError(text), env)}` };
     } catch (err) {
       const timedOut = err?.name === "TimeoutError" || err?.name === "AbortError";
-      result.warnings.push({ model: model.id, detail: timedOut ? `no ha contestado en ${Math.round(timeoutMs / 1000)} s` : `sin conexión: ${redact(err.message, env)}` });
+      return { kind: "pasajero", detail: timedOut ? `no ha contestado en ${Math.round(timeoutMs / 1000)} s` : `sin conexión: ${redact(err.message, env)}` };
+    }
+  };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const gone = new Set(result.problems.map((problem) => problem.model));
+  for (const [index, model] of provider.models.entries()) {
+    if (gone.has(model.id)) {
+      continue;
+    }
+    if (index > 0 && pauseMs > 0) {
+      await wait(pauseMs);
+    }
+    const suspect = suspects.get(`${provider.name}/${model.id}`);
+    const answers = [await ask(model)];
+    // Se le vuelve a preguntar si falla (por si ha sido un momento) y, si fallaba en el banco, también si contesta
+    if (answers[0].broken || (suspect && answers[0].kind === "ok")) {
+      await wait(confirmMs);
+      answers.push(await ask(model));
+    }
+    const bad = answers.find((answer) => answer.kind !== "ok");
+    const seen = suspect ? `en el banco de tareas del ${suspect.date} falló ${suspect.failed} de ${suspect.asked} veces` : "";
+    if (!bad) {
+      if (suspect) {
+        result.warnings.push({ model: model.id, detail: `${seen}, pero ya contesta` });
+      }
+    } else if (suspect && (bad.broken || bad.kind === "pasajero")) {
+      // Lo último que se sabe de él es que no funcionaba, y hoy no ha demostrado lo contrario
+      result.problems.push({ model: model.id, detail: `${bad.detail} (${seen})`, broken: true });
+    } else if (bad.broken && answers[1].kind === "ok") {
+      result.warnings.push({ model: model.id, detail: `falla a veces: ${bad.detail}` });
+    } else if (bad.kind === "problema") {
+      result.problems.push({ model: model.id, detail: bad.detail, ...(bad.broken && answers[1].broken ? { broken: true } : {}) });
+    } else {
+      result.warnings.push({ model: model.id, detail: bad.detail });
     }
   }
   return result;
@@ -222,9 +274,15 @@ export function renderReport(results, when = new Date()) {
     lines.push(`## ✖ ${problems.length} ${problems.length === 1 ? "modelo del catálogo no funciona" : "modelos del catálogo no funcionan"}`, "");
     lines.push("| Proveedor | Modelo | Qué pasa |", "|---|---|---|");
     for (const problem of problems) {
-      lines.push(`| ${cell(problem.provider)} | \`${cell(problem.model)}\` | ${cell(problem.detail)} |`);
+      lines.push(`| ${cell(problem.provider)} | \`${cell(problem.model)}\` | ${cell(problem.detail)}${problem.broken ? " ⏳" : ""} |`);
     }
-    lines.push("", "Hay que quitarlos o cambiarlos en `src/catalog.ts` (los proveedores que buscan sus modelos solos los quitan en el vipcode de cada usuario, pero hasta entonces se prueban).", "");
+    if (problems.some((problem) => !problem.broken)) {
+      lines.push("", "Hay que quitarlos o cambiarlos en `src/catalog.ts` (los proveedores que buscan sus modelos solos los quitan en el vipcode de cada usuario, pero hasta entonces se prueban).");
+    }
+    if (problems.some((problem) => problem.broken)) {
+      lines.push("", "Los marcados con ⏳ siguen en la lista de su proveedor, pero fallan. Suele arreglarse en unos días: mientras, vipcode los deja detrás de los demás (`modelos-con-problemas.json`; si fallan todos los de un proveedor, no se publica ninguno). Quítalos del catálogo solo si no vuelven.");
+    }
+    lines.push("");
   } else {
     lines.push("## ✓ Todos los modelos del catálogo que se han podido comprobar funcionan", "");
   }
@@ -296,6 +354,61 @@ export function buildRetired(results, previous = null, now = new Date(), absentB
   return { list, absent, warning: null };
 }
 
+// La lista de los que siguen existiendo pero fallan, que vipcode deja detrás de los demás: solo los confirmados («broken»),
+// no los límites, los saturados ni lo que depende de la clave. Se rehace entera cada día: el que vuelve a contestar sale de
+// ella. Si fallan todos los de un proveedor, el que falla es el proveedor (y de eso ya se da cuenta vipcode): no se publica
+// ninguno. «desde» es el primer día seguido que falla. Si vipcode no la aceptaría, va vacía
+export function buildProblems(results, previous = null, now = new Date()) {
+  const today = now.toISOString().slice(0, 10);
+  const old = previous ? validateProblems(previous, now.getTime()) : { ok: false };
+  const before = new Map((old.ok ? old.list.conProblemas : []).map((entry) => [`${entry.proveedor}/${entry.modelo}`, entry.desde]));
+  const conProblemas = [];
+  for (const result of results) {
+    const provider = CATALOG.find((one) => one.name === result.name);
+    const broken = result.problems.filter((problem) => problem.broken);
+    if (!provider || broken.length >= provider.models.length) {
+      continue;
+    }
+    for (const { model } of broken) {
+      conProblemas.push({ proveedor: result.name, modelo: model, desde: before.get(`${result.name}/${model}`) || today });
+    }
+  }
+  const list = { formato: 1, generado: `${now.toISOString().slice(0, 19)}Z`, conProblemas };
+  const check = validateProblems(list, now.getTime());
+  const applied = check.ok ? applicableProblems(check.list) : check;
+  if (!applied.ok) {
+    return { list: { ...list, conProblemas: [] }, warning: `publico vacía la lista de modelos con problemas: ${applied.reason}` };
+  }
+  return { list, warning: null };
+}
+
+// Los que fallaban casi siempre en el último resultado del banco, si es reciente. previous: la lista de la vigilancia
+// anterior; si es posterior al banco y no está en ella, es que desde entonces ya ha contestado, y lo del banco no cuenta
+export function benchSuspects(result, previous = null, now = new Date()) {
+  const at = Date.parse(result?.date);
+  if (!Number.isFinite(at) || at > now.getTime() || now.getTime() - at > BENCH_MAX_AGE_MS) {
+    return new Map();
+  }
+  const old = previous ? validateProblems(previous, now.getTime()) : { ok: false };
+  const checked = old.ok && Date.parse(old.list.generado) > at;
+  const failing = new Set(old.ok ? old.list.conProblemas.map((entry) => `${entry.proveedor}/${entry.modelo}`) : []);
+  const date = new Date(at).toISOString().slice(0, 10);
+  return new Map(
+    failingModels(result)
+      .filter(({ model }) => !checked || failing.has(model))
+      .map(({ model, failed, asked }) => [model, { failed, asked, date }]),
+  );
+}
+
+// El resultado del banco que se ha descargado, o null si no hay (la vigilancia no depende de él)
+function readBench(file) {
+  try {
+    return file ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Un fichero publicado en la release «vigilancia» (la lista de retirados, para mantener «desde», o la de los que faltan);
 // null si no hay o no se puede leer
 async function published(name) {
@@ -339,7 +452,10 @@ function updateIssue(report, results) {
 async function main() {
   // Todos a la vez (cada uno pregunta a sus modelos de uno en uno)
   const providers = CATALOG.filter((provider) => !provider.local);
-  const results = await Promise.all(providers.map((provider) => checkProvider(provider)));
+  const valueOf = (flag) => (process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : undefined);
+  const problemsBefore = valueOf("--problemas") ? await published("modelos-con-problemas.json") : null;
+  const suspects = benchSuspects(readBench(valueOf("--banco")), problemsBefore);
+  const results = await Promise.all(providers.map((provider) => checkProvider(provider, { suspects })));
   const report = renderReport(results);
   console.log(report);
   const retiredAt = process.argv.indexOf("--retirados");
@@ -355,6 +471,15 @@ async function main() {
       fs.writeFileSync(process.argv[absentAt + 1], `${JSON.stringify(absent, null, 2)}\n`);
       console.log(`Modelos que faltan hoy: ${absent.ausentes.length} (en ${process.argv[absentAt + 1]}); se retiran si siguen faltando otro día.`);
     }
+  }
+  const problemsFile = valueOf("--problemas");
+  if (problemsFile) {
+    const { list, warning } = buildProblems(results, problemsBefore);
+    if (warning) {
+      console.log(`\n⚠ ${warning}`);
+    }
+    fs.writeFileSync(problemsFile, `${JSON.stringify(list, null, 2)}\n`);
+    console.log(`\nModelos que fallan y van detrás de los demás: ${list.conProblemas.length} (en ${problemsFile}).`);
   }
   if (process.argv.includes("--github")) {
     updateIssue(report, results);
