@@ -184,14 +184,25 @@ test("seguridad: las instantáneas no se quedan esperando ni leen sin fin, y se 
   }
 });
 
-test("las instantáneas se quitan si git tarda demasiado, y se dice", { skip: windows }, async () => {
+test("las instantáneas se quitan si git tarda demasiado, y se dice", { skip: windows }, async (t) => {
   const root = project();
+  // Un git que tarda siempre en «git add»: con el de verdad y un tope muy corto, a veces le da tiempo
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const slow = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-git-lento-"));
+  fs.writeFileSync(path.join(slow, "git"), `#!/bin/sh\n[ -f "${slow}/lento" ] && case " $* " in *" add "*) exec sleep 20;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${slow}${path.delimiter}${before}`;
+  t.after(() => {
+    process.env.PATH = before;
+    fs.rmSync(slow, { recursive: true, force: true });
+  });
   const snapshots = new Snapshots(root, true);
   assert.ok(await snapshots.track());
   const said = [];
   snapshots.onDisabled = (reason) => said.push(reason);
   write(path.join(root, "src", "a.txt"), "otra\n");
-  snapshots.maxMs = 1;
+  fs.writeFileSync(path.join(slow, "lento"), "");
+  snapshots.maxMs = 200;
   assert.equal(await snapshots.track(), null);
   assert.match(snapshots.disabledReason, /demasiado grande/);
   assert.equal(await snapshots.track(), null);
