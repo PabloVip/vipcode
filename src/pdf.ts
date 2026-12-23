@@ -224,8 +224,13 @@ function readPages(data: Uint8Array, from: number, maxPages: number, limits: Pdf
       stderr = (stderr + chunk).slice(0, 8000);
     });
     child.on("error", (err) => finish("start", err.message));
-    child.on("close", (code) => {
+    child.on("close", (code, closedBy) => {
       if (!done) {
+        // El límite de procesador puede llegar antes que el temporizador si Node usa varios hilos
+        if (closedBy === "SIGXCPU") {
+          finish("timeout");
+          return;
+        }
         if (code === EXIT_MEMORY || /heap out of memory/.test(stderr)) {
           finish("memory");
           return;
