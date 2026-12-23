@@ -262,8 +262,13 @@ const trusted = (root) => (trustProject(root, undefined, { git: true }), root);
 const reopened = (root) => JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `import { trustsGit } from ${JSON.stringify(new URL("../dist/git-risk.js", import.meta.url).href)}; console.log(trustsGit(process.argv[1], process.argv[1]))`, root], { encoding: "utf8" }));
 
 test("si aparece algo se pierde la confianza en ese git, también la de las carpetas de arriba, y se dice; vuelve con «vipcode trust»", unix, async () => {
-  const top = trusted(repo({ "paquete/a.txt": "a\n" }));
-  const root = trusted(path.join(top, "paquete"));
+  const outer = path.join(BASE, `codigo-${++count}`);
+  const top = path.join(outer, "repo");
+  const root = path.join(top, "paquete");
+  const inner = path.join(root, "dentro");
+  put(inner, { "a.txt": "a\n" });
+  git(top, "init", "-q");
+  [outer, top, root, inner].forEach(trusted);
   const other = trusted(repo());
   assert.deepEqual([trustsGit(root, root), trustsGit(top, top)], [true, true]);
   const notices = [];
@@ -271,12 +276,13 @@ test("si aparece algo se pierde la confianza en ese git, también la de las carp
   put(root, { ".husky/pre-commit": "x\n" });
   const notes = watch.end();
   assert.equal(notices.length, 1);
-  assert.ok(notices[0].includes(root) && notices[0].includes(`${top} `), notices[0]);
+  // La que contiene el repositorio y las de dentro también: con ella vale para git -C, y las de dentro usan el mismo .git
+  assert.ok([`${outer},`, `${top},`, `${root} y`, `${inner},`].every((dir) => notices[0].includes(dir)), notices[0]);
   assert.match(notices[0], /\.husky.*ya no me fío del git de .*vuelve a escribir «vipcode trust»/s);
   // Al modelo se le cuenta lo que ha aparecido, no cómo devolver la confianza
   assert.match(notes.join(), /\.husky/);
   assert.doesNotMatch(notes.join(), /vipcode trust/);
-  assert.deepEqual([trustsGit(root, root), trustsGit(top, top), trustsGit(other, other), reopened(root)], [false, false, true, false]);
+  assert.deepEqual([trustsGit(root, root), trustsGit(top, top), trustsGit(outer, root), trustsGit(inner, inner), trustsGit(other, other), reopened(root)], [false, false, false, false, true, false]);
   // Solo la del git: lo demás que dijiste sigue valiendo
   assert.equal(projectTrust(root).folderTrusted, true);
   // Unos hooks son normales para gitRisk, pero estos no los has puesto tú: un hook tuyo que haga un commit los ejecutaría
@@ -428,7 +434,7 @@ test("en un proyecto tan grande que no se mira entero, no se da por nuevo lo que
   git(root, "init", "-q", "paquetes/web/lib");
   // Lo que está en el índice sí, porque se mira siempre: si no estaba, es que ha aparecido
   const mark = path.join(BASE, `testigo-${++count}`);
-  assert.deepEqual(during(root, () => (evil(path.join(root, "paquetes", "web", "x"), mark), link(root, "paquetes/web/x"))), ["paquetes/web/x/.git"]);
+  assert.deepEqual(during(root, () => (evil(path.join(root, "paquetes", "web", "app", "x"), mark), link(root, "paquetes/web/app/x"))), ["paquetes/web/app/x/.git"]);
   // Y lo que aparece donde sí se había mirado
   assert.deepEqual(during(root, () => (fs.rmSync(path.join(root, "informes"), { recursive: true }), put(root, { "nuevo/vipcode.json": "{}" }))), ["nuevo/vipcode.json"]);
 });
