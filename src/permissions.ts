@@ -232,7 +232,8 @@ export function touchesGitInternals(kind: Permission, subject: string, root?: st
 // comandos solos: el agente no la cambia sin preguntarte, ni con «sí a todo» ni con edit en allow. Aunque lo hiciera, no se
 // usaría hasta que volvieras a confiar en la carpeta (trust.ts)
 export function touchesVipcodeConfig(kind: Permission, subject: string): boolean {
-  return kind === "write" && /^(\.\/)?(vipcode\.json|\.vipcode\/config\.json)$/i.test(subject.replace(/\\/g, "/"));
+  const file = subject.replace(/\\/g, "/").split("/").map(cleanSegment).join("/");
+  return kind === "write" && /^(\.\/)?(vipcode\.json|\.vipcode\/config\.json)$/.test(file);
 }
 
 // Lo que hace que git ejecute programas sin que se lo pidas: la carpeta .git (o el fichero .git que apunta a otra, en
@@ -241,11 +242,11 @@ const GIT_NAMES = [".git", ".gitmodules", ".husky", ".githooks"];
 // Caracteres invisibles que el sistema de ficheros de los Mac antiguos (HFS+) ignora: «.g\u200cit» es .git
 const IGNORABLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
 
-// Un trozo de ruta como lo entiende el sistema: sin distinguir mayúsculas (macOS y Windows), sin los puntos y espacios
-// del final ni los flujos de NTFS (para Windows «.git.» y «.git::$INDEX_ALLOCATION» son .git) y con los nombres cortos
-// de Windows («GIT~1» es .git)
+// Un trozo de ruta como lo entiende el sistema: sin distinguir mayúsculas (macOS y Windows) ni las letras que macOS da por
+// iguales («vipcode.jſon» abre vipcode.json), sin los puntos y espacios del final ni los flujos de NTFS (para Windows «.git.»
+// y «.git::$INDEX_ALLOCATION» son .git) y con los nombres cortos de Windows («GIT~1» es .git)
 function cleanSegment(segment: string): string {
-  let text = segment.toLowerCase().replace(IGNORABLE, "");
+  let text = segment.normalize("NFKC").toLowerCase().replace(IGNORABLE, "");
   if (text === "." || text === "..") {
     return text;
   }

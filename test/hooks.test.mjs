@@ -286,6 +286,11 @@ test("hooks del proyecto: solo con tu confianza, se cuentan al pedirla, se suman
   assert.doesNotMatch(ws.read("vipcode.json"), /malo/);
   assert.ok(permissions.touchesVipcodeConfig("write", ".vipcode/config.json"));
   assert.ok(permissions.touchesVipcodeConfig("write", "VIPCODE.JSON"));
+  // Letras que macOS da por iguales (ſ es una s; ﬁ, «fi»; K, el signo de los kelvin): escribir ahí es escribir en el de siempre
+  for (const file of ["vipcode.j\u017fon", "./VIPCODE.J\u017fON", ".vipcode/con\ufb01g.json", ".vipcode\\config.json"]) {
+    assert.ok(permissions.touchesVipcodeConfig("write", file), file);
+  }
+  assert.ok(permissions.touchesGitInternals("write", ".hu\u017f\u212ay/pre-commit"));
   assert.ok(!permissions.touchesVipcodeConfig("write", "src/vipcode.json"));
   assert.ok(!permissions.touchesVipcodeConfig("bash", "cat vipcode.json"));
   // Y si lo cambiara (con tu permiso), no se usaría hasta que vuelvas a confiar
