@@ -37,7 +37,7 @@ const SETTINGS: Record<string, string> = {
   verifyCode: "si se le pide al modelo que compruebe el código que cambia",
   autoUpdateModels: "la búsqueda de modelos nuevos",
   checkUpdates: "los avisos de versiones nuevas",
-  remoteCatalog: "si se descarga la lista de modelos retirados",
+  remoteCatalog: "si se descargan las listas de modelos retirados y con problemas",
   ranking: "el orden por puntuación",
   showReasoning: "si se ve lo que piensa el modelo",
   interfaz: "la interfaz",

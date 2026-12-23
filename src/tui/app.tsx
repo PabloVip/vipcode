@@ -16,7 +16,7 @@ import { providerName, quotaFor } from "../limits.js";
 import { renderMarkdown } from "../markdown.js";
 import { type Notifier, createNotifier, watchTerminal } from "../notify.js";
 import type { PermissionReply, PermissionRequest } from "../permissions.js";
-import { refreshRetired } from "../remote-catalog.js";
+import { refreshRemoteCatalog } from "../remote-catalog.js";
 import { NoSlotError } from "../router.js";
 import { showControl, stripControl } from "../sanitize.js";
 import { type Session, appendHistory, loadHistory, sessionMarkdownPath } from "../session.js";
@@ -1037,10 +1037,10 @@ function Main(props: { app: App; initial: string }) {
         });
       }, CHECK_MS / 6);
     }
-    // Una vez al día, la lista de modelos del catálogo que ya no existen (la publica la vigilancia diaria de vipcode): si
-    // cambia, se los salta desde ya
+    // Una vez al día, las listas de modelos del catálogo que ya no existen y de los que fallan (las publica la vigilancia
+    // diaria de vipcode): si cambian, se los salta o los deja detrás desde ya
     if (app.config.remoteCatalog !== false) {
-      void refreshRetired(app.config)
+      void refreshRemoteCatalog(app.config)
         .then((changed) => {
           if (changed) {
             app.reloadProviders();

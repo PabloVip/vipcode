@@ -24,6 +24,8 @@ export const NOTICES_PATH = path.join(HOME_DIR, "notices.json");
 export const UPDATE_PATH = path.join(HOME_DIR, "update.json");
 // Modelos del catálogo que la vigilancia diaria de vipcode ha visto desaparecer (se descarga una vez al día)
 export const RETIRED_PATH = path.join(HOME_DIR, "retired.json");
+// Los que siguen existiendo pero fallan estos días, según la misma vigilancia (igual)
+export const PROBLEMS_PATH = path.join(HOME_DIR, "problems.json");
 // Carpetas en las que confías para usar la configuración que traen
 export const TRUST_PATH = path.join(HOME_DIR, "trusted.json");
 export const SESSIONS_DIR = path.join(HOME_DIR, "sessions");

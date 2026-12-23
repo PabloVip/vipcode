@@ -17,7 +17,7 @@ import { quotaFor } from "./limits.js";
 import { wildcardMatch } from "./match.js";
 import { STATE_PATH, writeFileAtomic } from "./paths.js";
 import type { Ranking } from "./ranking.js";
-import { retiredModels } from "./remote-catalog.js";
+import { PROBLEMS_MAX_AGE_MS, problemModels, retiredModels } from "./remote-catalog.js";
 import { couldBeTextCall, parseTextCalls } from "./textcalls.js";
 
 // Una combinación proveedor + modelo
@@ -588,6 +588,9 @@ export class Router {
   skipped = new Set<string>();
   // Modelos del catálogo que ya no existen según la vigilancia diaria de vipcode («proveedor/modelo» → desde cuándo)
   retired = new Map<string, string>();
+  // Los que existen pero fallan estos días según la misma vigilancia (igual): van detrás de los demás
+  troubled = new Map<string, string>();
+  private troubledAt = 0;
   // Si no es null, se usa ese slot primero
   pinned: string | null = null;
   lastSlot: Slot | null = null;
@@ -655,23 +658,39 @@ export class Router {
     }
     this.allSlots = this.sortSlots(slots);
     this.retired = this.loadRetired();
+    this.troubled = this.withoutYours(problemModels(this.config));
+    this.troubledAt = Date.now();
     this.applyFavorites();
   }
 
   // Los retirados que se saltan: no los que has puesto tú en tu config, y nunca todos (si no quedara ninguno, se ignora
   // la lista: es mejor probar un modelo que quizá ya no existe que quedarse sin ninguno)
   private loadRetired(): Map<string, string> {
-    const retired = retiredModels(this.config);
-    for (const provider of this.config.providers || []) {
-      for (const model of Array.isArray(provider?.models) ? provider.models : []) {
-        retired.delete(`${provider.name}/${model?.id}`);
-      }
-    }
+    const retired = this.withoutYours(retiredModels(this.config));
     if (retired.size > 0 && this.allSlots.length > 0 && this.allSlots.every((slot) => retired.has(slot.key))) {
       debugLog("modelos retirados: ignoro la lista, quitaría todos tus modelos");
       return new Map();
     }
     return retired;
+  }
+
+  // Lo que dice una lista descargada, sin los modelos que has puesto tú en tu config
+  private withoutYours(models: Map<string, string>): Map<string, string> {
+    for (const provider of this.config.providers || []) {
+      for (const model of Array.isArray(provider?.models) ? provider.models : []) {
+        models.delete(`${provider.name}/${model?.id}`);
+      }
+    }
+    return models;
+  }
+
+  // Va detrás de los demás porque la vigilancia lo ha visto fallar estos días. Solo cambia el orden automático: no el de tus
+  // favoritos, el fijado con /model ni lo que pongas en «order», que lo has elegido tú. Caduca también con vipcode abierto
+  private isTroubled(slot: Slot): boolean {
+    if (!this.troubled.has(slot.key) || Date.now() - this.troubledAt > PROBLEMS_MAX_AGE_MS || this.favoritesActive() || this.pinned === slot.key) {
+      return false;
+    }
+    return !(this.config.order || []).some((pattern) => pattern === slot.provider.name || wildcardMatch(pattern, slot.key));
   }
 
   // Descartado en esta ejecución o retirado
@@ -984,6 +1003,9 @@ export class Router {
       if (this.isStuck(slot, now)) {
         status += " (se atascó hace poco: va detrás de los demás)";
       }
+      if (available && this.isTroubled(slot)) {
+        status += " (falla estos días, según la vigilancia de vipcode: va detrás de los demás)";
+      }
       const blocked = this.spendBlock(slot);
       if (blocked) {
         status = blocked;
@@ -1070,7 +1092,7 @@ export class Router {
     if (share === 0 || list.length < 2 || this.favoritesActive()) {
       return list;
     }
-    const behind = (slot: Slot) => this.isStuck(slot, now) || this.slowStart(slot, now) !== null;
+    const behind = (slot: Slot) => this.isStuck(slot, now) || this.isTroubled(slot) || this.slowStart(slot, now) !== null;
     const scarce = new Set(list.filter((slot) => !behind(slot) && this.scarce(slot, now)));
     const plenty = list.filter((slot) => !behind(slot) && !scarce.has(slot));
     const reserved = new Set(plenty.slice(0, Math.floor(plenty.length * share)));
@@ -1115,6 +1137,9 @@ export class Router {
     // Los que suelen tardar mucho en empezar a contestar, detrás (sin cambiar el orden de los demás)
     const slow = list.filter((slot) => this.slowStart(slot, now) !== null);
     list = [...list.filter((slot) => !slow.includes(slot)), ...slow];
+    // Los que fallan estos días según la vigilancia, detrás de esos: uno lento contesta
+    const troubled = list.filter((slot) => this.isTroubled(slot));
+    list = [...list.filter((slot) => !troubled.includes(slot)), ...troubled];
     // Los que se han atascado hace poco, los últimos: uno lento acaba contestando; uno atascado, no
     const stuck = list.filter((slot) => this.isStuck(slot, now));
     list = [...list.filter((slot) => !stuck.includes(slot)), ...stuck];

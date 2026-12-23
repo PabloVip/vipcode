@@ -6,8 +6,9 @@ name: Vigilancia de proveedores
 # («prueba-real»). También se puede lanzar a mano desde la pestaña Actions.
 # Los modelos que ya no están en la lista de su proveedor en dos días distintos se publican en modelos-retirados.json, un
 # recurso de la release fija «vigilancia» (junto a modelos-ausentes.json, los que faltan hoy, para saberlo al día siguiente) (no es una versión: va marcada como pre-release y nunca como la última). vipcode la descarga
-# una vez al día y se los salta (src/remote-catalog.ts). La publica otra tarea, la única con permiso para escribir en el
-# repositorio, que no tiene las claves ni ejecuta el código del proyecto.
+# una vez al día y se los salta (src/remote-catalog.ts). Los que siguen existiendo pero fallan van en
+# modelos-con-problemas.json, y vipcode los deja detrás de los demás mientras sigan ahí. Las publica otra tarea, la única con
+# permiso para escribir en el repositorio, que no tiene las claves ni ejecuta el código del proyecto.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -22,6 +23,11 @@ jobs:
     name: Proveedores y modelos del catálogo
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      # Para descargar el resultado del banco de tareas
+      actions: read
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -30,6 +36,18 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      # Lo que falló en el banco semanal (.github/workflows/banco.yml) se comprueba con más cuidado. Solo el programado: los que
+      # se lanzan a mano pueden ser de otra versión. Si no se puede descargar, se vigila igual
+      - name: Traer el último resultado del banco de tareas
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          id=$(gh run list --workflow banco.yml --branch main --event schedule --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$id" ]; then
+            gh run download "$id" --name banco-de-tareas --dir "$RUNNER_TEMP/banco"
+          fi
       - name: Comprobar los proveedores
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,41 +74,44 @@ jobs:
           MODELSCOPE_API_KEY: ${{ secrets.MODELSCOPE_API_KEY }}
           OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
           UNOROUTER_API_KEY: ${{ secrets.UNOROUTER_API_KEY }}
-        run: node scripts/vigilar.mjs --github --retirados modelos-retirados.json --ausentes modelos-ausentes.json
-      - name: Guardar la lista de modelos retirados
+        run: |
+          node scripts/vigilar.mjs --github --retirados modelos-retirados.json --ausentes modelos-ausentes.json \
+            --problemas modelos-con-problemas.json --banco "$RUNNER_TEMP/banco/banco.json"
+      - name: Guardar las listas
         uses: actions/upload-artifact@v7
         with:
           name: modelos-retirados
           path: |
             modelos-retirados.json
             modelos-ausentes.json
+            modelos-con-problemas.json
           if-no-files-found: error
           retention-days: 7
 
   publicar-retirados:
-    name: Publicar la lista de modelos retirados
+    name: Publicar las listas de modelos retirados y con problemas
     needs: vigilar
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Lo justo para crear la release «vigilancia» y subir el fichero. No hace push: main está protegida
+    # Lo justo para crear la release «vigilancia» y subir los ficheros. No hace push: main está protegida
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
           name: modelos-retirados
-      - name: Subir modelos-retirados.json y modelos-ausentes.json a la release «vigilancia»
+      - name: Subir las listas a la release «vigilancia»
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
         run: |
-          node -e 'const fs = require("fs"); const d = JSON.parse(fs.readFileSync("modelos-retirados.json", "utf8")); const a = JSON.parse(fs.readFileSync("modelos-ausentes.json", "utf8")); if (d.formato !== 1 || !Array.isArray(d.retirados) || a.formato !== 1 || !Array.isArray(a.ausentes)) process.exit(1)'
+          node -e 'const fs = require("fs"); for (const [file, field] of [["modelos-retirados.json", "retirados"], ["modelos-ausentes.json", "ausentes"], ["modelos-con-problemas.json", "conProblemas"]]) { const d = JSON.parse(fs.readFileSync(file, "utf8")); if (d.formato !== 1 || !Array.isArray(d[field])) process.exit(1); }'
           if ! gh release view vigilancia > /dev/null 2>&1; then
             gh release create vigilancia --target "$COMMIT" --prerelease --latest=false --title "Vigilancia de los modelos" \
-              --notes "Lista de los modelos del catálogo que ya no existen, la que descarga vipcode una vez al día. La actualiza cada día la vigilancia de proveedores: no es una versión de vipcode."
+              --notes "Listas de los modelos del catálogo que ya no existen y de los que fallan estos días, las que descarga vipcode una vez al día. Las actualiza cada día la vigilancia de proveedores: no es una versión de vipcode."
           fi
-          gh release upload vigilancia modelos-retirados.json modelos-ausentes.json --clobber
+          gh release upload vigilancia modelos-retirados.json modelos-ausentes.json modelos-con-problemas.json --clobber
 
   prueba-real:
     name: Conversación real con los modelos gratis
