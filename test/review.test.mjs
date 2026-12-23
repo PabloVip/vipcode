@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // /review: con repositorios git de verdad (temporales) y el servidor de IA de mentira
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { CLI, contentText, lastMessage, lastUserText, provider, startMock, systemText, tempWorkspace } from "./helpers/mock-llm.mjs";
+import { CLI, ROOT, contentText, lastMessage, lastUserText, provider, startMock, systemEnv, systemText, tempWorkspace } from "./helpers/mock-llm.mjs";
 
 const shared = tempWorkspace();
 process.env.VIPCODE_HOME = shared.home;
@@ -614,4 +614,37 @@ test('vipcode run "/review": el informe por la salida, seguir con --resume, --js
   assert.equal(wrong.code, 1);
   assert.match(wrong.stdout, /No encuentro la rama o el commit «noexiste»/);
   await mock.close();
+});
+
+const hasExpect = spawnSync("expect", ["-v"], { stdio: "ignore" }).status === 0;
+
+test("interfaz: /review se interrumpe con Esc, enseña el fallo y el agente lo arregla si dices que sí", { skip: !hasExpect && "falta el programa expect" }, async () => {
+  let reviews = 0;
+  const mock = await startMock((request) => {
+    if (lastMessage(request.body).role === "tool") {
+      return { text: "ARREGLADO-OK" };
+    }
+    if (/^Arregla los fallos/.test(lastUserText(request.body))) {
+      return { tools: [{ name: "read_file", args: { path: "src/total.js" } }, { name: "edit_file", args: { path: "src/total.js", old_string: "i <= lista", new_string: "i < lista" } }] };
+    }
+    return ++reviews === 1 ? { reasoning: "mirando…", pauseMs: 8000, text: "tarde" } : { text: FALLO };
+  });
+  const ws = repo();
+  write(ws, "src/total.js", ROTO);
+  ws.writeConfig({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, checkUpdates: false, verifyCode: false });
+  const output = await new Promise((resolve) => {
+    const child = spawn("expect", [path.join(ROOT, "test", "fixtures", "tui-review.exp"), CLI], { cwd: ws.proj, env: { ...systemEnv(ws.home), VIPCODE_HOME: ws.home, TERM: "xterm-256color" } });
+    const chunks = [];
+    child.stdout.on("data", (data) => chunks.push(data));
+    child.stderr.on("data", (data) => chunks.push(data));
+    const timer = setTimeout(() => child.kill("SIGKILL"), 90000);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, plain: Buffer.concat(chunks).toString("utf8").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "") });
+    });
+  });
+  await mock.close();
+  assert.equal(output.code, 0, output.plain.slice(-3000));
+  assert.match(output.plain, /TUI-REVIEW-OK/);
+  assert.equal(ws.read("src/total.js"), SUMA);
 });
