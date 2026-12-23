@@ -671,7 +671,7 @@ test("seguridad: un .git hecho para que comprobarlo no acabe nunca no deja vipco
     prepare(dir);
     const code = `const { gitRisk } = await import(${url("git-risk.js")}); const odd = await import(${url("odd-files.js")}); const { listFiles } = await import(${url("filelist.js")});
       let last = Date.now(), longest = 0; setInterval(() => { longest = Math.max(longest, Date.now() - last); last = Date.now(); }, 5).unref();
-      const root = ${JSON.stringify(dir)}; await gitRisk(root); await gitRisk(root + "/sub"); await odd.oddForGit(root, []); await odd.oddForSearch(root); await listFiles(root); await new Promise((resolve) => setTimeout(resolve, 20)); console.log("parado", longest);`;
+      const root = ${JSON.stringify(dir)}; await gitRisk(root); await gitRisk(root + "/sub"); await odd.oddForGit(root, []); await odd.oddForSearch(root); await listFiles(root); await new Promise((resolve) => setTimeout(resolve, 20)); console.log("parado " + longest);`;
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 25000, killSignal: "SIGKILL" });
     // Lo que se para la interfaz, y no lo que tarda todo: eso depende del ordenador
     assert.ok(Number(/parado (\d+)/.exec(run.stdout)?.[1] ?? Infinity) < 5000, `${prepare.name}: ${run.stdout || run.stderr || "se ha quedado colgado"}`);
