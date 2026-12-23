@@ -31,7 +31,7 @@ import { type Session, deleteSession, listSessions, newSession, saveExport, save
 import { Snapshots } from "./snapshot.js";
 import { type BackgroundJob, allJobs, jobAgo, jobFailed, jobState, jobSummary, onJobFinished, runningJobs, stopAllJobs, stopJob } from "./background.js";
 import { spawnGroup, stopAllProcesses, watchChild } from "./process.js";
-import { commandShell, findProgram } from "./shell.js";
+import { commandShell, decodeClixml, findProgram } from "./shell.js";
 import { type UpdateStep, compareVersions, updateVipcode } from "./update.js";
 import { type TutorialCard, type TutorialEvent, isTutorialDir, tutorialCard, tutorialDone } from "./tutorial.js";
 import { INTERFACES, interfaceFor } from "./interfaces.js";
@@ -1716,7 +1716,7 @@ export class App {
     });
     const result = await watchChild(child, { timeoutMs: this.config.bashTimeoutMs, signal, onOutput });
     const code = result.code;
-    let clean = `${result.output}${result.error ? `No se pudo ejecutar: ${result.error}` : ""}`.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").trimEnd();
+    let clean = `${decodeClixml(result.output)}${result.error ? `No se pudo ejecutar: ${result.error}` : ""}`.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").trimEnd();
     const stopped = result.reason === "abort" ? "interrumpido" : result.reason === "timeout" ? `cancelado por tiempo (${Math.round(this.config.bashTimeoutMs / 1000)} s)` : "";
     if (stopped) {
       clean = `${clean}${clean ? "\n" : ""}(${stopped})`;

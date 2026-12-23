@@ -3,7 +3,7 @@
 import { type ChildProcess, type ChildProcessByStdio, type SpawnOptions, spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import type { Readable } from "node:stream";
-import { system32 } from "./shell.js";
+import { isCmd, system32 } from "./shell.js";
 
 // Los comandos que lanza vipcode: cómo se paran con todo lo que hayan lanzado, cómo se espera a que terminen sin quedarse
 // colgado y el registro de los que siguen vivos, para que al salir no quede ninguno
@@ -183,7 +183,13 @@ export function spawnGroup(
   options: Omit<SpawnOptions, "stdio" | "detached"> & { input?: string },
 ): ChildProcessByStdio<null, Readable, Readable> {
   const { input, ...rest } = options;
-  const child = spawn(file, args, { ...rest, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+  const child = spawn(file, args, {
+    ...rest,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+    // El comando de cmd.exe ya va entrecomillado como lo quiere él (shell.ts)
+    windowsVerbatimArguments: isCmd(file),
+  });
   if (input !== undefined && child.stdin) {
     // Si el programa no lee su entrada y termina antes, escribirle da EPIPE: no es un error
     child.stdin.on("error", () => {});

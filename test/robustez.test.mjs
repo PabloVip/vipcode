@@ -137,6 +137,11 @@ test("bash: workdir, la etiqueta de un comando de varias líneas y el CLIXML de 
     '#< CLIXML\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">_x001B_[31;1mdocker : El término &apos;docker&apos; no se reconoce_x000D__x000A_</S><S S="Error">En línea: 1_x000D__x000A_</S></Objs>';
   assert.equal(shell.decodeClixml(`antes\n${clixml}`), "antes\ndocker : El término 'docker' no se reconoce\nEn línea: 1\n");
   assert.equal(shell.decodeClixml("sin nada raro"), "sin nada raro");
+  // Lo que escribe un programa entre la cabecera (sale con el primer error) y el XML (sale al terminar) se queda
+  assert.equal(shell.decodeClixml(clixml.replace("#< CLIXML\n", "#< CLIXML\r\ndel programa\r\n")), "del programa\r\ndocker : El término 'docker' no se reconoce\nEn línea: 1\n");
+  // Si se le para antes, el XML está a medias o no está
+  assert.equal(shell.decodeClixml("hola\n#< CLIXML\r\n"), "hola\n");
+  assert.equal(shell.decodeClixml(clixml.slice(0, clixml.indexOf("</S><S") + 10)), "docker : El término 'docker' no se reconoce\n");
   fs.rmSync(root, { recursive: true, force: true });
 });
 

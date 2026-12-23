@@ -4,7 +4,15 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Seguridad
+
+- **Los hooks de `edit_file` valen también cuando el agente hace varios cambios de una vez.** Con `multi_edit` no se ejecutaban: ni el que da formato al fichero, ni el que le impedía editar.
+- **Windows: el nombre de un fichero no puede colar una orden en un hook.** Un programa `.cmd` (los que instala npm, `mvn`, `gradlew`…) ejecuta lo que va detrás de un `&` en lo que recibe, y ese nombre lo elige el modelo. Un hook que use un fichero así no se ejecuta, y vipcode dice por qué; si es `beforeTool`, la herramienta tampoco.
+
 ### Corregido
+
+- **Windows sin Git Bash: los hooks reciben lo que les toca.** En PowerShell, `"$VIPCODE_FILE"` (como en los ejemplos del README) llegaba vacío, `$input` no traía nada y las tildes de la entrada podían llegar estropeadas. Los errores de PowerShell se leen bien también cuando se mezclan con los de otro programa, o en `!comando`.
+- **Windows: con `VIPCODE_SHELL=cmd`, los comandos con comillas funcionan** y lo que escriben sale con sus tildes.
 
 - **Los avisos ya se notan en Windows Terminal, en VS Code y en las terminales de GNOME.** En Windows Terminal y en las de GNOME, vipcode pedía una notificación que ignoran sin decir nada, así que no te enterabas ni con un pitido. Ahora ahí suena siempre el pitido y, si tu versión enseña notificaciones (Windows Terminal, desde la 1.26 y activándolas en tu perfil), también sale. En VS Code sale su propia notificación, en Warp la suya, y dentro de zellij el pitido.
 

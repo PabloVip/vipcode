@@ -5,7 +5,7 @@ import type { Config } from "./config.js";
 import { readMarkdownDir } from "./frontmatter.js";
 import { GLOBAL_COMMANDS_DIR } from "./paths.js";
 import { spawnGroup, watchChild } from "./process.js";
-import { commandShell, splitArgs } from "./shell.js";
+import { commandShell, decodeClixml, splitArgs } from "./shell.js";
 import { truncate } from "./tools.js";
 import { isProjectFile, projectTrust } from "./trust.js";
 
@@ -100,7 +100,7 @@ async function runShell(command: string, cwd: string): Promise<string> {
     windowsHide: true,
   });
   const result = await watchChild(child, { timeoutMs: 30000 });
-  return result.error ? `(no se pudo ejecutar: ${result.error})` : truncate(result.output.trim(), 10000);
+  return result.error ? `(no se pudo ejecutar: ${result.error})` : truncate(decodeClixml(result.output).trim(), 10000);
 }
 
 // Rellena la plantilla: $ARGUMENTS, $1…$9 y !`comando` (se sustituye por su salida)
