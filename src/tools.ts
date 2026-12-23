@@ -12,6 +12,7 @@ import type { ChatCompletionTool } from "openai/resources/chat/completions";
 import { DEFAULT_PERMISSION } from "./config.js";
 import { debugLog } from "./debug.js";
 import { isImagePath, toDataUrl } from "./images.js";
+import { MAX_PDF_BYTES, isPdf, isPdfResponse, pdfWriteError, readPdfFile, readPdfUrl } from "./pdf.js";
 import { isSecretPath } from "./secrets.js";
 import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, runningJobs, startJob, stopJob, waitForJob } from "./background.js";
 import { type Permission, type PermissionReply, type PermissionRequest, evaluate } from "./permissions.js";
@@ -683,7 +684,7 @@ async function withDiagnostics(ctx: ToolContext, file: string, text: string): Pr
 const readFile: Tool = {
   name: "read_file",
   description:
-    "Lee un fichero de texto del proyecto. Devuelve las líneas numeradas. Usa offset/limit para ficheros grandes. Si es una imagen (png, jpg, gif, webp) te la enseña.",
+    "Lee un fichero de texto o un PDF del proyecto. Devuelve las líneas numeradas. Usa offset/limit para ficheros grandes (en un PDF son páginas). Si es una imagen (png, jpg, gif, webp) te la enseña.",
   parameters: {
     type: "object",
     properties: {
@@ -704,6 +705,10 @@ const readFile: Tool = {
     if (isImagePath(file)) {
       const image = toDataUrl(file);
       return { output: `Imagen ${rel(ctx.root, file)} adjuntada a continuación para que la veas.`, images: [image] };
+    }
+    if (isPdf(file)) {
+      markRead(ctx, file);
+      return readPdfFile(file, rel(ctx.root, file), args.offset, args.limit, ctx.signal);
     }
     const text = readNumbered(file, String(args.path), args.offset, args.limit);
     markRead(ctx, file);
@@ -727,6 +732,10 @@ const writeFile: Tool = {
   async run(args, ctx) {
     const file = resolvePath(ctx.root, args.path, { write: true });
     let content = String(args.content ?? "");
+    const pdfError = pdfWriteError(file, rel(ctx.root, file), content);
+    if (pdfError) {
+      return { output: pdfError, isError: true };
+    }
     const exists = fs.existsSync(file);
     const before = exists ? fs.readFileSync(file) : null;
     // Un binario se sustituye entero (old es null)
@@ -1024,6 +1033,10 @@ async function applyEdits(ctx: ToolContext, pathArg: unknown, edits: TextEdit[],
   const file = resolvePath(ctx.root, pathArg as string | undefined, { write: true });
   if (!fs.existsSync(file)) {
     return { output: `Error: ${pathArg} no existe. Para crear un fichero usa write_file.`, isError: true };
+  }
+  const pdfError = pdfWriteError(file, rel(ctx.root, file));
+  if (pdfError) {
+    return { output: pdfError, isError: true };
   }
   const stale = checkFresh(ctx, file);
   if (stale) {
@@ -1901,6 +1914,9 @@ const webFetch: Tool = {
       return `Error: HTTP ${response.status} ${response.statusText}`;
     }
     const type = response.headers.get("content-type") || "";
+    if (isPdfResponse(type, current)) {
+      return readPdfUrl(await readBytes(response, MAX_PDF_BYTES + 1), current, parsed.hash, ctx.signal);
+    }
     if (type !== "" && !/text|json|xml|javascript/.test(type)) {
       return `Error: tipo de contenido no soportado (${type})`;
     }
@@ -1955,9 +1971,13 @@ export async function isInternalHost(hostname: string): Promise<boolean> {
 const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 
 async function readBody(response: Response): Promise<string> {
+  return (await readBytes(response, MAX_PAGE_BYTES)).toString("utf8");
+}
+
+async function readBytes(response: Response, max: number): Promise<Buffer> {
   const reader = response.body?.getReader();
   if (!reader) {
-    return "";
+    return Buffer.alloc(0);
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -1968,12 +1988,12 @@ async function readBody(response: Response): Promise<string> {
     }
     chunks.push(value);
     size += value.length;
-    if (size >= MAX_PAGE_BYTES) {
+    if (size >= max) {
       await reader.cancel().catch(() => {});
       break;
     }
   }
-  return Buffer.concat(chunks).subarray(0, MAX_PAGE_BYTES).toString("utf8");
+  return Buffer.concat(chunks).subarray(0, max);
 }
 
 // Resultados de DuckDuckGo (versión HTML, sin clave)
@@ -2300,12 +2320,15 @@ export interface Mentions {
   text: string;
   files: string[];
   images: string[];
+  // Los PDF no van en el texto: leerlos tarda y se hace aparte (attachPdfs)
+  pdfs: { file: string; label: string }[];
 }
 
 // Adjunta al mensaje el contenido de cada @ruta que exista en el proyecto (las imágenes van aparte)
 export function expandMentions(text: string, root: string, readTimes?: Map<string, number>): Mentions {
   const files: string[] = [];
   const images: string[] = [];
+  const pdfs: Mentions["pdfs"] = [];
   const blocks: string[] = [];
   const pattern = /(^|\s)@([^\s@]+)/g;
   let match: RegExpExecArray | null;
@@ -2339,6 +2362,9 @@ export function expandMentions(text: string, root: string, readTimes?: Map<strin
           blocks.push(`<carpeta ruta="${label}">\n${entries.join("\n")}\n</carpeta>`);
         } else if (isImagePath(abs)) {
           images.push(toDataUrl(abs));
+        } else if (isPdf(abs)) {
+          pdfs.push({ file: abs, label });
+          readTimes?.set(abs, fs.statSync(abs).mtimeMs);
         } else {
           blocks.push(`<fichero ruta="${label}">\n${readNumbered(abs, label)}\n</fichero>`);
           if (readTimes) {
@@ -2350,9 +2376,9 @@ export function expandMentions(text: string, root: string, readTimes?: Map<strin
     }
   }
   if (blocks.length === 0) {
-    return { text, files, images };
+    return { text, files, images, pdfs };
   }
-  return { text: `${text}\n\nFicheros adjuntos con @ (ya leídos):\n\n${blocks.join("\n\n")}`, files, images };
+  return { text: `${text}\n\nFicheros adjuntos con @ (ya leídos):\n\n${blocks.join("\n\n")}`, files, images, pdfs };
 }
 
 // Lista de ficheros del proyecto para autocompletar @rutas: se recorre en segundo plano y con límites (ver filelist.ts), así

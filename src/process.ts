@@ -183,7 +183,7 @@ export function setInterruptHandler(handler: () => void) {
 export function spawnGroup(
   file: string,
   args: string[],
-  options: Omit<SpawnOptions, "stdio" | "detached"> & { input?: string },
+  options: Omit<SpawnOptions, "stdio" | "detached"> & { input?: string | Uint8Array },
 ): ChildProcessByStdio<null, Readable, Readable> {
   const { input, ...rest } = options;
   const child = spawn(file, args, {

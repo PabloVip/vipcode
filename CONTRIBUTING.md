@@ -35,6 +35,7 @@ Es TypeScript (Node.js 22 o superior, módulos ES) y la interfaz está hecha con
 | `src/catalog.ts`, `src/discovery.ts` | Los proveedores gratuitos y sus modelos, y cómo se descubren los nuevos |
 | `src/tools.ts` | Las herramientas del agente: leer, editar, buscar, ejecutar, consultar la web… |
 | `src/projectmap.ts`, `src/symbols.ts`, `src/gitignore.ts` | El mapa del proyecto: qué ficheros importan más, qué funciones y clases tiene cada uno (por lenguaje) y qué se ignora |
+| `src/pdf.ts`, `src/pdf-child.mts`, `src/child-limits.ts` | Leer PDF: el proceso aparte que saca el texto, y los límites de memoria y de procesador que se cumplen aunque se atasque |
 | `src/permissions.ts`, `src/trust.ts` | Qué se pregunta antes de hacer, y la confianza en la configuración de cada carpeta |
 | `src/session.ts`, `src/snapshot.ts` | Conversaciones guardadas, y las instantáneas de `/undo` |
 | `src/background.ts` | Los comandos que siguen en marcha en segundo plano |

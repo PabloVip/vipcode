@@ -132,7 +132,7 @@ function toolDetail(event: ToolEndEvent): string[] {
   const count = output.split("\n").filter((line) => line.trim() !== "").length;
   switch (event.name) {
     case "read_file":
-      if (output.startsWith("Imagen")) {
+      if (/^(Imagen|PDF) /.test(output)) {
         return [pc.dim(firstLine(output))];
       }
       return [pc.dim(`Leídas ${output.split("\n").length} líneas`)];

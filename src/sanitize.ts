@@ -17,6 +17,14 @@ export function stripControl(text: string): string {
   return String(text).replace(SEQUENCES, "").replace(CONTROLS, "");
 }
 
+// Los invisibles, más las letras «etiqueta» (U+E0000…), con las que se esconden instrucciones para el modelo, y el guion
+// opcional, que solo se ve si la palabra se parte. Para textos en los que no hacen falta
+const HIDDEN = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu;
+
+export function stripInvisible(text: string): string {
+  return String(text).replace(HIDDEN, "");
+}
+
 // Para nuestros propios bloques (tablas con colores) que llevan dentro datos de fuera: deja solo los colores
 export function stripUnsafe(text: string): string {
   const input = String(text);
