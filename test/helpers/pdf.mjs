@@ -104,11 +104,16 @@ export function makePdf(pages, { password, unicode, extra = "" } = {}) {
   return Buffer.concat(parts);
 }
 
-// El contenido de una página que ocupa muchísimo más al descomprimirlo: megas de espacios comprimidos una o dos veces
-export function bomb(megabytes, times = 2) {
-  let data = zlib.deflateSync(Buffer.alloc(megabytes * 1024 * 1024, 0x20), { level: 1 });
-  for (let i = 1; i < times; i++) {
-    data = zlib.deflateSync(data);
-  }
-  return { data, filter: `[${"/FlateDecode ".repeat(times)}]` };
+// Contenidos de una página que ocupan mucho más al descomprimirlos (espacios, que no pintan nada): de menos de 1 kB a 48 MB. No
+// más a propósito: si fallaran todas las protecciones, la prueba no puede dejar sin memoria a quien la pasa. Lo que se prueba
+// es que se corta con un límite bajo
+const BOMB_BYTES = 48 * 1024 * 1024;
+
+export function bombs() {
+  const deflate = (data) => zlib.deflateSync(data);
+  return [
+    { data: deflate(deflate(Buffer.alloc(BOMB_BYTES, 0x20))), filter: "[/FlateDecode /FlateDecode]" },
+    // RunLength: cada dos bytes son 128
+    { data: deflate(deflate(Buffer.alloc(BOMB_BYTES / 64, Buffer.from([129, 0x20])))), filter: "[/FlateDecode /FlateDecode /RunLengthDecode]" },
+  ];
 }

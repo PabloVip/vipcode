@@ -45,8 +45,9 @@ const MAX_PAGE_CHARS = 500_000;
 // La altura de una letra normal, si el PDF no dice la suya
 const USUAL_HEIGHT = 10;
 
-// Un PDF de 1 MB puede ocupar varios GB al descomprimirlo. El límite de V8 no cuenta esa memoria (va fuera de la suya), y
-// mientras PDF.js descomprime no suelta el hilo, así que un temporizador no basta: se mira también cada vez que pide sitio
+// Un PDF de 1 kB puede ocupar varios GB al descomprimirlo, y el límite de V8 no cuenta esa memoria (va fuera de la suya). Lo
+// que descomprime Node se vigila con un temporizador; lo que descomprime PDF.js no suelta el hilo, así que el temporizador no
+// llega a saltar y se mira cada vez que pide sitio
 function limitMemory(maxBytes: number) {
   const check = (extra: number) => {
     if (process.memoryUsage.rss() + extra > maxBytes) {

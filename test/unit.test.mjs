@@ -1993,7 +1993,7 @@ test("licencia: cada fichero de c√≥digo lleva su aviso (y el de arranque, despu√
   const missing = [];
   for (const base of ["src", "scripts"]) {
     for (const entry of fs.readdirSync(path.join(ROOT, base), { recursive: true })) {
-      if (!/\.(ts|tsx|mjs|js|cjs)$/.test(entry)) {
+      if (!/\.(ts|mts|tsx|mjs|js|cjs)$/.test(entry)) {
         continue;
       }
       const lines = fs.readFileSync(path.join(ROOT, base, entry), "utf8").split("\n");
