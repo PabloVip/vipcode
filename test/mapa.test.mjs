@@ -421,3 +421,43 @@ test("mapa: el prompt solo lo nombra si el agente lo tiene, y cuesta poco en cad
     remove(root);
   }
 });
+
+test("mapa: cientos de reglas de .gitignore y nombres larguísimos no lo dejan colgado, y se puede parar", { skip: windows ? "en Windows una ruta no puede ser tan larga" : false }, async () => {
+  const root = project({});
+  const rules = `${`*${"a".repeat(190)}b\n`.repeat(330)}`;
+  // Las mismas reglas en cada carpeta: antes, 25 s sin contestar ni a Esc
+  let dir = root;
+  for (let i = 0; i < 3; i++) {
+    fs.writeFileSync(path.join(dir, ".gitignore"), rules);
+    dir = path.join(dir, "a".repeat(190));
+    fs.mkdirSync(dir);
+  }
+  for (let i = 0; i < 190; i++) {
+    fs.writeFileSync(path.join(dir, `${"a".repeat(230)}${i}.js`), "export const a = 1;\n");
+  }
+  let longest = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    longest = Math.max(longest, performance.now() - last);
+    last = performance.now();
+  }, 1);
+  try {
+    let started = performance.now();
+    const { output } = await call(root, {});
+    const total = performance.now() - started;
+    assert.match(output, /no ha dado tiempo a verlos|no se ha mirado entero/);
+    // Con margen para una máquina cargada: aquí es menos de un segundo
+    assert.ok(total < 6000, `tardó ${Math.round(total)} ms`);
+    assert.ok(longest < 1000, `la interfaz estuvo parada ${Math.round(longest)} ms`);
+    // Con una sola carpeta de reglas da tiempo a mirar algún fichero más, y Esc lo para
+    fs.writeFileSync(path.join(root, ".gitignore"), `${"a".repeat(150)}*b\n`.repeat(100));
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(), 10);
+    started = performance.now();
+    await projectMap(root, root, { signal: cancel.signal });
+    assert.ok(performance.now() - started < 3000);
+  } finally {
+    clearInterval(timer);
+    remove(root);
+  }
+});
