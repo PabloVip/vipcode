@@ -87,10 +87,10 @@ test("/undo deja los ficheros UTF-16 con sus bytes de antes", async () => {
   const file = path.join(root, "ajustes.reg");
   fs.writeFileSync(file, utf16le(REG));
   await run(ctx, "read_file", { path: "ajustes.reg" });
-  tools.beginTurn();
+  const edits = tools.beginTurn();
   const result = await run(ctx, "edit_file", { path: "ajustes.reg", old_string: "Señor", new_string: "Señora" });
   assert.ok(!result.isError, result.output);
-  assert.deepEqual(tools.undoLastTurn(root).files, ["ajustes.reg"]);
+  assert.deepEqual(tools.undoEdits(root, edits).files, ["ajustes.reg"]);
   assert.deepEqual(fs.readFileSync(file), utf16le(REG));
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -111,7 +111,7 @@ test("instantáneas: un .gitattributes del proyecto no cambia los bytes al resta
   }
   fs.writeFileSync(path.join(root, "ajustes.reg"), utf16le("otra cosa\r\n"));
   fs.writeFileSync(path.join(root, "a.txt"), "tres\n");
-  await snapshots.restore(before);
+  await snapshots.revert(before, await snapshots.track());
   assert.deepEqual(fs.readFileSync(path.join(root, "ajustes.reg")), reg);
   assert.deepEqual(fs.readFileSync(path.join(root, "a.txt")), Buffer.from("uno\r\ndos\n"));
   fs.rmSync(root, { recursive: true, force: true });

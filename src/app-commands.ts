@@ -246,11 +246,14 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
         }
         if (result.files.length > 0) {
           ui.info(t`Ficheros restaurados: ${result.files.join(", ")}`);
-        } else if (result.kept.length === 0) {
+        } else if (result.kept.length === 0 && !result.unknown) {
           ui.info(t("No había cambios en ficheros."));
         }
         if (result.kept.length > 0) {
           ui.notice(keptNotice(result.kept, t("deshecho")));
+        }
+        if (result.unknown) {
+          ui.notice(t("De ese mensaje no hay instantáneas de antes y de después, así que no sé qué cambiaron sus comandos y qué has cambiado tú: solo deshago lo que haya escrito el agente con sus herramientas en esta sesión. Mira si queda algo suyo."));
         }
         if (result.restoredMessages) {
           ui.info(t("He quitado ese mensaje de la conversación (/redo lo recupera)."));
@@ -270,6 +273,9 @@ export async function handleCommand(app: App, text: string, ui: UiAdapter): Prom
           ui.info(t`Rehecho${result.files.length > 0 ? `: ${result.files.join(", ")}` : ""}.`);
           if (result.kept.length > 0) {
             ui.notice(keptNotice(result.kept, t("rehecho")));
+          }
+          if (result.unknown) {
+            ui.notice(t("De ese mensaje no hay instantáneas de antes y de después: solo rehago lo que escribió el agente con sus herramientas en esta sesión."));
           }
         }
       } catch (err) {

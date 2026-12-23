@@ -904,8 +904,8 @@ test("/undo no toca un repositorio que ha aparecido (ni lo que se llama igual en
   assert.deepEqual(await snapshots.revert(first, second), { files: [], kept: ["sub/a.txt"] });
   intact();
   assert.deepEqual((await snapshots.revert(third, second)).files, ["b.txt"]);
-  // Y sin instantánea del final, lo mismo
-  assert.deepEqual(await snapshots.restore(first), ["b.txt"]);
+  // Y volviendo a lo primero, lo mismo
+  assert.deepEqual((await snapshots.revert(first, await snapshots.track())).files, ["b.txt"]);
   assert.equal(read("b.txt"), "uno\n");
   intact();
 });

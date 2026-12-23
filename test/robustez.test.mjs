@@ -654,7 +654,7 @@ test("/undo: lo que estaba ignorado no se borra aunque el modelo haya reescrito 
   write(".gitignore", "node_modules/\n");
   write("a.txt", "dos\n");
   write("nuevo.txt", "de esta tarea\n");
-  const files = await snapshots.restore(before);
+  const { files } = await snapshots.revert(before, await snapshots.track());
   // Lo tuyo sigue ahí
   assert.equal(fs.readFileSync(path.join(root, ".env"), "utf8"), "CLAVE=1\n");
   assert.equal(fs.readFileSync(path.join(root, "datos/foto.raw"), "utf8"), "foto");
@@ -673,7 +673,7 @@ test("/undo: lo que estaba ignorado no se borra aunque el modelo haya reescrito 
   write(".gitignore", "tarea.log\n");
   write("tarea.log", "x");
   write("otro.txt", "de la tarea\n");
-  await snapshots.restore(noIgnore);
+  await snapshots.revert(noIgnore, await snapshots.track());
   assert.ok(!fs.existsSync(path.join(root, ".gitignore")));
   assert.ok(!fs.existsSync(path.join(root, "otro.txt")));
   assert.ok(fs.existsSync(path.join(root, "tarea.log")));
@@ -729,19 +729,19 @@ test("edit_file: los ficheros que no están en UTF-8 conservan su codificación 
   fs.writeFileSync(file, original);
   ctx.readTimes.clear();
   await run(ctx, "read_file", { path: "viejo.js" });
-  tools.beginTurn();
+  let edits = tools.beginTurn();
   await run(ctx, "edit_file", { path: "viejo.js", old_string: "valor = 1", new_string: "valor = 3" });
-  let undone = tools.undoLastTurn(root);
+  let undone = tools.undoEdits(root, edits);
   assert.deepEqual(fs.readFileSync(file), original);
   assert.deepEqual(undone, { files: ["viejo.js"], kept: [] });
   // Pero si lo has cambiado después, no se pisa: se deja como está y se dice
   ctx.readTimes.clear();
   await run(ctx, "read_file", { path: "viejo.js" });
-  tools.beginTurn();
+  edits = tools.beginTurn();
   await run(ctx, "edit_file", { path: "viejo.js", old_string: "valor = 1", new_string: "valor = 4" });
   const mine = Buffer.concat([fs.readFileSync(file), Buffer.from("// mío\n")]);
   fs.writeFileSync(file, mine);
-  undone = tools.undoLastTurn(root);
+  undone = tools.undoEdits(root, edits);
   assert.deepEqual(fs.readFileSync(file), mine);
   assert.deepEqual(undone, { files: [], kept: ["viejo.js"] });
   fs.rmSync(root, { recursive: true, force: true });

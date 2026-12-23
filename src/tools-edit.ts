@@ -14,7 +14,7 @@ import { markRead, readNumbered } from "./tools-read.js";
 
 // Cambiar ficheros: write_file, edit_file y multi_edit, y cómo se deshace lo que escriben cuando no hay git
 
-// Historial para /undo cuando no hay git: un grupo por cada mensaje del usuario, con el contenido previo de cada fichero
+// Para /undo cuando no hay instantáneas: lo que escriben las herramientas con cada mensaje, con el contenido previo de cada fichero
 interface Change {
   file: string;
   // null si el fichero no existía antes. Los bytes tal cual: como texto se perdería lo que no esté en UTF-8
@@ -22,18 +22,19 @@ interface Change {
   // Lo último que escribió el agente: si el fichero ya no está así, alguien lo ha cambiado después y /undo no lo toca
   written: Buffer;
 }
-const undoStack = perScope<Change[][]>(() => []);
+export type Edits = Change[];
 
-export function beginTurn() {
-  undoStack().push([]);
+const current = perScope<{ edits: Edits }>(() => ({ edits: [] }));
+
+// Empieza un mensaje: devuelve dónde se irá apuntando lo que escriba
+export function beginTurn(): Edits {
+  const edits: Edits = [];
+  current().edits = edits;
+  return edits;
 }
 
 function recordChange(file: string, previous: Buffer | null, written: Buffer) {
-  const stack = undoStack();
-  if (stack.length === 0) {
-    stack.push([]);
-  }
-  const group = stack[stack.length - 1];
+  const group = current().edits;
   // Solo guardamos el estado anterior al turno (las siguientes ediciones del mismo fichero no lo cambian) y lo último escrito
   const existing = group.find((change) => change.file === file);
   if (existing) {
@@ -43,39 +44,41 @@ function recordChange(file: string, previous: Buffer | null, written: Buffer) {
   }
 }
 
-// Restaura los ficheros del último turno que cambió algo, salvo los que han cambiado después (esos se dejan como están y se
-// devuelven en «kept»: deshacerlos borraría tu trabajo)
-export function undoLastTurn(root: string): { files: string[]; kept: string[] } {
-  const stack = undoStack();
-  while (stack.length > 0) {
-    const group = stack.pop()!;
-    if (group.length === 0) {
+// Los bytes de un fichero; null si no hay nada con ese nombre y undefined si hay otra cosa o no se puede leer
+function bytesOf(file: string): Buffer | null | undefined {
+  try {
+    return fs.readFileSync(file);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" && !fs.lstatSync(file, { throwIfNoEntry: false }) ? null : undefined;
+  }
+}
+
+const same = (a: Buffer | null | undefined, b: Buffer | null) => (a && b ? a.equals(b) : a === b);
+
+// Deshace lo que escribió un mensaje, o lo vuelve a escribir («again»), salvo los ficheros que han cambiado después: esos se dejan como
+// están y se devuelven en «kept», porque deshacerlos borraría tu trabajo
+export function undoEdits(root: string, edits: Edits, again = false): { files: string[]; kept: string[] } {
+  const files: string[] = [];
+  const kept: string[] = [];
+  for (const { file, previous, written } of edits) {
+    const [from, to] = again ? [previous, written] : [written, previous];
+    const now = bytesOf(file);
+    if (same(now, to)) {
       continue;
     }
-    const files: string[] = [];
-    const kept: string[] = [];
-    for (const change of group) {
-      let now: Buffer | null = null;
-      try {
-        now = fs.readFileSync(change.file);
-      } catch {
-        now = null;
-      }
-      if (!now || !now.equals(change.written)) {
-        kept.push(rel(root, change.file));
-        continue;
-      }
-      if (change.previous === null) {
-        fs.rmSync(change.file, { force: true });
-      } else {
-        fs.mkdirSync(path.dirname(change.file), { recursive: true });
-        fs.writeFileSync(change.file, change.previous);
-      }
-      files.push(rel(root, change.file));
+    if (!same(now, from)) {
+      kept.push(rel(root, file));
+      continue;
     }
-    return { files, kept };
+    if (to === null) {
+      fs.rmSync(file, { force: true });
+    } else {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, to);
+    }
+    files.push(rel(root, file));
   }
-  return { files: [], kept: [] };
+  return { files, kept };
 }
 
 function legacyError(name: string): string {

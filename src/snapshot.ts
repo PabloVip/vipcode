@@ -49,6 +49,25 @@ interface Change {
   repo: boolean;
 }
 
+// Lo que se guarda de un repositorio que aún no tiene commits: solo que está ahí
+const NO_COMMIT = `${"0".repeat(39)}1`;
+
+// Más repositorios sin commits que estos no caben en una orden
+const MAX_BARE = 200;
+
+// ¿No hay nada dentro, salvo carpetas vacías?
+function onlyFolders(dir: string): boolean {
+  return fs.readdirSync(dir, { withFileTypes: true }).every((entry) => entry.isDirectory() && onlyFolders(path.join(dir, entry.name)));
+}
+
+// Borra carpetas vacías. Si entretanto ha aparecido algo dentro, rmdir falla y no se pierde
+function removeFolders(dir: string) {
+  for (const name of fs.readdirSync(dir)) {
+    removeFolders(path.join(dir, name));
+  }
+  fs.rmdirSync(dir);
+}
+
 // ¿Es uno de los repositorios de estos cambios, o algo que estaba en su carpeta? No se deshace: lo que tenga dentro (su historial, lo
 // que hayas hecho en él) no está en las instantáneas y se perdería
 function inRepo(changes: Change[]): (change: Change) => boolean {
@@ -75,7 +94,7 @@ export class Snapshots {
     this.gitDir = path.join(SNAPSHOTS_DIR, hash);
   }
 
-  private git(args: string[], timeoutMs = 30000, input?: string): Promise<GitResult> {
+  private git(args: string[], timeoutMs = 30000, input?: string, env: Record<string, string> = {}): Promise<GitResult> {
     return new Promise((resolve) => {
       const child = execFile(
         findProgram("git") || "git",
@@ -84,7 +103,7 @@ export class Snapshots {
           cwd: this.root,
           timeout: timeoutMs,
           maxBuffer: 64 * 1024 * 1024,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", ...env },
         },
         (err, stdout, stderr) => {
           let code = 0;
@@ -158,7 +177,12 @@ export class Snapshots {
     if (!(await this.forgetNested())) {
       return null;
     }
-    const add = odd ? null : await this.git(["add", "--all", "--", "."], this.maxMs);
+    let add = odd ? null : await this.git(["add", "--all", "--", "."], this.maxMs);
+    // Con un repositorio sin commits dentro del proyecto (un «git init» recién hecho), git no guarda nada: se deja fuera
+    const bare = add && add.code !== 0 && !add.timedOut ? await this.withoutCommits() : [];
+    if (bare.length > 0) {
+      add = await this.git(["add", "--all", "--", ".", ...bare.map((dir) => `:(exclude,literal)${dir}`)], this.maxMs);
+    }
     if (!add || add.timedOut) {
       this.ready = Promise.resolve(false);
       return this.disable(t("el proyecto es demasiado grande para hacerlas rápido"));
@@ -167,12 +191,38 @@ export class Snapshots {
       debugLog("snapshot add", add.stderr);
       return null;
     }
+    // Y se apunta que está, para que /undo sepa que no es suyo y lo diga
+    const noted = bare.length > 0 ? await this.git(["update-index", "-z", "--index-info"], 30000, bare.map((dir) => `160000 ${NO_COMMIT}\t${dir}\0`).join("")) : add;
+    if (noted.code !== 0) {
+      debugLog("snapshot update-index", noted.stderr);
+      return null;
+    }
     const tree = await this.git(["write-tree"]);
     if (tree.code !== 0) {
       debugLog("snapshot write-tree", tree.stderr);
       return null;
     }
     return tree.stdout.trim();
+  }
+
+  // Los repositorios que hay dentro del proyecto y aún no tienen commits
+  private async withoutCommits(): Promise<string[]> {
+    const result = await this.git(["add", "--all", "--ignore-errors", "--", "."], this.maxMs, undefined, { LC_ALL: "C" });
+    const found = [...result.stderr.matchAll(/^error: '(.+)\/' does not have a commit checked out$/gm)].map((match) => match[1]);
+    return found.length <= MAX_BARE ? found : [];
+  }
+
+  // ¿Siguen guardadas? Las de hace más de una semana se van borrando
+  async has(...trees: string[]): Promise<boolean> {
+    if (!(await this.available())) {
+      return false;
+    }
+    for (const tree of trees) {
+      if ((await this.git(["cat-file", "-e", `${tree}^{tree}`])).code !== 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private disable(reason: string): null {
@@ -206,7 +256,8 @@ export class Snapshots {
   async changes(from: string, to: string): Promise<Change[]> {
     const result = await this.git(["diff-tree", "-r", "--raw", "--no-renames", "-z", from, to]);
     if (result.code !== 0) {
-      return [];
+      // Sin saber qué ha cambiado no se puede deshacer nada: seguir sería pisar lo que hayas hecho tú
+      throw new Error(t`No se pueden comparar las instantáneas: ${result.stderr.trim() || t("error de git")}`);
     }
     const parts = result.stdout.split("\0").filter((part) => part.length > 0);
     const changes: Change[] = [];
@@ -215,24 +266,6 @@ export class Snapshots {
       changes.push({ status: parts[i].slice(parts[i].lastIndexOf(" ") + 1), file: parts[i + 1], repo: /^:(160000 |\d+ 160000 )/.test(parts[i]) });
     }
     return changes;
-  }
-
-  // Deja los ficheros como estaban en la instantánea; devuelve los que han cambiado
-  async restore(tree: string): Promise<string[]> {
-    const current = await this.track();
-    if (!current) {
-      throw new Error(t`No se pueden restaurar las instantáneas: ${this.disabledReason || t("error de git")}`);
-    }
-    const all = await this.changes(tree, current);
-    const nested = inRepo(all);
-    const changes = all.filter((change) => !nested(change));
-    if (changes.length === 0) {
-      return [];
-    }
-    await this.apply(tree, changes);
-    // Lo ignorado no se queda en las instantáneas siguientes
-    await this.git(["read-tree", tree]);
-    return changes.map((change) => change.file).filter((file) => !this.lastIgnored.has(file));
   }
 
   // /undo y /redo: deshace solo lo que cambió entre dos instantáneas (de «expected» a «target»), y solo en los ficheros que
@@ -249,54 +282,121 @@ export class Snapshots {
     const since = new Set(later.map((change) => change.file));
     const nested = inRepo([...changes, ...later]);
     const untouched = (change: Change) => !since.has(change.file) && !nested(change);
-    const apply = changes.filter(untouched);
-    await this.apply(target, apply);
+    // Lo que ya está como tiene que quedar no hace falta ni decirlo
+    const pending = new Set((await this.changes(target, current)).map((change) => change.file));
+    const blocked = await this.apply(target, changes.filter(untouched));
+    const done = (change: Change) => untouched(change) && !blocked.has(change.file);
     // Lo que vuelve a estar ignorado (tu .env, si el modelo había tocado el .gitignore) no se queda en las instantáneas siguientes
     const ignoredNow = [...this.lastIgnored];
     for (let i = 0; i < ignoredNow.length; i += 200) {
-      await this.git(["rm", "--cached", "--quiet", "--ignore-unmatch", "--", ...ignoredNow.slice(i, i + 200)]);
+      await this.git(["--literal-pathspecs", "rm", "--cached", "--quiet", "--ignore-unmatch", "--", ...ignoredNow.slice(i, i + 200)]);
     }
     return {
-      files: apply.map((change) => change.file).filter((file) => !this.lastIgnored.has(file)),
-      kept: changes.filter((change) => !untouched(change)).map((change) => (change.repo ? `${change.file}/` : change.file)),
+      files: changes.filter((change) => done(change) && !this.lastIgnored.has(change.file)).map((change) => change.file),
+      kept: changes.filter((change) => !done(change) && pending.has(change.file)).map((change) => (change.repo ? `${change.file}/` : change.file)),
     };
   }
 
   // Los ficheros nuevos que la última vuelta atrás no ha borrado porque las reglas de ahora los ignoran (tu .env, tus datos)
   private lastIgnored = new Set<string>();
 
-  // Pone estos ficheros como están en «tree»: los que no existen allí (A) se borran y los demás se sacan de ella
-  private async apply(tree: string, changes: Change[]) {
+  // Pone estos ficheros como están en «tree»: los que no existen allí (A) se borran y los demás se sacan de ella. Devuelve los que no
+  // ha tocado porque en su sitio hay otra cosa
+  private async apply(tree: string, all: Change[]): Promise<Set<string>> {
     this.lastIgnored = new Set();
-    if (changes.length === 0) {
-      return;
+    const blocked = this.shared(all);
+    const changes = all.filter((change) => !blocked.has(change.file));
+    const isRules = (change: Change) => path.basename(change.file) === ".gitignore";
+    const added = changes.filter((change) => change.status === "A");
+    const rest = changes.filter((change) => change.status !== "A");
+    // Primero el .gitignore tal como estaba: lo que aparece como nuevo puede ser solo lo que ignoraba, si el modelo lo ha
+    // reescrito. Eso no es de esta tarea (tu .env, tus datos) y no está en la instantánea: borrarlo sería perderlo
+    this.remove(added.filter(isRules));
+    const rules = new Set(rest.filter((change) => isRules(change) && this.free(change)));
+    await this.checkout(tree, [...rules]);
+    this.lastIgnored = await this.ignored(added.filter((change) => !isRules(change)).map((change) => change.file));
+    // Lo nuevo se borra antes de sacar lo de antes: puede estar en su sitio (un fichero que el agente cambió por una carpeta)
+    this.remove(added.filter((change) => !isRules(change) && !this.lastIgnored.has(change.file)));
+    const others = rest.filter((change) => !rules.has(change));
+    for (const change of others) {
+      if (!this.free(change)) {
+        blocked.add(change.file);
+      }
     }
-    const remove = (file: string) => {
+    await this.checkout(tree, others.filter((change) => !blocked.has(change.file)));
+    return blocked;
+  }
+
+  // Un fichero que el agente cambió por una carpeta en la que ahora hay también algo que no es suyo. Se queda entera: quitar solo lo del
+  // agente te dejaría sin lo de antes (en su sitio está tu trabajo) y sin lo de ahora
+  private shared(changes: Change[]): Set<string> {
+    const added = new Set(changes.filter((change) => change.status === "A").map((change) => change.file));
+    const foreign = (dir: string): boolean =>
+      fs.readdirSync(path.join(this.root, dir), { withFileTypes: true }).some((entry) => {
+        const file = `${dir}/${entry.name}`;
+        return entry.isDirectory() ? foreign(file) : !added.has(file);
+      });
+    const found = new Set<string>();
+    for (const { status, file } of changes) {
+      try {
+        if (status !== "D" || !fs.lstatSync(path.join(this.root, file), { throwIfNoEntry: false })?.isDirectory() || !foreign(file)) {
+          continue;
+        }
+      } catch {
+        // Si no se puede mirar, tampoco se toca
+      }
+      found.add(file);
+      for (const name of added) {
+        if (name.startsWith(`${file}/`)) {
+          found.add(name);
+        }
+      }
+    }
+    return found;
+  }
+
+  private remove(changes: Change[]) {
+    for (const { file } of changes) {
       const abs = path.join(this.root, file);
       fs.rmSync(abs, { force: true });
       this.removeEmptyParents(path.dirname(abs));
-    };
-    const added = changes.filter((change) => change.status === "A").map((change) => change.file);
-    // Primero el .gitignore tal como estaba: lo que aparece como nuevo puede ser solo lo que ignoraba, si el modelo lo ha
-    // reescrito. Eso no es de esta tarea (tu .env, tus datos) y no está en la instantánea: borrarlo sería perderlo
-    for (const file of added.filter((name) => path.basename(name) === ".gitignore")) {
-      remove(file);
     }
-    const toCheckout = changes.filter((change) => change.status !== "A").map((change) => change.file);
-    // De 200 en 200 para no pasarnos del límite de argumentos
-    for (let i = 0; i < toCheckout.length; i += 200) {
-      const result = await this.git(["checkout", tree, "--", ...toCheckout.slice(i, i + 200)]);
+  }
+
+  private async checkout(tree: string, changes: Change[]) {
+    // De 200 en 200 para no pasarnos del límite de argumentos. Los nombres, tal cual: para git, «[id].tsx» es también «i.tsx»
+    for (let i = 0; i < changes.length; i += 200) {
+      const result = await this.git(["--literal-pathspecs", "checkout", tree, "--", ...changes.slice(i, i + 200).map((change) => change.file)]);
       if (result.code !== 0) {
         throw new Error(t`git checkout falló: ${result.stderr.trim()}`);
       }
     }
-    const ignored = await this.ignored(added.filter((name) => path.basename(name) !== ".gitignore"));
-    for (const file of added) {
-      if (path.basename(file) !== ".gitignore" && !ignored.has(file)) {
-        remove(file);
+  }
+
+  // ¿Se puede sacar este fichero sin llevarse nada por delante? «git checkout» borra lo que haya en su sitio, sea una carpeta con todo
+  // lo que tenga dentro o un fichero que git ignora, y nada de eso está en las instantáneas
+  private free(change: Change): boolean {
+    const parts = change.file.split("/");
+    try {
+      let current = this.root;
+      for (const part of parts.slice(0, -1)) {
+        current = path.join(current, part);
+        const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+        if (!stat?.isDirectory()) {
+          return !stat;
+        }
       }
+      const abs = path.join(this.root, change.file);
+      const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (stat?.isDirectory() && onlyFolders(abs)) {
+        removeFolders(abs);
+        return true;
+      }
+      // Si el mensaje lo borró (D), lo que hay ahora no lo dejó él
+      return !stat || (change.status !== "D" && !stat.isDirectory());
+    } catch {
+      return false;
     }
-    this.lastIgnored = ignored;
   }
 
   // Cuáles de estos ficheros ignoran las reglas de ahora

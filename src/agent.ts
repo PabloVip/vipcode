@@ -42,7 +42,7 @@ import { expandMentions } from "./mentions.js";
 import { CORE_TOOLS, describeCall, runTool, taskTool, toolDefinitions } from "./tools.js";
 import { ranOutOfTime } from "./tools-bash.js";
 import { type Todo, type Tool, type ToolContext, type ToolOutput, truncate, wasRejected } from "./tools-base.js";
-import { beginTurn, undoLastTurn } from "./tools-edit.js";
+import { type Edits, beginTurn, undoEdits } from "./tools-edit.js";
 
 export type Mode = "build" | "plan";
 
@@ -1166,8 +1166,9 @@ export class Agent {
       await this.startHooks(signal);
 
       const before = this.deps.snapshots ? await this.deps.snapshots.track() : null;
-      beginTurn();
+      const edits = beginTurn();
       turn = { messageIndex: this.session.messages.length, before, after: null, epoch: this.session.epoch, userText: input.display ?? input.text };
+      this.edits.set(turn, edits);
       this.session.turns.push(turn);
       this.session.redo = [];
       this.session.agent = this.agent.name;
@@ -1511,25 +1512,31 @@ export class Agent {
     return t`[Subagente INCOMPLETO: se le acabaron los ${maxSteps} pasos]\n${final.message.content || t("(el subagente no devolvió ningún informe)")}`;
   }
 
-  // Deshace el último mensaje: ficheros (con instantáneas, incluido lo que hizo bash) y conversación
-  async undo(): Promise<{ files: string[]; kept: string[]; text: string; restoredMessages: boolean } | null> {
-    const turn = this.session.turns.pop();
+  // Lo que escribieron las herramientas con cada mensaje de esta sesión, por si no hay instantáneas
+  private edits = new WeakMap<Turn, Edits>();
+
+  // Deshace o rehace («again») los ficheros de un mensaje: solo lo que cambió, y solo si sigue como lo dejó. Lo que hayas tocado después se
+  // queda como está («kept»). Sin una de las dos instantáneas no se sabe qué cambiaron sus comandos y qué has cambiado tú: se deshace lo
+  // que escribieron las herramientas y nada más. Volver todo a como estaba antes borraría tu trabajo
+  private async revertTurn(turn: Turn, again: boolean): Promise<{ files: string[]; kept: string[]; unknown: boolean }> {
+    const { snapshots, root } = this.deps;
+    if (snapshots && turn.before && turn.after && (await snapshots.has(turn.before, turn.after))) {
+      const [target, expected] = again ? [turn.after, turn.before] : [turn.before, turn.after];
+      return { ...(await snapshots.revert(target, expected)), unknown: false };
+    }
+    return { ...undoEdits(root, this.edits.get(turn) ?? [], again), unknown: Boolean(turn.before) };
+  }
+
+  // Deshace el último mensaje: ficheros (con instantáneas, incluido lo que hizo bash) y conversación. «unknown»: puede quedar algo que
+  // cambiaran sus comandos
+  async undo(): Promise<{ files: string[]; kept: string[]; unknown: boolean; text: string; restoredMessages: boolean } | null> {
+    const turn = this.session.turns.at(-1);
     if (!turn) {
       return null;
     }
-    // Solo lo que cambió ese mensaje, y solo si sigue como lo dejó: lo que hayas tocado después se queda como está («kept»)
-    let files: string[] = [];
-    let kept: string[] = [];
-    if (turn.before && this.deps.snapshots) {
-      if (turn.after) {
-        ({ files, kept } = await this.deps.snapshots.revert(turn.before, turn.after));
-      } else {
-        // Sin la instantánea del final (no se pudo hacer) no se sabe qué cambió ese mensaje: todo como estaba antes
-        files = await this.deps.snapshots.restore(turn.before);
-      }
-    } else {
-      ({ files, kept } = undoLastTurn(this.deps.root));
-    }
+    // Si falla, el mensaje sigue ahí y se puede repetir
+    const { files, kept, unknown } = await this.revertTurn(turn, false);
+    this.session.turns.pop();
     let removed: Message[] = [];
     let restoredMessages = false;
     if (turn.epoch === this.session.epoch && turn.messageIndex <= this.session.messages.length) {
@@ -1542,22 +1549,16 @@ export class Agent {
     this.readTimes.clear();
     this.logEntry({ role: "info", text: t`Deshecho: «${turn.userText}»${files.length > 0 ? t` (ficheros restaurados: ${files.join(", ")})` : ""}` });
     saveSession(this.session);
-    return { files, kept, text: turn.userText, restoredMessages };
+    return { files, kept, unknown, text: turn.userText, restoredMessages };
   }
 
-  async redo(): Promise<{ files: string[]; kept: string[] } | null> {
-    const entry = this.session.redo.pop();
+  async redo(): Promise<{ files: string[]; kept: string[]; unknown: boolean } | null> {
+    const entry = this.session.redo.at(-1);
     if (!entry) {
       return null;
     }
-    let files: string[] = [];
-    let kept: string[] = [];
-    if (entry.turn.after && entry.turn.before && this.deps.snapshots) {
-      // Lo mismo al revés: vuelve lo que deshizo /undo, sin pisar lo que hayas cambiado desde entonces
-      ({ files, kept } = await this.deps.snapshots.revert(entry.turn.after, entry.turn.before));
-    } else if (entry.turn.after && this.deps.snapshots) {
-      files = await this.deps.snapshots.restore(entry.turn.after);
-    }
+    const { files, kept, unknown } = await this.revertTurn(entry.turn, true);
+    this.session.redo.pop();
     if (entry.messages.length > 0 && entry.turn.epoch === this.session.epoch && this.session.messages.length === entry.turn.messageIndex) {
       this.session.messages.push(...entry.messages);
     }
@@ -1565,7 +1566,7 @@ export class Agent {
     this.readTimes.clear();
     this.logEntry({ role: "info", text: t`Rehecho: «${entry.turn.userText}»` });
     saveSession(this.session);
-    return { files, kept };
+    return { files, kept, unknown };
   }
 
   // Diff de lo que ha cambiado en el último mensaje o en toda la sesión

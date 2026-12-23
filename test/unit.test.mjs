@@ -229,7 +229,7 @@ test("multi_edit: varios cambios en orden, una sola pregunta y todos o ninguno",
 
   // Cada cambio va sobre el resultado del anterior (el segundo busca lo que ha puesto el primero) y replace_all vale.
   // La lista puede llegar como texto JSON (los modelos flojos la mandan así)
-  tools.beginTurn();
+  const written = tools.beginTurn();
   const edits = [
     { old_string: "const a = 1;", new_string: "const total = 1;" },
     { old_string: "const total = 1;", new_string: "const total = 100;" },
@@ -247,7 +247,7 @@ test("multi_edit: varios cambios en orden, una sola pregunta y todos o ninguno",
   assert.deepEqual(result.stats, { added: 3, removed: 3 });
   assert.equal(tools.describeCall("multi_edit", JSON.stringify({ path: "a.js", edits })), "a.js (3 cambios)");
   // /undo sin git lo deja como estaba
-  assert.deepEqual(tools.undoLastTurn(root).files, ["a.js"]);
+  assert.deepEqual(tools.undoEdits(root, written).files, ["a.js"]);
   assert.equal(fs.readFileSync(file, "utf8"), original);
 
   // Lo que ya está hecho: si todo queda igual no se escribe; si uno parece ya hecho, se dice cuál y no se escribe nada

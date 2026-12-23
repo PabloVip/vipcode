@@ -17,7 +17,7 @@ export { unifiedDiff } from "./diff.js";
 export { utf16Encoding } from "./text-encoding.js";
 export { rel, resolvePath } from "./tools-base.js";
 export { gitSafetyEnv } from "./tools-bash.js";
-export { beginTurn, undoLastTurn } from "./tools-edit.js";
+export { beginTurn, undoEdits } from "./tools-edit.js";
 export { htmlToText, isInternalAddress, isInternalHost, parseSearchResults } from "./tools-web.js";
 
 // La lista de herramientas del agente y cómo se ejecuta cada llamada. Las herramientas están en los ficheros tools-*.ts; aquí,
