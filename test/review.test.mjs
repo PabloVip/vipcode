@@ -115,7 +115,7 @@ test("/review revisa lo preparado, lo que no y lo nuevo; no lo ignorado, ni mand
   // Solo herramientas de leer, sin web ni MCP
   assert.deepEqual(body.tools.map((tool) => tool.function.name).sort(), ["glob", "grep", "list_dir", "read_file"]);
   // Lo que se enseña: el fallo con su línea de verdad y lo que no se ha mirado, con el porqué
-  assert.match(out.text, /1 posible fallo\*\* en lo que está sin confirmar \(3 ficheros, \+3 −2\)/);
+  assert.match(out.text, /\*\*1 posible fallo, y no lo he revisado todo\*\*, en lo que está sin confirmar \(3 ficheros, \+3 −2\)/);
   assert.match(out.text, /\*\*1\. Grave\*\* · `src\/total\.js:3`/);
   assert.match(out.text, /Falla con:\*\* total\(\[1\]\) devuelve NaN/);
   assert.match(out.text, /`\.env` \(suele guardar claves\)/);
@@ -509,7 +509,7 @@ test("/review comprueba lo que cita el modelo: corrige el número con el código
   write(ws, "src/total.js", ROTO);
   write(ws, ".env", "CLAVE=1\n");
   const out = await review(makeApp(ws, mock.url));
-  assert.match(out.text, /1 posible fallo\*\*/);
+  assert.match(out.text, /\*\*1 posible fallo, y no lo he revisado todo\*\*, en /);
   assert.match(out.text, /src\/total\.js:3`/);
   assert.match(out.text, /He descartado 6 avisos/);
   await mock.close();
@@ -541,19 +541,35 @@ test("/review entiende las respuestas que no siguen el formato al pie de la letr
     assert.match(findings[0].code, /x\(\)/);
   }
   assert.deepEqual(parseFindings("SIN FALLOS"), { findings: [], vague: 0 });
-  assert.deepEqual(parseFindings("He mirado todo y no he encontrado ningún fallo."), { findings: [], vague: 0 });
+  for (const text of ["He mirado todo y no he encontrado ningún fallo.", "**SIN FALLOS**\n", "NO BUGS", "I checked the changes. No bugs found.", "No he encontrado fallos en `src/total.js`."]) {
+    assert.deepEqual(parseFindings(text), { findings: [], vague: 0 }, text);
+  }
+  // Ha contado uno a su manera: que acabe diciendo que no hay más no es que no haya
+  for (const text of [
+    "En `a.js`, línea 2, ahora se resta en vez de sumar: suma(1, 2) devuelve -1. Es grave. Por lo demás, no hay problemas en el resto del cambio.",
+    "a.js:2 resta en vez de sumar. No hay problemas.",
+    "Ahora resta. Por lo demás, sin fallos.",
+    "Sin fallos graves.",
+    "It subtracts instead of adding. Other than that, no bugs.",
+    "La función total ahora devuelve la suma con un elemento de más cuando la lista tiene algo dentro. No hay errores de sintaxis.",
+  ]) {
+    assert.equal(parseFindings(text), null, text);
+  }
   assert.equal(parseFindings("El bucle de total está raro, yo lo cambiaría."), null);
 });
 
 test("/review: si el modelo no sigue el formato se enseña lo que dice, avisando de que no está comprobado", async () => {
-  const mock = await startMock(() => ({ text: "El bucle de total está raro." }));
-  const ws = repo();
-  write(ws, "src/total.js", ROTO);
-  const out = await review(makeApp(ws, mock.url));
-  assert.match(out.text, /no he podido comprobar si es verdad[\s\S]*El bucle de total está raro/);
-  assert.doesNotMatch(out.text, /No he encontrado fallos/);
-  assert.deepEqual(out.titles, []);
-  await mock.close();
+  for (const text of ["El bucle de total está raro.", "En src/total.js:3 se lee una posición de más. Por lo demás, no hay problemas."]) {
+    const mock = await startMock(() => ({ text }));
+    const ws = repo();
+    write(ws, "src/total.js", ROTO);
+    const out = await review(makeApp(ws, mock.url, { keyless: false }));
+    assert.match(out.text, /no he podido comprobar si es verdad/);
+    assert.ok(out.text.includes(text));
+    assert.doesNotMatch(out.text, /No he encontrado fallos/);
+    assert.deepEqual(out.titles, []);
+    await mock.close();
+  }
 });
 
 test("/review parte lo que no cabe, primero el código, y dice qué se queda sin revisar", async () => {
@@ -572,6 +588,7 @@ test("/review parte lo que no cabe, primero el código, y dice qué se queda sin
   assert.match(parts[0], /Other files changed \(not shown here\):[^\n]*A LEEME\.md/);
   assert.ok(parts.every((part) => part.length < 14000), "una parte es demasiado grande");
   assert.match(out.info.join("\n"), /No cabe de una vez: va en 4 partes/);
+  assert.match(out.text, /^\*\*No he encontrado fallos en lo que he revisado, pero no lo he revisado todo\.\*\* /);
   assert.match(out.text, /Sin revisar, porque es demasiado para una vez:\*\*.*`LEEME\.md`/);
   assert.doesNotMatch(parts.join("\n"), /doc0 =/);
   await mock.close();
@@ -593,7 +610,7 @@ test("/review: si los modelos se acaban a mitad, enseña lo revisado y dice lo q
     write(ws, `src/f${i}.js`, Array.from({ length: 150 }, (_, n) => `const f${i}_${n} = calcular(${n}, "algo más largo para ocupar");`).join("\n"));
   }
   const out = await review(makeApp(ws, mock.url, {}, [{ id: "m", context: 8000 }]), "/review", ["no"]);
-  assert.match(out.text, /1 posible fallo/);
+  assert.match(out.text, /^\*\*1 posible fallo, y no lo he revisado todo\*\*/);
   assert.match(out.text, /\*\*Sin revisar:\*\* `src\/f\d\.js`/);
   await mock.close();
 });

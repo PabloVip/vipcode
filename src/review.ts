@@ -206,7 +206,16 @@ const LEVELS: Record<string, Severity> = {
 const HEADER = new RegExp(`^[\\s>#*\\-\\d.)\\[(]*(${Object.keys(LEVELS).join("|")})(?![\\p{L}\\d])[\\])*:\\s—–·|-]*(.+)$`, "iu");
 const LOCATION = /^(.+?)(?::\s*(?:l[ií]neas?\s*|lines?\s*|L)?|#L|\s*[(,]?\s*(?:l[ií]neas?|lines?)\s+)(\d+)/i;
 const FIELD = /^[\s>*-]*(c[oó]digo|code|qu[eé] pasa|problema?|falla (?:con|cuando|si)|fails? (?:with|when|if)|caso|ejemplo)\s*\**\s*:\s*\**\s*(.*)$/i;
-const NOTHING = /sin fallos|\bno (he |se han? |hay |veo )?(encontrado |detectado |visto )?(ning[uú]n )?(fallos?|errores?|bugs?|problemas?)|\bno (bugs|issues|problems)\b/i;
+const NOTHING = /sin fallos|\bno (he |se han? |hay |veo )?(encontrado |detectado |visto )?(ning[uú]n )?(fallos?|errores?|bugs?|problemas?)|\bno (bugs|issues|problems)( (were )?found)?\b/i;
+// Lo que se admite alrededor («He mirado todo y…»), y lo que delata que antes ha contado alguno: «por lo demás», una línea, que es grave
+const MAX_AROUND = 60;
+const BUT = /por lo dem[aá]s|\b(aparte|salvo|excepto|menos|resto|pero|aunque|sin embargo|otherwise|other|apart|aside|besides|except|rest|but|though|however|l[ií]neas?|lines?|graves?|cr[ií]tic[oa]s?|critical|severe|serious|major)\b|:\s*L?\d/i;
+
+// ¿Dice que no hay fallos, y casi nada más? Un modelo pequeño puede contar uno a su manera y acabar con «por lo demás, no hay problemas»
+function saysNothing(text: string): boolean {
+  const around = text.replace(new RegExp(NOTHING.source, "gi"), "").replace(/[\s*_#>~`]+/g, " ").trim();
+  return NOTHING.test(text) && around.length <= MAX_AROUND && !BUT.test(around);
+}
 
 function cleanField(text: string): string {
   const clean = stripControl(text).replace(/\s+/g, " ").trim();
@@ -256,7 +265,7 @@ export function parseFindings(answer: string): { findings: Finding[]; vague: num
     }
   }
   close();
-  if (findings.length === 0 && vague === 0 && !NOTHING.test(text)) {
+  if (findings.length === 0 && vague === 0 && !saysNothing(text)) {
     return null;
   }
   return { findings, vague };
@@ -496,10 +505,13 @@ export async function runReview(deps: ReviewDeps, text: string, signal?: AbortSi
 
   const { findings, invented } = checkFindings(root, found, changes);
   const report: string[] = [];
+  const count = plural(findings.length, t("posible fallo"), t("posibles fallos"));
+  // Lo que falta se detalla abajo, pero quien solo lea la primera frase tiene que saberlo
+  const partial = missed.length + split.left.length + split.cut.length > 0 || skipped !== "";
   if (findings.length > 0) {
-    report.push(t`**${plural(findings.length, t("posible fallo"), t("posibles fallos"))}** en ${base.label} (${size}):`, formatFindings(findings));
+    report.push(partial ? t`**${count}, y no lo he revisado todo**, en ${base.label} (${size}):` : t`**${count}** en ${base.label} (${size}):`, formatFindings(findings));
   } else if (notes.length === 0) {
-    report.push(t`**No he encontrado fallos** en ${base.label} (${size}).`);
+    report.push(partial ? t`**No he encontrado fallos en lo que he revisado, pero no lo he revisado todo.** Había que mirar ${base.label} (${size}).` : t`**No he encontrado fallos** en ${base.label} (${size}).`);
   }
   report.push(...notes);
   if (vague + invented > 0) {
