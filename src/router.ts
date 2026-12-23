@@ -8,9 +8,9 @@ import type {
   ChatCompletionMessageToolCall,
   ChatCompletionTool,
 } from "openai/resources/chat/completions";
-import { CLAUDE_CONTENT, claudeClient, claudeParams, rejectsExtras, streamClaude } from "./anthropic.js";
+import { CLAUDE_CONTENT, type ClaudeOptions, askClaude, claudeClient, claudeProblem } from "./anthropic.js";
 import { readAuth, resolveCredentials } from "./auth.js";
-import { addSpend, capValue, costOf, formatUSD, isPaid, priceFor, readSpend } from "./cost.js";
+import { addSpend, capValue, formatUSD, isPaid, priceFor, readSpend, totalCost } from "./cost.js";
 import type { Config, ModelConfig, ProviderConfig } from "./config.js";
 import { debugLog } from "./debug.js";
 import { quotaFor } from "./limits.js";
@@ -347,6 +347,10 @@ function classify(err: unknown): Classified {
   let status = 0;
   let retryAfterMs = 0;
 
+  const claude = claudeProblem(err);
+  if (claude) {
+    return claude;
+  }
   // Tarda demasiado en empezar a contestar: un rato en pausa, para no volver a esperarle enseguida
   if (message.startsWith("no ha empezado a contestar")) {
     return { kind: "server", retryAfterMs: 5 * 60000, detail: message, stall: true };
@@ -1074,6 +1078,12 @@ export class Router {
     const scarce = new Set(list.filter((slot) => !behind(slot) && this.scarce(slot, now)));
     const plenty = list.filter((slot) => !behind(slot) && !scarce.has(slot));
     const reserved = new Set(plenty.slice(0, Math.floor(plenty.length * share)));
+    // Uno de pago que cuesta lo mismo que otro reservado (o más) también se deja: usarlo no ahorraría nada (Opus 5.5 por 5.6)
+    const price = (slot: Slot) => (isPaid(slot.provider, slot.model) ? priceFor(slot.provider, slot.model)?.output || 0 : 0);
+    const reservedPrice = Math.min(...[...reserved].map(price).filter((value) => value > 0));
+    for (const slot of plenty.filter((one) => price(one) >= reservedPrice)) {
+      reserved.add(slot);
+    }
     const rank = (slot: Slot) => {
       if (behind(slot)) {
         return 8;
@@ -1247,7 +1257,7 @@ export class Router {
       }
       return;
     }
-    const cost = costOf(price, usage);
+    const cost = totalCost(slot.provider, slot.model, price, usage);
     row.cost += cost;
     this.spentToday = addSpend(slot.key, cost).total;
     this.warnSpend(handlers);
@@ -1481,26 +1491,14 @@ export class Router {
 
   // Una llamada a un proveedor con la API de Anthropic. Si no acepta algo de lo nuevo que se le pide (una beta, el relevo a
   // otro Claude), se repite sin ello y ya no se le vuelve a pedir en esta sesión
-  private claudePlain: Record<string, boolean> = {};
+  private claudeMemory: Record<string, ClaudeOptions> = {};
   private async claudeOnce(
     slot: Slot,
     request: ChatRequest,
     signal: AbortSignal,
     handlers: { onText: (text: string) => void; onReasoning?: (text: string) => void; alive: (answer: boolean) => void; spent?: (usage: Usage) => void },
   ): Promise<{ message: ChatResult["message"]; usage: Usage | null; truncated?: Truncated }> {
-    const plain = Boolean(this.claudePlain[slot.provider.name]);
-    const send = (simple: boolean) => streamClaude(slot.claude!, claudeParams(slot.model, request, { plain: simple }), signal, handlers, shortId);
-    let reply;
-    try {
-      reply = await send(plain);
-    } catch (err) {
-      if (plain || !rejectsExtras(err)) {
-        throw err;
-      }
-      debugLog("claude sin extras", String((err as Error).message));
-      this.claudePlain[slot.provider.name] = true;
-      reply = await send(true);
-    }
+    const reply = await askClaude(slot.claude!, slot.model, request, (this.claudeMemory[slot.provider.name] ??= {}), signal, handlers, shortId);
     if (reply.truncated) {
       // Cortada por max_tokens: las llamadas no se ejecutan, y lo que contestó tampoco vuelve tal cual (llevaría las llamadas)
       if (reply.toolCalls.length === 0 && reply.text.trim() === "") {
