@@ -7,6 +7,7 @@ import pc from "picocolors";
 import type { ToolEndEvent } from "../agent.js";
 import type { App } from "../app.js";
 import { afterText, isText, language, t } from "../i18n.js";
+import { wasRejected } from "../tools-base.js";
 import { toolLabel } from "../labels.js";
 import { renderMarkdown } from "../markdown.js";
 import { VERSION } from "../meta.js";
@@ -117,11 +118,15 @@ function diffStats(display: string | undefined): { added: number; removed: numbe
 }
 
 // Debajo de cada herramienta, un resumen corto de lo que pasó
-function toolDetail(event: ToolEndEvent): string[] {
+export function toolDetail(event: ToolEndEvent): string[] {
   // La salida viene de ficheros y comandos: sin secuencias de la terminal
   const output = stripControl(event.output || "");
   if (event.isError) {
     return [pc.red(firstLine(output))];
+  }
+  // Le has dicho que no: no se ha leído ni descargado nada que contar
+  if (wasRejected(output)) {
+    return [pc.yellow(firstLine(output))];
   }
   if (event.display) {
     const lines = colorPreview(event.display).split("\n");

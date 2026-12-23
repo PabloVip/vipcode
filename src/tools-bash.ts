@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, runningJobs, startJob, stopJob, waitForJob } from "./background.js";
 import { DEFAULT_PERMISSION } from "./config.js";
-import { msg, t } from "./i18n.js";
+import { isText, msg, t } from "./i18n.js";
 import { findLongRunning, looksLikeServer } from "./long-running.js";
 import { evaluate } from "./permissions.js";
 import { spawnGroup, watchChild } from "./process.js";
@@ -46,6 +46,11 @@ const SERVER_IDLE_MS = 30000;
 
 function seconds(ms: number): string {
   return String(Math.round(ms / 100) / 10);
+}
+
+// Si la salida de bash es la de un comando que no terminó a tiempo (el mismo texto que pone más abajo)
+export function ranOutOfTime(output: string): boolean {
+  return isText(output, "Cortado por tiempo tras {0} s. Si es un servidor o algo que no termina, lo tiene que arrancar el usuario; para comprobar que compila, usa el build");
 }
 
 export const bashTool: Tool = {

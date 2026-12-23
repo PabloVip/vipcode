@@ -40,6 +40,7 @@ import { type SkillDefinition, skillTool } from "./skills.js";
 import type { Snapshots } from "./snapshot.js";
 import { expandMentions } from "./mentions.js";
 import { CORE_TOOLS, describeCall, runTool, taskTool, toolDefinitions } from "./tools.js";
+import { ranOutOfTime } from "./tools-bash.js";
 import { type Todo, type Tool, type ToolContext, type ToolOutput, truncate, wasRejected } from "./tools-base.js";
 import { beginTurn, undoLastTurn } from "./tools-edit.js";
 
@@ -156,8 +157,11 @@ const CODE_FILE = /\.(astro|bash|c|cc|cjs|clj|cpp|cs|cts|cxx|dart|erl|ex|exs|fs|
 // Comandos que no comprueban nada: solo miran, mueven ficheros, instalan o guardan en git
 const NOT_A_CHECK =
   /^(ls|dir|pwd|cd|cat|type|head|tail|less|more|echo|printf|sleep|grep|rg|find|tree|wc|which|where|stat|file|diff|sed|awk|sort|uniq|mkdir|rmdir|rm|del|mv|move|cp|copy|touch|chmod|chown|ln|tar|unzip|curl -o|wget|Get-Content|Get-ChildItem|Select-String|Test-Path|New-Item|Remove-Item|Copy-Item|Move-Item|Write-Output|Write-Host|git|npm (i|install|ci|add|uninstall|ls|list)|yarn (add|install|remove)|pnpm (add|install|i|remove)|bun (add|install|i|remove)|pip3? (install|uninstall|list|show|freeze)|go (get|mod)|cargo (add|update|fetch)|brew|apt|apt-get|dnf|yum|winget|choco)\b/i;
-// Si bash dice que el comando ha fallado (terminó con un código que no es 0)
+// Si bash dice que el comando ha fallado: terminó con un código que no es 0, o no terminó a tiempo
 function failedRun(output: string): boolean {
+  if (ranOutOfTime(output)) {
+    return true;
+  }
   const code = afterText(output, "Código de salida: {0}");
   return code !== null && !/^0\b/.test(code);
 }

@@ -493,3 +493,20 @@ test("idiomas: la interfaz en inglés pregunta con «y», «s» no aprueba nada,
   await mock.close();
   ws.cleanup();
 });
+
+test("interfaz: lo que has rechazado no sale como hecho, en ningún idioma", async () => {
+  const { toolDetail } = await import("../dist/tui/items.js");
+  const { rejected } = await import("../dist/tools-base.js");
+  const { setLanguage } = await import("../dist/i18n.js");
+  try {
+    for (const [next, expected] of [["es", /El usuario ha rechazado/], ["en", /rejected|declined|denied/i]]) {
+      setLanguage(next);
+      for (const name of ["read_file", "webfetch", "websearch", "bash"]) {
+        const detail = toolDetail({ name, output: rejected({ allow: false }, "x"), summary: "", isError: false }).join("\n");
+        assert.match(detail, expected);
+      }
+    }
+  } finally {
+    setLanguage("es");
+  }
+});

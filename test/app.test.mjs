@@ -1625,6 +1625,11 @@ test("comprobación: si cambia código y termina sin ejecutar nada, se le pide q
   assert.equal(result.chats, 4);
   assert.ok(seen.some((text) => failed.test(text)));
   assert.ok(result.events.infos.some((info) => /la comprobación ha fallado/.test(info)), result.events.infos.join("\n"));
+  // Si no termina a tiempo tampoco ha comprobado nada
+  seen.length = 0;
+  const hangs = { tools: [{ name: "bash", args: { command: 'node -e "setTimeout(() => {}, 20000)"', timeout_ms: 400 } }] };
+  assert.equal((await run([write, hangs, done, done])).chats, 4);
+  assert.ok(seen.some((text) => failed.test(text)));
   // Si dice que sigue fallando, o la última vez ha ido bien, no; ni si solo se ha preguntado algo y no ha cambiado código
   seen.length = 0;
   assert.equal((await run([write, fails, { text: "No funciona: las pruebas siguen fallando." }])).chats, 3);

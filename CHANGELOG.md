@@ -50,6 +50,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Windows sin Git Bash: los hooks reciben lo que les toca.** En PowerShell, `"$VIPCODE_FILE"` (como en los ejemplos del README) llegaba vacío, `$input` no traía nada y las tildes de la entrada podían llegar estropeadas. Los errores de PowerShell se leen bien también cuando se mezclan con los de otro programa, o en `!comando`.
 - **Windows: con `VIPCODE_SHELL=cmd`, los comandos con comillas funcionan** y lo que escriben sale con sus tildes.
 - **Los avisos ya se notan en Windows Terminal, en VS Code y en las terminales de GNOME.** En Windows Terminal y en las de GNOME, vipcode pedía una notificación que ignoran sin decir nada, así que no te enterabas ni con un pitido. Ahora ahí suena siempre el pitido y, si tu versión enseña notificaciones (Windows Terminal, desde la 1.26 y activándolas en tu perfil), también sale. En VS Code sale su propia notificación, en Warp la suya, y dentro de zellij el pitido.
+- **Unas pruebas que no terminan a tiempo ya no cuentan como comprobadas.** Si el agente cambiaba código y su comprobación se cortaba por tiempo, daba el trabajo por bueno. Ahora se le pide que lo arregle o que lo diga.
+- **Lo que rechazas ya no sale como si se hubiera hecho.** Al decir que no a leer un fichero o a una web, la interfaz ponía «Leídas 1 líneas».
 - **Cancelar justo cuando vipcode iba a esperar a un modelo en pausa funciona a la primera.** Antes podía quedarse esperando a que volviera.
 - **En `/favoritos`, el espacio marca siempre.** Si lo pulsabas enseguida después de escribir el filtro, en un ordenador cargado o por SSH, se tomaba como parte del filtro y no marcaba nada.
 
