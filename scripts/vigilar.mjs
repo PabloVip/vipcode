@@ -274,7 +274,7 @@ export function renderReport(results, when = new Date()) {
     lines.push(`## ✖ ${problems.length} ${problems.length === 1 ? "modelo del catálogo no funciona" : "modelos del catálogo no funcionan"}`, "");
     lines.push("| Proveedor | Modelo | Qué pasa |", "|---|---|---|");
     for (const problem of problems) {
-      lines.push(`| ${cell(problem.provider)} | \`${cell(problem.model)}\`${problem.broken ? " ⏳" : ""} | ${cell(problem.detail)} |`);
+      lines.push(`| ${cell(problem.provider)} | \`${cell(problem.model)}\` | ${cell(problem.detail)}${problem.broken ? " ⏳" : ""} |`);
     }
     if (problems.some((problem) => !problem.broken)) {
       lines.push("", "Hay que quitarlos o cambiarlos en `src/catalog.ts` (los proveedores que buscan sus modelos solos los quitan en el vipcode de cada usuario, pero hasta entonces se prueban).");
