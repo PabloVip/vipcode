@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readRegular } from "./gitignore.js";
 
 // Lista de ficheros para autocompletar @rutas. Si abres vipcode en una carpeta enorme (tu carpeta personal, la raíz del
 // disco), recorrerla entera de golpe dejaba la pantalla colgada. Ahora se recorre en segundo plano, primero lo de arriba
@@ -102,12 +103,8 @@ function notify() {
 function gitignoredNames(root: string): { anywhere: Set<string>; atRoot: Set<string> } {
   const anywhere = new Set<string>();
   const atRoot = new Set<string>();
-  let text = "";
-  try {
-    text = fs.readFileSync(path.join(root, ".gitignore"), "utf8");
-  } catch {
-    return { anywhere, atRoot };
-  }
+  // Solo si es un fichero normal: uno que sea un enlace a /dev/zero dejaría vipcode leyendo para siempre
+  const text = readRegular(path.join(root, ".gitignore")) || "";
   for (const raw of text.split(/\r?\n/).slice(0, 1000)) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#") || line.startsWith("!") || /[*?[\]\\]/.test(line)) {
@@ -210,6 +207,13 @@ export async function scanFiles(root: string, skip: string[] = [], limits: Parti
     await scan.running;
   }
   return { files: scan.files, partial: scan.partial };
+}
+
+// Un recorrido suelto de una carpeta, con los mismos límites, sin tocar la lista de las @rutas (para el mapa del proyecto)
+export async function walkFiles(dir: string, skip: string[] = [], limits: Partial<ScanLimits> = {}): Promise<{ files: string[]; partial: boolean }> {
+  const files: string[] = [];
+  const partial = await walk(dir, files, { ...DEFAULT_LIMITS, ...limits }, new Set(skip), () => {});
+  return { files, partial };
 }
 
 function refresh(root: string, skip: string[], limits: ScanLimits): Scan {

@@ -142,7 +142,7 @@ export function systemPrompt(root: string, options: PromptOptions): string {
   }
 
   const rules = [
-    "Explore before acting: use list_dir, glob, grep and read_file to understand the code. Never guess file contents.",
+    `Explore before acting: ${has("project_map") ? "if you don't know which files matter, start with project_map; " : ""}use list_dir, glob, grep and read_file to understand the code. Never guess file contents.`,
   ];
   if (!agent.readOnly) {
     rules.push(

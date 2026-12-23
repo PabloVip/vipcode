@@ -458,6 +458,8 @@ vipcode also reads the skills you already have from other programs (`~/.claude/s
 
 vipcode reads your project's `AGENTS.md` (or `CLAUDE.md`) and your general instructions from `~/.vipcode/AGENTS.md`. `/init` creates an `AGENTS.md` by analyzing the project.
 
+To avoid spending requests on blind searches, the agent can ask for a **project map**: the most important code files (the ones other files use most, first) with their functions and classes, in about 1,500 tokens at most, for the whole project, a folder or a single file. It understands TypeScript and JavaScript, Python, Java, C#, Kotlin, Swift, Go, Rust, PHP, Ruby, C and C++; for other languages you get the file names. It's built on your computer when the agent asks for it, without installing anything or saving anything to disk, it respects `.gitignore` files and leaves out files that usually hold keys. If you don't want it in one of your agents, set `project_map: false` in its `tools`.
+
 After every edit, it passes the model the errors found by the language server: for TypeScript and JavaScript without installing anything, and for other languages if you have their server installed (pyright, gopls, rust-analyzer, clangd…). Those a project brings in its `node_modules` are not used. Those that can run code from the project (rust-analyzer runs its `build.rs`, pyright its Python environment, gopls its `go`…) and those you add under `lsp` don't start until you trust the folder with `vipcode trust`; `/lsp` and `vipcode doctor` tell you which ones and why.
 
 ## Security and privacy

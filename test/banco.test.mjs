@@ -15,7 +15,7 @@ const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-banco-prueb
 const remove = (dir) => assert.equal(removeTemp(dir), null);
 
 test("banco: cada tarea está mal planteada si de partida ya está bien o su solución no vale", { skip: noSandbox }, () => {
-  assert.ok(banco.TASKS.length >= 13);
+  assert.ok(banco.TASKS.length >= 14);
   assert.equal(new Set(banco.TASKS.map((task) => task.id)).size, banco.TASKS.length);
   for (const task of banco.TASKS) {
     const dir = tempDir();
@@ -187,6 +187,7 @@ export function maximo(lista) { return Math.max(...lista); }
   assert.equal(bench.code, 0, bench.stderr);
   assert.equal(bench.saved.runs[0].ok, true, JSON.stringify(bench.saved.runs[0]));
   assert.equal(bench.saved.runs[0].ranTests, true);
+  assert.deepEqual(bench.saved.runs[0].tools, { read_file: 1, write_file: 1, bash: 2 });
   assert.match(bench.stdout, /Resueltas: 1 de 1 \(100 %\)/);
   // El comando que no está permitido no se ha ejecutado; el de las pruebas, sí
   assert.match(results[2], /ha rechazado/);
