@@ -24,7 +24,7 @@ async function scene(t, { files = {}, replies = [], config = {}, editor = {} } =
     return typeof next === "function" ? next(request) : next;
   });
   const ws = tempWorkspace(files);
-  ws.writeConfig({ providers: [provider("fake", mock.url, ["m1", "m2"])], enabledProviders: ["fake"], ...config });
+  ws.writeConfig({ providers: [provider("fake", mock.url, [{ id: "m1", context: 100000, vision: true }, "m2"])], enabledProviders: ["fake"], ...config });
   const editors = [];
   const launch = (options = editor) => {
     const one = new Editor(ws, options);
@@ -52,6 +52,8 @@ const alive = (pid) => {
     process.kill(pid, 0);
     return true;
   } catch {
+    // Ya no es nuestro: el sistema puede darle ese número a otro programa
+    seen.delete(pid);
     return false;
   }
 };
@@ -154,6 +156,17 @@ test("acp: lo que está mal contesta con el error del protocolo, y a las notific
   await done;
   assert.equal(ed.notifications.length, before, "a una notificación no se le contesta");
   assert.equal(ed.said(sessionId), "Hecho.");
+});
+
+test("acp: lo que cualquier parte de vipcode escriba en stdout va a stderr", async (t) => {
+  // Escribe en stdout desde dentro de los dos procesos, como lo haría un aviso suelto o una dependencia
+  const noisy = 'let n = 0; const timer = setInterval(() => { console.log("suelto"); process.stdout.write("suelto\\n"); if (++n > 20) clearInterval(timer); }, 50)';
+  const { ed } = await scene(t, { editor: { env: { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(noisy)}` } } });
+  const { sessionId } = await ed.open();
+  await ed.prompt(sessionId, "hola");
+  // 21 veces, de dos formas, en dos procesos
+  await eventually(() => ed.stderr.split("suelto").length - 1 === 84, "todo lo suelto en stderr");
+  assert.deepEqual(ed.stray, []);
 });
 
 test("acp: si en el editor no se dice que sí, es que no", async (t) => {
@@ -332,19 +345,19 @@ test("acp: la configuración de la carpeta no se usa hasta que dices que sí en 
 });
 
 test("acp: al decir que sí a la configuración de la carpeta, se usa desde ese mensaje y se recuerda", async (t) => {
-  const { ws, ed, launch } = await scene(t, {
+  const { mock, ws, ed, launch } = await scene(t, {
     files: { "vipcode.json": JSON.stringify({ permission: { edit: "allow" } }), ".vipcode/commands/saluda.md": "---\ndescription: saluda\n---\nDi hola !`echo ya`" },
-    replies: [say("write_file", { path: "a.txt", content: "x" }), { text: "1" }, say("write_file", { path: "b.txt", content: "x" })],
+    replies: [say("write_file", { path: "a.txt", content: "x" }), { text: "1" }, { text: "2" }, say("write_file", { path: "b.txt", content: "x" })],
   });
   const { sessionId } = await ed.open();
-  const names = () => ed.of("available_commands_update").at(-1).availableCommands.map((command) => command.name);
-  await ed.until(() => ed.of("available_commands_update").length > 0, "los comandos");
-  assert.ok(!names().includes("saluda"));
   ed.answer = () => ({ outcome: { outcome: "selected", optionId: "trust" } });
   await ed.prompt(sessionId, "escribe a.txt");
   assert.equal(ed.asked.length, 1, "escribir ya está permitido por la configuración de la carpeta");
   assert.ok(ws.exists("a.txt"));
-  assert.ok(names().includes("saluda"));
+  // Y sus comandos con órdenes de la shell, que antes de confiar no se ejecutan
+  await ed.prompt(sessionId, "/saluda");
+  assert.match(lastUserText(mock.chats().at(-1).body), /Di hola [\s\S]*ya/);
+  assert.doesNotMatch(lastUserText(mock.chats().at(-1).body), /echo/);
 
   const later = launch();
   const next = await later.open();
@@ -512,7 +525,7 @@ test("acp: agentes, modelos y comandos / desde el editor", async (t) => {
 test("acp: los avisos y las tareas van como los entienda el editor, y se dice por qué se ha quedado a medias", async (t) => {
   const todos = [{ content: "mirar", status: "completed" }, { content: "hacer", status: "in_progress", priority: "high" }, { content: "nada", status: "cancelled" }];
   const entries = [{ content: "mirar", priority: "medium", status: "completed" }, { content: "hacer", priority: "high", status: "in_progress" }];
-  const { ed, launch } = await scene(t, { config: { maxSteps: 1, verifyCode: false }, replies: [say("todowrite", { todos }), { text: "Resumen." }, say("todowrite", { todos })] });
+  const { ed, launch } = await scene(t, { config: { maxSteps: 1, verifyCode: false }, replies: [say("todowrite", { todos }), say("todowrite", { todos })] });
   const { sessionId } = await ed.open();
   assert.deepEqual(await ed.prompt(sessionId, "haz mucho"), { stopReason: "max_turn_requests" });
   assert.deepEqual(ed.of("plan")[0].entries, entries);
@@ -531,11 +544,11 @@ test("acp: los avisos y las tareas van como los entienda el editor, y se dice po
 
 test("acp: un modelo que falla contesta con un error que se entiende, y la conversación sigue", async (t) => {
   const down = { status: 500, json: { error: { message: "roto" } } };
-  const { ed } = await scene(t, { replies: [down, down, down, down] });
+  const { ed } = await scene(t, { config: { maxWaitMs: 0 }, replies: Array(20).fill(down) });
   const { sessionId } = await ed.open();
   const reply = await ed.raw("session/prompt", { sessionId, prompt: [text("hola")] });
   assert.equal(reply.error?.code, -32603);
-  assert.match(reply.error.message, /modelo/i);
+  assert.match(reply.error.message, /proveedores están agotados o en pausa/);
   assert.ok(ed.of("notice").length === 0);
-  assert.equal((await ed.call("session/set_mode", { sessionId, modeId: "planear" })) && true, true);
+  assert.deepEqual(await ed.call("session/set_mode", { sessionId, modeId: "planear" }), {});
 });

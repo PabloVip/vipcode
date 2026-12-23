@@ -41,6 +41,8 @@ function killGroup(pid: number) {
 
 // El portero. No toca la entrada ni la salida: son del otro, que las hereda
 function guard(): Promise<number> {
+  // Tampoco él puede ensuciar la salida: es la misma
+  JsonRun.captureStdout();
   return new Promise((resolve) => {
     const entry = fileURLToPath(new URL("./index.js", import.meta.url));
     const child = spawn(process.execPath, [...process.execArgv, entry, ...process.argv.slice(2)], {

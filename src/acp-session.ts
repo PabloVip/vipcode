@@ -308,7 +308,8 @@ export class AcpSession {
     }
     clearTimeout(view.timer);
     this.tools.delete(event.uid ?? 0);
-    const failed = event.isError || event.output.startsWith(REJECTED);
+    // Un comando que se ha parado al cancelar tampoco ha terminado bien
+    const failed = event.isError || event.output.startsWith(REJECTED) || Boolean(this.signal?.aborted);
     this.update({
       sessionUpdate: "tool_call_update",
       toolCallId: view.id,
