@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Corregido
+
+- **Los avisos ya se notan en Windows Terminal, en VS Code y en las terminales de GNOME.** En Windows Terminal y en las de GNOME, vipcode pedía una notificación que ignoran sin decir nada, así que no te enterabas ni con un pitido. Ahora ahí suena siempre el pitido y, si tu versión enseña notificaciones (Windows Terminal, desde la 1.26 y activándolas en tu perfil), también sale. En VS Code sale su propia notificación, en Warp la suya, y dentro de zellij el pitido.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad
