@@ -26,7 +26,7 @@ import { JsonRun } from "./runjson.js";
 import { appendHistory, exportMarkdown, listSessions, loadSession, resolveSession, saveExport, sessionTitle } from "./session.js";
 import { showLine } from "./sanitize.js";
 import { createSkill, installSkills, loadSkills, removeSkill } from "./skills.js";
-import { type ProjectTrust, projectTrust, trustProject, untrustProject } from "./trust.js";
+import { type ProjectTrust, projectTrust, trustProject, unreadableReason, untrustProject } from "./trust.js";
 import { describeTrust, joinList } from "./trustinfo.js";
 import { prepareTutorial } from "./tutorial.js";
 import { restartVipcode, updateVipcode } from "./update.js";
@@ -672,19 +672,25 @@ async function main() {
   }
   if (options.command === "trust") {
     const trust = projectTrust(root);
-    // Sin configuración también vale: es lo que deja arrancar los servidores de lenguaje que ejecutan código de la carpeta
+    if (trust.unreadable.length > 0) {
+      ui.error(t`${unreadableReason(trust)}. No sé qué trae, así que no puedo darla por buena: quítalo o arréglalo y vuelve a probar.`);
+      process.exitCode = 1;
+      return;
+    }
+    // Sin configuración también vale: es lo que deja arrancar los servidores de lenguaje que ejecutan código de la carpeta y usar
+    // su git sin preguntar cuando puede ejecutar programas
     if (!trust.fingerprint) {
-      trustProject(root, trust);
-      ui.info(t("Hecho: confías en esta carpeta. vipcode arrancará también los servidores de lenguaje que ejecutan código de ella (rust-analyzer, gopls, pyright…)."));
+      trustProject(root, trust, { git: true });
+      ui.info(t("Hecho: confías en esta carpeta. vipcode arrancará también los servidores de lenguaje que ejecutan código de ella (rust-analyzer, gopls, pyright…) y usará su git sin preguntarte, aunque pueda ejecutar programas."));
       return;
     }
     showTrust(trust);
-    trustProject(root, trust);
-    ui.info(t("Hecho: vipcode usará esa configuración en esta carpeta, y los servidores de lenguaje que ejecutan código de ella. Si la configuración cambia, te volverá a preguntar."));
+    trustProject(root, trust, { git: true });
+    ui.info(t("Hecho: vipcode usará esa configuración en esta carpeta, los servidores de lenguaje que ejecutan código de ella y su git, aunque pueda ejecutar programas. Si la configuración cambia, te volverá a preguntar."));
     return;
   }
   if (options.command === "untrust") {
-    ui.info(untrustProject(root) ? t("Hecho: ya no uso la configuración de esta carpeta ni arranco los servidores de lenguaje que ejecutan su código.") : t("No confiabas en esta carpeta."));
+    ui.info(untrustProject(root) ? t("Hecho: ya no uso la configuración de esta carpeta ni arranco los servidores de lenguaje que ejecutan su código, y si su git puede ejecutar programas te pregunto antes.") : t("No confiabas en esta carpeta."));
     return;
   }
   if (options.command === "update") {
@@ -751,7 +757,7 @@ async function main() {
   // En la interfaz se pregunta si usar la configuración del proyecto; con «run» se avisa y no se usa. Se aprueba lo que
   // has visto: si la carpeta cambia mientras contestas, no se usa
   const trust = projectTrust(root);
-  if (!trust.trusted && options.command === "" && process.stdin.isTTY && (await askTrust(trust))) {
+  if (!trust.trusted && trust.unreadable.length === 0 && options.command === "" && process.stdin.isTTY && (await askTrust(trust))) {
     trustProject(root, trust);
   }
   const app = new App(root, { session, agentName: options.agent || undefined });

@@ -1094,7 +1094,7 @@ test("confianza: tu carpeta de datos no es configuración «del proyecto», y el
   const personal = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-personal-"));
   config.loadConfig(personal);
   fs.symlinkSync(HOME, path.join(personal, ".vipcode"), "junction");
-  assert.deepEqual(trust.projectTrust(personal), { files: [], sources: [], fingerprint: null, trusted: true, folderTrusted: false });
+  assert.deepEqual(trust.projectTrust(personal), { files: [], sources: [], unreadable: [], fingerprint: null, trusted: true, folderTrusted: false, gitTrusted: false });
   assert.deepEqual(config.projectConfigFiles(personal), []);
   // Tus agentes son tuyos aunque estén dentro de la carpeta en la que abres vipcode
   writeFile(path.join(HOME, "agents", "mio.md"), "---\npermission:\n  bash: allow\n---\nHaz.");
@@ -1585,6 +1585,38 @@ test("seguridad (auditoría): nada de lo que trae un proyecto se ejecuta ni se l
   const main = list.find((a) => a.name === "programar");
   assert.ok(!systemPrompt(root, { agent: main, toolNames: [], instructions: [] }).includes("SECRETO_ENLAZADO"));
   fs.rmSync(base, { recursive: true, force: true });
+});
+
+test("seguridad: un comando no puede borrar la pregunta de permiso de la terminal ni pintar otra", async () => {
+  const { plainPermissionPrompt } = await import("../dist/ui.js");
+  for (const start of ["x\x1b[1A\x1b[2K?", "npm\u202e", "*", "npm *", "x\u0007"]) {
+    assert.equal(permissions.suggestPattern(`${start} a`), "", JSON.stringify(start));
+  }
+  assert.equal(permissions.suggestPattern("npm run a*"), "npm run*");
+  const written = [];
+  const { log } = console;
+  const tty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+  Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+  console.log = (text) => written.push(text);
+  try {
+    const readline = { question: async (text) => (written.push(text), "n") };
+    const ask = plainPermissionPrompt(() => readline, () => new permissions.SessionGrants());
+    const subject = "x\x1b[1G\x1b[2K\x1b[1A\x1b[2K? otra pregunta; touch TESTIGO";
+    assert.deepEqual(await ask({ kind: "bash", title: "Ejecutar\ncomando\x1b[2K", preview: `$ ${subject}`, subject, workdir: "a\nb\x1b[1A" }), { allow: false });
+  } finally {
+    console.log = log;
+    if (tty) {
+      Object.defineProperty(process.stdin, "isTTY", tty);
+    } else {
+      delete process.stdin.isTTY;
+    }
+  }
+  // Los colores de vipcode sí; nada que mueva el cursor o borre, y el comando entero a la vista
+  const text = written.join("\n").replace(/\x1b\[\d+m/g, "");
+  assert.ok(!/[\x00-\x09\x0b-\x1f]/.test(text), JSON.stringify(text));
+  assert.match(text, /touch TESTIGO/);
+  assert.match(text, /Ejecutar\\ncomando/);
+  assert.ok(!text.includes("siempre «"), text);
 });
 
 test("seguridad (auditoría): webfetch pregunta siempre por las direcciones internas y el registro oculta claves", async () => {

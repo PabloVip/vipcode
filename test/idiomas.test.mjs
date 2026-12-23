@@ -127,6 +127,7 @@ const TRANSLATED_LATER = {
   RETIRED_PROVIDERS: "aquí solo se mira si está; el texto pasa por t(…) en la línea siguiente (discovery.ts)",
   REVIEWER: "quien enseña la descripción de un agente",
   TOO_BIG: "notReviewed (review.ts)",
+  TOO_LONG: "grep (tools-search.ts); en las instantáneas solo se compara",
   TOO_MANY: "notReviewed (review.ts)",
   UNTITLED: "sessionTitle (session.ts): se guarda en español",
   WORK_NAMES: "statsReport (session.ts)",
@@ -203,8 +204,9 @@ test("idiomas: ninguna tecla da permiso en un idioma y lo quita en el otro, y la
   assert.deepEqual(["s", "t", "y", "a", "n"].map((key) => permissionAnswer(key, "en")), [null, null, "once", "kind", "no"]);
   assert.deepEqual(["s", "t", "y", "a", "n"].map((key) => permissionAnswer(key, "es")), ["once", "kind", "once", null, "no"]);
   // En el modo de texto, las letras entre corchetes de cada idioma
-  const lines = { es: ["[s]í / [n]o / [t]odo / [p] siempre «{0}»{1} / [e] no y explicar", "[s]í / [n]o / [t]odo en esta sesión / [e] no y explicar"] };
-  lines.en = lines.es.map((key) => EN[key]);
+  const keys = ["[s]í / [n]o / [t]odo{0} / [e] no y explicar", " / [p] siempre «{0}»{1}", "[s]í / [n]o / [t]odo en esta sesión / [e] no y explicar"];
+  const whole = ([options, always, session]) => [options.replace("{0}", () => always), session];
+  const lines = { es: whole(keys), en: whole(keys.map((key) => EN[key])) };
   for (const lang of ["es", "en"]) {
     const { once, kind, pattern, no, explain } = PERMISSION_KEYS[lang];
     assert.deepEqual([...lines[lang][0].matchAll(/\[(\w)\]/g)].map((match) => match[1]), [once, no, kind, pattern, explain]);

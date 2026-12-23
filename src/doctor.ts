@@ -18,6 +18,7 @@ import { AUTH_PATH, HOME_DIR } from "./paths.js";
 import { sandboxStatus } from "./sandbox.js";
 import { stripControl } from "./sanitize.js";
 import { commandShell, findProgram } from "./shell.js";
+import { unreadableReason } from "./trust.js";
 import { compareVersions, latestRelease, packageRoot } from "./update.js";
 import { redactSecrets } from "./debug.js";
 
@@ -163,7 +164,9 @@ export async function doctorReport(app: App): Promise<string> {
 
   // Esta carpeta
   lines.push("", pc.bold(t("Esta carpeta")));
-  if (app.trust.files.length === 0) {
+  if (app.trust.unreadable.length > 0) {
+    lines.push(warn(unreadableReason(app.trust)));
+  } else if (app.trust.files.length === 0) {
     lines.push(note(t("No trae configuración de vipcode")));
   } else if (app.trusted) {
     lines.push(ok(t`Trae configuración de vipcode (${app.trust.files.join(", ")}) y confías en ella`));

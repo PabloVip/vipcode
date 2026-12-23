@@ -410,7 +410,7 @@ export async function runReview(deps: ReviewDeps, text: string, signal?: AbortSi
   const { root, agent, router, config, ui } = deps;
   const say = agent.events;
   // safeGit apaga lo que ejecutaría la configuración del repositorio, pero es la segunda barrera: si no es tuyo, ni se empieza
-  const risk = projectTrust(root).folderTrusted ? null : await gitRisk(root);
+  const risk = projectTrust(root).gitTrusted ? null : await gitRisk(root);
   if (risk) {
     throw new Error(t`No reviso esta carpeta: su git puede ejecutar programas (${risk}). Si te fías de ella, cierra vipcode y escribe «vipcode trust».`);
   }

@@ -7,6 +7,7 @@ import { t } from "./i18n.js";
 import { retiredInterface } from "./interfaces.js";
 import { CONFIG_PATH, HOME_DIR, ensureHomeDir, isDataDir, writeFileAtomic } from "./paths.js";
 import { type SandboxConfig, stricterSandbox } from "./sandbox-config.js";
+import { readRegular } from "./readfile.js";
 import { projectTrust } from "./trust.js";
 
 export { CONFIG_PATH, HOME_DIR, SESSIONS_DIR, STATE_PATH } from "./paths.js";
@@ -509,10 +510,11 @@ export function jsonProblem(err: unknown): string {
   return position ? t`no es JSON válido (carácter ${Number(position[1]) + 1})` : t("no es JSON válido");
 }
 
-function readJson(file: string): Record<string, unknown> {
+function readJson(file: string, fromProject = false): Record<string, unknown> {
   let text: string;
   try {
-    text = fs.readFileSync(file, "utf8");
+    // La del proyecto puede no ser un fichero de verdad (trust.ts ya lo ha mirado, pero puede haber cambiado)
+    text = fromProject ? (readRegular(file) ?? "") : fs.readFileSync(file, "utf8");
   } catch (err) {
     throw new Error(t`No se pudo leer ${file}: ${(err as Error).message}`);
   }
@@ -584,7 +586,7 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   const ownModels: Record<string, unknown> = { ...(config.models || {}) };
   if (trusted) {
     for (const file of projectConfigFiles(root)) {
-      const project = readJson(file);
+      const project = readJson(file, true);
       // El idioma es cosa tuya: en otro podrías no entender lo que te pregunta. Y el aislamiento de los comandos lo puede
       // activar o endurecer, nunca relajar el tuyo
       const sandbox = stricterSandbox(config.sandbox, project.sandbox);

@@ -9,8 +9,8 @@ import { dateLocale, t } from "./i18n.js";
 import { toolLabel } from "./labels.js";
 import { renderMarkdown } from "./markdown.js";
 import { permissionAnswer } from "./permission-keys.js";
-import { type PermissionReply, type PermissionRequest, type SessionGrants, suggestPattern } from "./permissions.js";
-import { showControl, stripControl, stripUnsafe } from "./sanitize.js";
+import { NOBODY_RUN, type PermissionReply, type PermissionRequest, type SessionGrants, suggestPattern } from "./permissions.js";
+import { showControl, showLine, stripControl, stripUnsafe } from "./sanitize.js";
 import { type Session, sessionMarkdownPath, sessionTitle } from "./session.js";
 import { formatTodos } from "./tools.js";
 import { type UpdateStep, stepProgress } from "./update.js";
@@ -158,21 +158,22 @@ export function plainPermissionPrompt(getReadline: () => Interface | null, grant
   return async (request: PermissionRequest): Promise<PermissionReply> => {
     const rl = getReadline();
     if (!rl || !process.stdin.isTTY) {
-      return { allow: false, feedback: t("no hay nadie para aprobarlo (usa --yolo o ajusta los permisos)") };
+      return { allow: false, feedback: t(NOBODY_RUN) };
     }
     const signal = getSignal();
     if (signal?.aborted) {
       return { allow: false, feedback: t("cancelado") };
     }
     console.log("");
-    console.log(pc.bold(pc.yellow(`? ${showControl(request.title)}`)));
+    console.log(pc.bold(pc.yellow(`? ${showLine(request.title)}`)));
     console.log(colorPreview(request.preview));
     let options = t("[s]í / [n]o / [t]odo en esta sesión / [e] no y explicar");
     let pattern = "";
     if (request.kind === "bash") {
       pattern = suggestPattern(request.subject);
-      const where = request.workdir ? t` en ${showControl(request.workdir)}` : "";
-      options = t`[s]í / [n]o / [t]odo / [p] siempre «${pattern}»${where} / [e] no y explicar`;
+      const where = request.workdir ? t` en ${showLine(request.workdir)}` : "";
+      const always = pattern ? t` / [p] siempre «${pattern}»${where}` : "";
+      options = t`[s]í / [n]o / [t]odo${always} / [e] no y explicar`;
     }
     while (true) {
       let answer = "";

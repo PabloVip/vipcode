@@ -7,6 +7,7 @@ import { gitRisk } from "./git-risk.js";
 import { t } from "./i18n.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
+import { projectTrust } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
 // /commit [mensaje]: confirma lo preparado (si no hay nada, ofrece preparar todo). Sin mensaje, la IA propone uno y
@@ -21,8 +22,8 @@ export async function commit(app: App, given: string, ui: UiAdapter) {
   // Un repositorio cuya configuración de git (o la de un submódulo) ejecuta programas (filtros, includes…: un .git descargado,
   // por ejemplo) los ejecutaría al preparar y al confirmar: se avisa y se pregunta siempre, también con /commit <mensaje>
   const risk = await gitRisk(root);
-  if (risk) {
-    ui.notice(t`Ojo: la configuración de git de este repositorio ejecuta programas (${risk}), y git add y git commit los usarían. Si no la has puesto tú, revisa .git/config antes de seguir.`);
+  if (risk && !projectTrust(app.root).gitTrusted) {
+    ui.notice(t`Ojo: el git de este repositorio puede ejecutar programas (${risk}), y git add y git commit los usarían. Si no lo has puesto tú, revisa .git/config antes de seguir; si te fías de la carpeta, «vipcode trust» en la terminal y no vuelvo a preguntarlo.`);
     const go = ui.select ? await ui.select(t("¿Sigo con el commit?"), [{ label: "No", value: false }, { label: t("Sí, la configuración es mía"), value: true }]) : false;
     if (!go) {
       ui.info(t("No he hecho nada."));

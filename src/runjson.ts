@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import type { AgentEvents } from "./agent.js";
 import { t } from "./i18n.js";
-import type { PermissionReply, PermissionRequest } from "./permissions.js";
+import { NOBODY_RUN, type PermissionReply, type PermissionRequest } from "./permissions.js";
 
 export type RunStatus = "ok" | "cancelled" | "error";
 
@@ -88,7 +88,7 @@ export class JsonRun {
   // Las preguntas de permiso: no hay a quién preguntar (stdout es para el JSON), así que se dice que no, como en
   // «vipcode run» sin terminal. Lo que ya permiten tus reglas, «allow» o --yolo no llega aquí
   permission(request: PermissionRequest): PermissionReply {
-    const reason = t("no hay nadie para aprobarlo (usa --yolo o ajusta los permisos)");
+    const reason = t(NOBODY_RUN);
     this.emit({ type: "permission", kind: request.kind, title: request.title, subject: request.subject, allowed: false, reason });
     return { allow: false, feedback: reason };
   }

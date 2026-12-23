@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam, ChatCompletionMessageToolCall } from "openai/resources/chat/completions";
-import { type ClaudeOptions, askClaude, claudeClient } from "./anthropic.js";
+import { type ClaudeOptions, ClaudeRefusal, askClaude, claudeClient } from "./anthropic.js";
 import { readAuth, resolveCredentials } from "./auth.js";
 import { addSpend, capValue, formatUSD, isPaid, priceFor, readSpend, totalCost } from "./cost.js";
 import type { Config, ProviderConfig } from "./config.js";
@@ -1226,7 +1226,8 @@ export class Router {
           action = t("modelo descartado");
         } else {
           excluded.add(slot.key);
-          if (info.kind === "other") {
+          // Que Claude no quiera contestar a algo no es que falle: con lo siguiente contestará
+          if (info.kind === "other" && !(err instanceof ClaudeRefusal)) {
             failed.push({ slot, startedAt });
           }
           action = t("pruebo otro");

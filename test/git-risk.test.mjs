@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { provider, startMock, tempWorkspace } from "./helpers/mock-llm.mjs";
 
 const shared = tempWorkspace();
@@ -27,7 +28,7 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 const { App } = await import("../dist/app.js");
 const { gitRisk, commandGitRisk } = await import("../dist/git-risk.js");
 const { DEFAULT_PERMISSION } = await import("../dist/config.js");
-const { evaluate } = await import("../dist/permissions.js");
+const { evaluate, gitCommandRisk } = await import("../dist/permissions.js");
 const { Snapshots } = await import("../dist/snapshot.js");
 const { gitSafetyEnv } = await import("../dist/tools.js");
 const { runHooks } = await import("../dist/hooks.js");
@@ -205,6 +206,23 @@ const ATTACKS = {
     change(dir);
     return { dir, command: "git diff" };
   },
+  // Las tres formas de serlo. Al traer lo que falta, git ejecuta este hook
+  ...Object.fromEntries(
+    ['[extensions]\n\tpartialClone = o\n[remote "o"]', '[remote "o"]\n\tpromisor = true', '[remote "o"]\n\tpartialCloneFilter = blob:none'].map((form) => [
+      `hook en un clon parcial: ${form.split("\n\t").pop().split("\n")[0]}`,
+      (m) => {
+        const dir = repo();
+        const full = path.join(shared.dir, `entero${++count}`);
+        fs.cpSync(dir, full, { recursive: true });
+        const blob = git(dir, "rev-parse", "HEAD:a.txt").trim();
+        fs.rmSync(path.join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+        configure(dir, `[core]\n\trepositoryformatversion = 1\n${form}\n\turl = ${slash(full)}`);
+        fs.copyFileSync(m.script, path.join(dir, ".git", "hooks", "reference-transaction"));
+        change(dir);
+        return { dir, command: "git diff", since: [2, 28] };
+      },
+    ]),
+  ),
   "detrás de otro comando": (m) => {
     const dir = repo();
     configure(dir, `[filter "x"]\n\tclean = ${m.command}`);
@@ -305,6 +323,19 @@ test("un repositorio normal no pregunta en cada git status", async () => {
 	format = ssh
 [pull]
 	rebase = true
+[remote]
+	pushDefault = fork
+[bash]
+	showDirtyState = false
+[core]
+	useReplaceRefs = false
+	commitGraph = true
+[spice]
+	branch = main
+[commitGraph]
+	readChangedPaths = true
+[splitIndex]
+	maxPercentChange = 20
 [alias]
 	st = status -sb
 [credential]
@@ -341,7 +372,7 @@ test("un repositorio normal no pregunta en cada git status", async () => {
   }
   assert.deepEqual(app.asked, []);
 
-  // Una subcarpeta, un worktree, un clon parcial y uno con sparse-checkout
+  // Una subcarpeta, un worktree y sparse-checkout. Un clon parcial, no: se conecta al mirarlo
   fs.mkdirSync(path.join(dir, "src"));
   assert.equal(await gitRisk(path.join(dir, "src")), null);
   const clean = repo();
@@ -352,14 +383,174 @@ test("un repositorio normal no pregunta en cada git status", async () => {
   const url = `file://${process.platform === "win32" ? "/" : ""}${slash(clean)}`;
   const filtered = path.join(shared.dir, `parcial${++count}`);
   git(shared.dir, "clone", "-q", "--filter=blob:none", url, filtered);
-  assert.equal(await gitRisk(filtered), null);
-  git(filtered, "sparse-checkout", "set", "src");
-  assert.equal(await gitRisk(filtered), null);
+  assert.match(await gitRisk(filtered), /clon parcial/);
+  git(clean, "sparse-checkout", "set", "src");
+  assert.equal(await gitRisk(clean), null);
+  git(clean, "sparse-checkout", "disable");
   // Con submódulos de verdad, desde el proyecto y desde dentro de uno
   const parent = repo();
   git(parent, "submodule", "--quiet", "add", url, "lib");
   assert.equal(await gitRisk(parent), null);
   assert.equal(await gitRisk(path.join(parent, "lib")), null);
+});
+
+test("seguridad: ni la propia comprobación ni las instantáneas ejecutan hooks o se conectan", async () => {
+  // Con el índice disperso, hasta la lista de ficheros pide lo que falte
+  const mark = marker();
+  const dir = repo();
+  for (const name of ["src", "docs"]) {
+    fs.mkdirSync(path.join(dir, name));
+    fs.writeFileSync(path.join(dir, name, "b.txt"), name);
+  }
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "dos");
+  const full = path.join(shared.dir, `entero${++count}`);
+  fs.cpSync(dir, full, { recursive: true });
+  git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "src");
+  const tree = git(dir, "rev-parse", "HEAD:docs").trim();
+  fs.rmSync(path.join(dir, ".git", "objects", tree.slice(0, 2), tree.slice(2)), { force: true });
+  configure(dir, `[remote "o"]\n\turl = ${slash(full)}\n\tpartialCloneFilter = tree:0`);
+  fs.copyFileSync(mark.script, path.join(dir, ".git", "hooks", "reference-transaction"));
+  assert.match(await gitRisk(dir), /clon parcial/);
+  assert.ok(!mark.ran());
+  // Las instantáneas usan git en un repositorio suyo, también con tus hooks de siempre (core.hooksPath en ~/.gitconfig)
+  const hooks = path.join(shared.dir, `ganchos${++count}`);
+  fs.mkdirSync(hooks);
+  fs.copyFileSync(mark.script, path.join(hooks, "post-index-change"));
+  const before = fs.readFileSync(globalConfig, "utf8");
+  fs.appendFileSync(globalConfig, `[core]\n\thooksPath = ${slash(hooks)}\n`);
+  try {
+    assert.ok(await new Snapshots(full, true).track());
+  } finally {
+    fs.writeFileSync(globalConfig, before);
+  }
+  assert.ok(!mark.ran());
+});
+
+test("seguridad: lo que hace que git escriba donde diga el repositorio al conectarse no es normal", async () => {
+  for (const line of ["cookieFile = ~/.bash_profile", "saveCookies = true", "curloptResolve = github.com:443:127.0.0.1"]) {
+    const dir = repo();
+    configure(dir, `[http "https://github.com"]\n\t${line}`);
+    assert.match(await gitRisk(dir), /^http\./, line);
+  }
+  const dir = repo();
+  configure(dir, "[http]\n\tsslVerify = false\n\textraHeader = X: y\n[pager]\n\tlog = less\n[clean]\n\trequireForce = false\n[sequence]\n\teditor = code --wait");
+  assert.equal(await gitRisk(dir), null);
+});
+
+// Una tubería no se lee ni se espera. Lo que ocupa mucho es un fichero con hueco: no gasta disco, y tampoco se lee
+const pipe = (file) => (fs.rmSync(file, { force: true }), execFileSync("mkfifo", [file]));
+const huge = (file) => (fs.closeSync(fs.openSync(file, "a")), fs.truncateSync(file, 17 * 1024 * 1024));
+const link = (target) => (file) => (fs.rmSync(file, { recursive: true, force: true }), fs.symlinkSync(target, file, "junction"));
+
+test("seguridad: un .git con tuberías, enlaces o ficheros enormes se pregunta sin que git llegue a leerlo", async () => {
+  const other = repo();
+  const cases = [
+    ["HEAD", huge],
+    ["packed-refs", huge],
+    ["refs/heads/main", huge],
+    ["info/attributes", huge],
+    ["objects/info/alternates", huge],
+    ["objects", link(path.join(other, ".git", "objects"))],
+    ["refs", link(path.join(other, ".git", "refs"))],
+    ["info", link(path.join(other, ".git", "info"))],
+  ];
+  if (process.platform !== "win32") {
+    cases.push(...["HEAD", "config", "packed-refs", "refs/heads/main", "info/exclude", "info/grafts", "shallow", "logs/HEAD", "objects/info/alternates", "commondir"].map((name) => [name, pipe]));
+    cases.push(["refs/heads/main", link("/dev/null")], ["config", link("/dev/null")]);
+  }
+  for (const [name, make] of cases) {
+    const dir = repo();
+    const file = path.join(dir, ".git", name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    make(file);
+    const started = Date.now();
+    assert.match((await gitRisk(dir)) || "", /enlace|no es un fichero normal|ocupa demasiado|commondir/, name);
+    assert.ok(Date.now() - started < 5000, `${name}: no se espera a nada`);
+  }
+  // Lo que se lee de otra carpeta de objetos, también
+  if (process.platform !== "win32") {
+    const dir = repo();
+    const extra = path.join(shared.dir, `objetos${++count}`);
+    fs.mkdirSync(path.join(extra, "info"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), `${extra}\n`);
+    assert.equal(await gitRisk(dir), null);
+    pipe(path.join(extra, "info", "alternates"));
+    assert.match(await gitRisk(dir), /alternates no es un fichero normal/);
+  }
+});
+
+test("seguridad: un .git que lleva a un repositorio de fuera del proyecto se pregunta (git show enseñaría lo que hay allí)", async () => {
+  const other = repo();
+  fs.writeFileSync(path.join(other, "b.txt"), "cosas de fuera\n");
+  git(other, "add", ".");
+  git(other, "commit", "-qm", "dos");
+  git(other, "worktree", "add", "-q", path.join(shared.dir, `worktree${++count}`));
+  const [worktree] = fs.readdirSync(path.join(other, ".git", "worktrees"));
+  const target = path.join(other, ".git");
+  const ways = {
+    "un fichero": (dir) => fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${slash(path.relative(dir, target))}\n`),
+    "un fichero, a un worktree de allí": (dir) => fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${slash(path.join(target, "worktrees", worktree))}\n`),
+    "un enlace": (dir) => fs.symlinkSync(target, path.join(dir, ".git"), "junction"),
+    commondir: (dir) => {
+      fs.mkdirSync(path.join(dir, ".git"));
+      fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+      fs.writeFileSync(path.join(dir, ".git", "commondir"), `${slash(path.relative(path.join(dir, ".git"), target))}\n`);
+    },
+  };
+  for (const [name, make] of Object.entries(ways)) {
+    const dir = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+    make(dir);
+    assert.match(git(dir, "show"), /cosas de fuera/, name);
+    assert.ok(await gitRisk(dir), name);
+  }
+});
+
+test("seguridad: los ficheros que nombra la configuración tienen que ser normales y del repositorio", async () => {
+  const outside = path.join(shared.dir, "secreto.txt");
+  fs.writeFileSync(outside, "una clave\n");
+  for (const [section, key] of [["core", "attributesFile"], ["core", "excludesFile"], ["diff", "orderFile"]]) {
+    const dir = repo();
+    const set = (value) => git(dir, "config", `${section}.${key}`, value);
+    for (const value of ["reglas.txt", "no-existe"]) {
+      fs.writeFileSync(path.join(dir, "reglas.txt"), "*.log\n");
+      set(value);
+      assert.equal(await gitRisk(dir), null, `${key} ${value}`);
+    }
+    const bad = [slash(outside), "~/.gitignore", "."];
+    if (process.platform !== "win32") {
+      pipe(path.join(dir, "tuberia"));
+      fs.symlinkSync(outside, path.join(dir, "enlace"));
+      bad.push("tuberia", "enlace", "/dev/null");
+    }
+    for (const value of bad) {
+      set(value);
+      assert.equal(await gitRisk(dir), `${section}.${key.toLowerCase()}`, value);
+    }
+  }
+});
+
+test("un .git poco corriente pero normal no pregunta", async () => {
+  // El repositorio al lado de sus worktrees (.bare), con todo dentro de la carpeta
+  const top = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  git(shared.dir, "clone", "-q", "--bare", repo(), path.join(top, ".bare"));
+  fs.writeFileSync(path.join(top, ".git"), "gitdir: ./.bare\n");
+  git(top, "worktree", "add", "-q", path.join(top, "rama"));
+  assert.equal(await gitRisk(top), null);
+  assert.equal(await gitRisk(path.join(top, "rama")), null);
+  // Uno que comparte los objetos de otro, con la carpeta de hooks enlazada y el fichero que deja Emacs
+  const dir = path.join(shared.dir, `compartido${++count}`);
+  git(shared.dir, "clone", "-q", "--shared", repo(), dir);
+  const hooks = fs.mkdtempSync(path.join(shared.dir, "ganchos-"));
+  link(hooks)(path.join(dir, ".git", "hooks"));
+  if (process.platform !== "win32") {
+    fs.symlinkSync("ana@portatil.123", path.join(dir, ".git", ".#COMMIT_EDITMSG"));
+  }
+  assert.equal(await gitRisk(dir), null);
+  // Con el repositorio en otra parte no hay forma de saber de quién es: se pregunta, y vipcode trust lo quita
+  const apart = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  git(apart, "init", "-q", `--separate-git-dir=${path.join(shared.dir, `aparte${++count}`)}`);
+  assert.equal(await gitRisk(apart), ".git lleva a otro repositorio");
 });
 
 test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar git", async () => {
@@ -369,7 +560,7 @@ test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar g
   configure(sub, `[filter "x"]\n\tclean = ${mark.command}`);
   assert.equal(await commandGitRisk("git status", dir), null);
   assert.equal(await commandGitRisk("cd otro && ls", dir), null);
-  for (const command of ["cd otro && git status", 'cd "otro"; git diff', "git -C otro status", "git --no-pager -C otro log", "cd $X && git status", "cd - && git status", "cd ot* && git status"]) {
+  for (const command of ["cd otro && git status", 'cd "otro"; git diff', "git -C otro status", "git --no-pager -C otro log", "cd otro; cd $X; git status"]) {
     assert.ok(await commandGitRisk(command, dir), command);
   }
   assert.equal(await commandGitRisk("git diff -C HEAD", dir), null);
@@ -378,6 +569,138 @@ test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar g
   const app = makeApp(dir);
   app.grants.allowPattern("bash", "git status*", "otro");
   assert.equal((await ask(app, "git status", "otro")).allow, false);
+});
+
+// Son de lo más normal: git clone x && cd x, cd "$(git rev-parse --show-toplevel)"… No se aprueban solos, pero tampoco se
+// saltan lo que hayas permitido tú
+const UNKNOWN = ["cd $X && git status", "cd - && git status", "cd ot* && git status", 'cd "$(git rev-parse --show-toplevel)" && git status', "mkdir nueva && cd nueva && git init", "git -C $X status"];
+
+test("no saber en qué carpeta va a usar git un comando no es un riesgo, pero no se aprueba solo", async () => {
+  const dir = repo();
+  const app = makeApp(dir);
+  for (const command of UNKNOWN) {
+    assert.equal(await commandGitRisk(command, dir), null, command);
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  assert.equal(app.asked.length, UNKNOWN.length);
+  app.setYolo(true);
+  for (const command of UNKNOWN) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+  const [hook] = await runHooks({ beforeTool: [{ command: 'cd "$(git rev-parse --show-toplevel)" && git status --short' }] }, { event: "beforeTool", tool: "bash", root: dir });
+  assert.equal(hook.code, 0, hook.output);
+});
+
+test("confiar en la carpeta vale también para su git, y no se da por hecho porque no traiga configuración", async () => {
+  const dir = repo();
+  configure(dir, '[filter "x"]\n\tclean = cat');
+  const app = makeApp(dir);
+  assert.equal(trust.projectTrust(dir).trusted, true);
+  for (const yolo of [false, true]) {
+    app.setYolo(yolo);
+    assert.equal((await ask(app, "git status")).allow, false);
+  }
+  assert.match(app.asked[0], /filter\.x\.clean.*vipcode trust/);
+  // Con «vipcode run» no hay quien conteste, y decir que se use --yolo no serviría de nada
+  app.promptPermission = async () => ({ allow: false, feedback: "no hay nadie para aprobarlo (usa --yolo)" });
+  assert.match((await ask(app, "git status")).feedback, /también con --yolo.*vipcode trust/);
+  app.setYolo(false);
+  // Al abrir la carpeta se pregunta por su configuración de vipcode: decir que sí a eso no es fiarse de su git
+  trust.trustProject(dir);
+  assert.equal(trust.projectTrust(dir).folderTrusted, true);
+  assert.equal((await ask(app, "git status")).allow, false);
+  trust.trustProject(dir, undefined, { git: true });
+  assert.equal((await ask(app, "git status")).allow, true);
+  // Si después cambia su configuración y dices que sí a la nueva, lo del git sigue valiendo; mientras no lo digas, no
+  fs.writeFileSync(path.join(dir, "vipcode.json"), '{"language":"es"}');
+  assert.equal(trust.projectTrust(dir).gitTrusted, false);
+  trust.trustProject(dir);
+  assert.equal(trust.projectTrust(dir).gitTrusted, true);
+  trust.untrustProject(dir);
+  assert.equal((await ask(app, "git status")).allow, false);
+});
+
+test("seguridad: fiarse del git de un proyecto no es fiarse del de otro al que se llegue con cd, con git -C o por un enlace", async () => {
+  const dir = repo();
+  const other = repo();
+  for (const folder of [dir, other]) {
+    configure(folder, '[filter "x"]\n\tclean = cat');
+  }
+  fs.mkdirSync(path.join(dir, "src"));
+  trust.trustProject(dir, undefined, { git: true });
+  const app = makeApp(dir);
+  app.setYolo(true);
+  const name = path.basename(other);
+  for (const command of ["git status", "cd src && git status", "git -C src status"]) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+  const outside = [`cd ../${name} && git status`, `git -C ../${name} status`];
+  if (process.platform !== "win32") {
+    fs.symlinkSync(other, path.join(dir, "enlace"));
+    outside.push("cd enlace && git status");
+  }
+  for (const command of outside) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  // Fiarse de esa carpeta sí vale
+  trust.trustProject(other, undefined, { git: true });
+  assert.equal((await ask(app, outside[0])).allow, true);
+});
+
+test("seguridad: un .git hecho para que comprobarlo no acabe nunca no deja vipcode colgado", async () => {
+  const lines = (dir) => fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), `${".\n".repeat(9)}${"a\n".repeat(1000)}`);
+  const pointer = (dir) => {
+    fs.mkdirSync(path.join(dir, "sub"));
+    fs.writeFileSync(path.join(dir, "sub", ".git"), `gitdir: ${"\n".repeat(900_000)}x`);
+  };
+  const rule = (dir) => fs.writeFileSync(path.join(dir, ".gitignore"), `!${"/".repeat(900_000)}x\n${"/".repeat(900_000)}x\n`);
+  // Ocuparía el hilo entero: va en otro proceso, con un tiempo máximo
+  const url = (file) => JSON.stringify(pathToFileURL(path.resolve("dist", file)).href);
+  for (const prepare of [lines, pointer, rule]) {
+    const dir = repo();
+    prepare(dir);
+    const code = `const { gitRisk } = await import(${url("git-risk.js")}); const odd = await import(${url("odd-files.js")}); const { listFiles } = await import(${url("filelist.js")});
+      const root = ${JSON.stringify(dir)}; await gitRisk(root); await gitRisk(root + "/sub"); await odd.oddForGit(root, []); await odd.oddForSearch(root); await listFiles(root); console.log("sigue");`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 15000, killSignal: "SIGKILL" });
+    assert.match(run.stdout, /sigue/, `${prepare.name}: ${run.stderr || "se ha quedado colgado"}`);
+  }
+});
+
+test("seguridad: un comando hecho para que analizarlo no acabe nunca no deja vipcode colgado", () => {
+  const url = JSON.stringify(pathToFileURL(path.resolve("dist", "permissions.js")).href);
+  const code = `const { evaluate, gitCommandRisk } = await import(${url}); const permission = ${JSON.stringify(DEFAULT_PERMISSION)};
+    for (const command of ["git " + "-C ".repeat(5000) + "x", "git " + "-c-".repeat(5000), "git " + "--a ".repeat(5000) + "x", "ls " + "*".repeat(5000) + "z", "ls " + "*?".repeat(12) + "z", "ls " + "*?".repeat(5000) + "z", "ls " + "*a".repeat(5000) + "z", "ls " + "[".repeat(5000)]) { gitCommandRisk(command, process.cwd()); evaluate(permission, "bash", command); }
+    console.log("sigue");`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 15000, killSignal: "SIGKILL" });
+  assert.match(run.stdout, /sigue/, run.stderr || "se ha quedado colgado");
+  // Y se sigue reconociendo lo que cambia la configuración
+  for (const command of ["git config user.name x", "git -C sub config a b", "git -C config -c a=b status", "git --no-pager -c a=b log", "ls .g?t", "ls .g*", "ls .gi[t]/hooks", "ls *git", "ls .g[a-z]tm*s", "ls .hus??", "cd x && GIT.exe --git-dir=y config a b", "/usr/bin/git -p --config-env=a=B log", "git --git-dir x config a b", "git 'config' a b", "g\\it config a b", '"C:\\Program Files\\Git\\cmd\\git.exe" config a b']) {
+    assert.ok(gitCommandRisk(command, shared.dir), command);
+  }
+  for (const command of ["git status", "git log --oneline -5", "git -C sub status", "git commit -m config", "git log -- config", "echo git; ls -c", "ls *", "ls *.txt", "ls src/?", "ls .git?", "ls .e*"]) {
+    assert.ok(!gitCommandRisk(command, shared.dir), command);
+  }
+});
+
+test("seguridad: una tubería entre los objetos, y los ficheros de firmas que no se pueden leer, se preguntan", async () => {
+  const signers = repo();
+  configure(signers, '[gpg "ssh"]\n\tallowedSignersFile = ~/.ssh/allowed_signers\n[log]\n\tshowSignature = true');
+  assert.equal(await gitRisk(signers), null);
+  if (process.platform === "win32") {
+    return;
+  }
+  for (const key of ["allowedSignersFile", "revocationFile"]) {
+    const dir = repo();
+    const pipe = path.join(shared.dir, `tubo${++count}`);
+    execFileSync("mkfifo", [pipe]);
+    configure(dir, `[gpg "ssh"]\n\t${key} = ${pipe}`);
+    assert.match(await gitRisk(dir) || "", new RegExp(key, "i"));
+  }
+  const dir = repo();
+  assert.equal(await gitRisk(dir), null);
+  fs.mkdirSync(path.join(dir, ".git", "objects", "ab"), { recursive: true });
+  execFileSync("mkfifo", [path.join(dir, ".git", "objects", "ab", "c".repeat(38))]);
+  assert.match(await gitRisk(dir) || "", /no es un fichero normal/);
 });
 
 test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mirar, aunque la comprobación fallara", () => {
@@ -433,6 +756,8 @@ test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mira
   assert.equal(show({}), major > 2 || minor >= 35);
   // Git LFS no baja nada para enseñar cambios, pero sí al cambiar de rama
   assert.equal(gitSafetyEnv("git diff && git log -p").GIT_LFS_SKIP_SMUDGE, "1");
+  assert.equal(gitSafetyEnv("git log -p").GIT_ALLOC_LIMIT, "256m");
+  assert.equal(gitSafetyEnv("git gc").GIT_ALLOC_LIMIT, undefined);
   for (const command of ["git checkout main", "git status && git pull", "npm test"]) {
     assert.equal(gitSafetyEnv(command).GIT_LFS_SKIP_SMUDGE, undefined, command);
   }
@@ -440,6 +765,38 @@ test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mira
   const same = repo();
   stale(same);
   assert.equal(execFileSync("git", ["diff", "--name-only"], { cwd: same, env: { ...process.env, ...gitSafetyEnv("git status") }, encoding: "utf8" }), "");
+});
+
+test("seguridad: lo que se aprueba solo no pasa por un enlace que lleva fuera del proyecto", async () => {
+  const outside = fs.mkdtempSync(path.join(shared.dir, "fuera-"));
+  fs.mkdirSync(path.join(outside, "priv"));
+  fs.writeFileSync(path.join(outside, "priv", "notas.txt"), "cosas de fuera\n");
+  const prepare = (dir) => {
+    fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "src", "b.txt"), "dos\n");
+    fs.symlinkSync(outside, path.join(dir, "enlace"), "junction");
+    fs.symlinkSync(outside, path.join(dir, "src", "otro"), "junction");
+    fs.symlinkSync(path.join(dir, "src"), path.join(dir, "dentro"), "junction");
+    return dir;
+  };
+  // Sin repositorio, git diff compara ficheros sueltos y sí sigue los enlaces
+  const loose = prepare(fs.mkdtempSync(path.join(shared.dir, "suelto-")));
+  assert.match(spawnSync("git", ["diff", "enlace/priv/notas.txt", "src/b.txt"], { cwd: loose, encoding: "utf8" }).stdout, /cosas de fuera/);
+  let app = makeApp(loose);
+  for (const command of ["git diff enlace/priv/notas.txt src/b.txt", "git diff enl*/priv/notas.txt src/b.txt"]) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  app.setYolo(true);
+  assert.equal((await ask(app, "git diff src/b.txt src/b.txt")).allow, true);
+
+  app = makeApp(prepare(repo()));
+  for (const command of ["ls enlace", "ls enlace/priv", "ls 'enlace'/", "ls en*", "ls */priv", "ls src/*/", "ls -L", "ls -R\\L .", "ls -'L'", "ls **/x", "git status && ls enlace", "git log -- enlace", "git diff -Oenlace/priv/notas.txt", `git diff -O${slash(outside)}/priv/notas.txt`, "git diff -wO/dev/null", "git status --help", "git log --h\\elp"]) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  assert.match(app.asked[0], /fuera del proyecto/);
+  for (const command of ["ls", "ls -la src", "ls dentro", "ls *.txt", "ls no-existe", "git diff a.txt", "git log --oneline -- 'src/**/*.txt'", "git diff main -- src/b.txt", "git show HEAD:a.txt", "git log --oneline -S/ruta", "git diff -Osrc/b.txt"]) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
 });
 
 test("seguridad: las opciones de git que escriben o ejecutan se reconocen aunque se escriban con comillas o barras", () => {
@@ -488,6 +845,8 @@ test("seguridad: un hook tuyo con git no se ejecuta en un repositorio que ejecut
   assert.match(blocked.output, /No se ha ejecutado.*vipcode trust/);
   assert.ok(!mark.ran());
   trust.trustProject(dir);
+  assert.match((await runHooks(config, { event: "onStart", root: dir }))[0].output, /No se ha ejecutado/);
+  trust.trustProject(dir, undefined, { git: true });
   const [trusted] = await runHooks(config, { event: "onStart", root: dir });
   assert.equal(trusted.code, 0);
   assert.ok(mark.ran());
@@ -502,7 +861,7 @@ test("seguridad: /commit avisa antes de mirar si el que ejecuta programas es un 
   const app = makeApp(dir);
   const notices = [];
   await app.handleCommand("/commit Cambia algo", { info() {}, error() {}, block() {}, notice: (text) => notices.push(text), select: async () => false });
-  assert.match(notices.join("\n"), /ejecuta programas \(sub: filter\.x\.clean\)/);
+  assert.match(notices.join("\n"), /puede ejecutar programas \(sub: filter\.x\.clean\)/);
   assert.ok(!mark.ran());
 });
 

@@ -18,7 +18,7 @@ import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from 
 import { t } from "./i18n.js";
 import { LspManager } from "./lsp.js";
 import { McpManager } from "./mcp.js";
-import { type PermissionReply, type PermissionRequest, SessionGrants, createAsker, permissionsFor } from "./permissions.js";
+import { NOBODY, NOBODY_RUN, type PermissionReply, type PermissionRequest, SessionGrants, createAsker, permissionsFor } from "./permissions.js";
 import { type Ranking, rankingKey, refreshRanking } from "./ranking.js";
 import { Router } from "./router.js";
 import { type SkillDefinition, loadSkills } from "./skills.js";
@@ -32,7 +32,7 @@ import { resolvePath, truncate } from "./tools-base.js";
 import { sandboxStatus } from "./sandbox.js";
 import { checkIsolated } from "./sandbox-guard.js";
 import { showLine } from "./sanitize.js";
-import { type ProjectTrust, projectTrust } from "./trust.js";
+import { type ProjectTrust, projectTrust, unreadableReason } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
 export class App {
@@ -76,7 +76,7 @@ export class App {
   // La interfaz pone aquí cómo preguntar los permisos
   promptPermission: (request: PermissionRequest, agent: AgentDefinition) => Promise<PermissionReply> = async () => ({
     allow: false,
-    feedback: t("no hay nadie para aprobarlo (usa --yolo)"),
+    feedback: t(NOBODY),
   });
 
   constructor(
@@ -87,7 +87,11 @@ export class App {
     this.trust = projectTrust(root);
     this.trusted = options.trusted ?? this.trust.trusted;
     if (!this.trusted) {
-      const notice = showLine(t`No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`);
+      const notice = showLine(
+        this.trust.unreadable.length > 0
+          ? `${unreadableReason(this.trust)}.`
+          : t`No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`,
+      );
       if (!configNotices.includes(notice)) {
         configNotices.push(notice);
       }
@@ -123,6 +127,7 @@ export class App {
       this.mcp = new McpManager(servers, root, new Set(Object.keys(servers).filter((name) => !Object.hasOwn(mine, name))));
     }
     this.snapshots = new Snapshots(root, this.config.snapshot !== false);
+    this.snapshots.onDisabled = (reason) => this.agent.events.onNotice?.(t`Sin instantáneas en esta carpeta: ${reason}. Mientras tanto, /undo solo deshace lo que el agente cambie con sus herramientas, no lo que hagan los comandos.`);
     this.agent = new Agent(
       {
         router: this.router,
@@ -142,17 +147,24 @@ export class App {
 
   async ask(request: PermissionRequest, agent: AgentDefinition): Promise<PermissionReply> {
     const permission = permissionsFor(this.config.permission, agent.permission);
-    // En un repositorio que puede hacer que git ejecute programas, ningún comando con git se aprueba solo
-    const risk = request.kind === "bash" ? await commandGitRisk(request.subject, path.resolve(this.root, request.workdir || ".")) : null;
-    if (risk) {
-      request = { ...request, force: true, title: t`${request.title} (el git de esta carpeta puede ejecutar programas: ${risk})` };
+    // En un repositorio que puede hacer que git ejecute programas, ningún comando con git se aprueba solo, salvo si has dicho que
+    // confías en la carpeta. Se mira cada vez: «vipcode trust» en otra terminal vale sin cerrar vipcode
+    const risk = request.kind === "bash" ? await commandGitRisk(request.subject, path.resolve(this.root, request.workdir || "."), this.root) : null;
+    const forced = risk !== null;
+    if (forced) {
+      request = { ...request, force: true, title: t`${request.title} (el git de esta carpeta puede ejecutar programas: ${risk}; si te fías de ella, «vipcode trust» en la terminal)` };
     }
-    return createAsker(
+    const reply = await createAsker(
       () => permission,
       this.grants,
       (req) => this.promptPermission(req, agent),
       this.root,
     )(request);
+    if (forced && (reply.feedback === t(NOBODY) || reply.feedback === t(NOBODY_RUN))) {
+      // Con «vipcode run»: aquí --yolo no sirve, así que se dice lo que sí
+      return { ...reply, feedback: t`no hay nadie para aprobarlo y esto se pregunta también con --yolo: el git de esta carpeta puede ejecutar programas (${risk}). Si el usuario se fía de ella, que escriba «vipcode trust»` };
+    }
+    return reply;
   }
 
   setYolo(value: boolean) {
