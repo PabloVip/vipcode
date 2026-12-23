@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
+import module, { createRequire } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import url, { pathToFileURL } from "node:url";
 import type { Config, LspServerConfig } from "./config.js";
 import { debugLog } from "./debug.js";
 import { killTree } from "./process.js";
@@ -45,31 +45,26 @@ const LANGUAGE_IDS: Record<string, string> = {
 
 const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
-// TypeScript 7 trae su propio servidor de lenguaje (tsc --lsp --stdio); vipcode lo lleva como dependencia
+// TypeScript 7 trae su propio servidor de lenguaje (tsc --lsp --stdio); vipcode lo lleva como dependencia. Dónde está lo
+// dice un fichero interno suyo, que puede cambiar en cualquier versión: la 7.1 empezó a pedir los módulos de Node como
+// argumento, y sin ellos falla. Por eso package.json solo deja subir los parches (~), y si falla se dice en /lsp
 async function bundledTypescript(): Promise<string[] | null> {
-  try {
-    const require = createRequire(import.meta.url);
-    const pkg = require.resolve("typescript/package.json");
-    const helper = path.join(path.dirname(pkg), "lib", "getExePath.js");
-    if (!fs.existsSync(helper)) {
-      return null;
-    }
-    const module = await import(pathToFileURL(helper).href);
-    const exe = module.default();
-    if (typeof exe === "string" && fs.existsSync(exe)) {
-      return [exe, "--lsp", "--stdio"];
-    }
-  } catch (err) {
-    debugLog("lsp typescript", err);
-  }
-  return null;
+  const require = createRequire(import.meta.url);
+  const pkg = require.resolve("typescript/package.json");
+  const helper = await import(pathToFileURL(path.join(path.dirname(pkg), "lib", "getExePath.js")).href);
+  return [helper.default({ fs, module, path, url }), "--lsp", "--stdio"];
 }
+
+// Con JavaScript, TypeScript lanza por su cuenta «npm install» para bajarse los tipos de las dependencias del proyecto: sale
+// a internet y escribe en la caché de tu usuario sin preguntar, y ese npm sigue vivo después de cerrar el servidor. Para
+// los errores que vipcode le enseña al modelo no hacen falta. Este ajuste solo funciona desde TypeScript 7.1
+const NO_TYPE_DOWNLOADS = { "js/ts": { tsserver: { automaticTypeAcquisition: { enabled: false } } } };
 
 // Los que pueden ejecutar código que trae el proyecto («runs») no arrancan hasta que confías en la carpeta: un proyecto
 // descargado podría traer un build.rs, un plugin o un entorno de Python que se ejecutaría solo con editar un fichero
 const BUILTIN_SERVERS: ServerSpec[] = [
   // El TypeScript 7 que trae vipcode no carga nada del proyecto (ni su typescript ni plugins): solo lee el código
-  { id: "typescript", command: [], extensions: TS_EXTENSIONS, resolve: bundledTypescript },
+  { id: "typescript", command: [], extensions: TS_EXTENSIONS, resolve: bundledTypescript, initialization: { settings: NO_TYPE_DOWNLOADS } },
   { id: "typescript-language-server", command: ["typescript-language-server", "--stdio"], extensions: TS_EXTENSIONS, runs: "carga el typescript y los plugins de su node_modules" },
   { id: "basedpyright", command: ["basedpyright-langserver", "--stdio"], extensions: [".py", ".pyi"], runs: "ejecuta el Python de su entorno virtual" },
   { id: "pyright", command: ["pyright-langserver", "--stdio"], extensions: [".py", ".pyi"], runs: "ejecuta el Python de su entorno virtual" },
@@ -245,7 +240,9 @@ class LspClient {
       // Petición del servidor: contestamos lo mínimo para que siga funcionando
       let result: unknown = null;
       if (message.method === "workspace/configuration") {
-        result = (message.params?.items || []).map(() => this.spec.initialization?.settings ?? null);
+        // Si los ajustes van por apartados (como los de VS Code: «gopls», «js/ts»…), a cada pregunta el suyo; si no, enteros
+        const settings = this.spec.initialization?.settings as Record<string, unknown> | undefined;
+        result = (message.params?.items || []).map((item: any) => settings?.[item?.section] ?? settings ?? null);
       } else if (message.method === "workspace/workspaceFolders") {
         result = [{ uri: pathToFileURL(this.root).href, name: path.basename(this.root) }];
       } else if (message.method === "workspace/applyEdit") {
@@ -457,7 +454,13 @@ export class LspManager {
 
   private async commandFor(spec: ServerSpec): Promise<string[] | null> {
     if (spec.resolve) {
-      return spec.resolve();
+      try {
+        return await spec.resolve();
+      } catch (err) {
+        this.failed.set(spec.id, (err as Error).message);
+        debugLog("lsp arranque", spec.id, err);
+        return null;
+      }
     }
     const exe = which(spec.command[0]);
     if (!exe) {

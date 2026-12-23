@@ -4,6 +4,15 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Seguridad
+
+- **vipcode ya no se baja paquetes de npm sin decírtelo.** Al editar JavaScript, el TypeScript que trae vipcode lanzaba por su cuenta un `npm install` en segundo plano para bajarse los tipos de las dependencias del proyecto a la caché de tu usuario (sin ejecutar sus scripts), y seguía en marcha después de cerrar vipcode. Ahora está desactivado: para los errores que vipcode le enseña al modelo no hacía falta.
+- **Dependencias con fallos de seguridad conocidos, al día.** La importante es cross-spawn (7.1.2), que en Windows lanza los programas instalados con npm y no escapaba bien algunos argumentos. En vipcode esos argumentos nunca los pone el modelo (son fijos, o los de tu configuración), así que no se podía aprovechar. Las demás (hono, @hono/node-server y es-toolkit) llegan con otras librerías y vipcode no usa la parte afectada.
+
+### Corregido
+
+- **Vuelven los errores de TypeScript y JavaScript después de cada edición.** Desde el 17 de diciembre, quien instalaba o actualizaba vipcode recibía TypeScript 7.1, que cambió por dentro, y vipcode dejaba de ver los errores sin decir nada. Ahora funciona con esa versión, no se pasa solo a otra sin haberla probado y, si aun así no arranca, `/lsp` dice por qué.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad
