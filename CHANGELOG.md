@@ -4,6 +4,10 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+### Añadido
+
+- **`/review` busca fallos en tus cambios antes del commit.** Antes solo era una petición al agente; ahora vipcode prepara los cambios (lo preparado, lo que no y los ficheros nuevos) y se los pasa a un agente que solo puede leer. Con `/review main`, o cualquier rama o commit, mira todo lo que ha cambiado desde que te separaste de ahí. Da pocos fallos, los más graves primero, cada uno con su fichero y línea, qué pasa y un caso en el que falla; vipcode comprueba que lo que cita existe y descarta lo inventado, y si no encuentra nada, lo dice. Al acabar te ofrece que el agente los arregle. Si los cambios no caben de una vez en el modelo, va por partes y te dice qué se queda sin revisar. No manda el contenido de los ficheros que suelen guardar claves ni las claves que reconozca en el código, y no ejecuta nada de lo que traiga el repositorio en su configuración de git. Vale también con `vipcode run "/review"`. Si tenías un comando propio llamado `review`, se sigue usando el tuyo.
+
 ## [0.6.0] - 2026-12-17
 
 ### Seguridad

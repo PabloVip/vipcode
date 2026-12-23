@@ -196,6 +196,7 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/connect`, `/disconnect`, `/providers` | Añadir, quitar y ver las claves de los proveedores |
 | `/agents`, `/agent <nombre>`, `/planear`, `/programar`, `/profe` | Cambiar de agente |
 | `/undo`, `/redo`, `/diff [all]` | Deshacer y rehacer el último mensaje (ficheros y conversación; solo lo que cambió ese mensaje, sin pisar lo que hayas hecho después); ver los cambios |
+| `/review [rama o commit]` | Busca fallos en tus cambios antes del commit, sin tocar nada: mira [Revisar antes del commit](#revisar-antes-del-commit) |
 | `/commit [mensaje]` | Hace un commit de lo que tienes preparado en git (si no hay nada, te ofrece preparar todos los cambios). La IA propone el mensaje con el estilo de tus últimos commits y tú lo confirmas, lo editas o cancelas; con `/commit <mensaje>` usa el tuyo. No le manda el contenido de los ficheros que suelen guardar claves (`.env`, `*.pem`…), respeta tus hooks de git y nunca hace push. `/undo` no deshace un commit |
 | `/todos` | Lista de tareas del agente |
 | `/skills` | Skills instaladas; elige una para usarla (o escribe `/nombre-de-la-skill tarea`) |
@@ -215,9 +216,20 @@ La barra de abajo enseña el agente, el modelo, cuánto te queda de su plan grat
 | `/reset-limits` | Olvidar las pausas guardadas de los proveedores |
 | `/update` | Actualizar vipcode |
 | `/init` | Crea o mejora `AGENTS.md` con las instrucciones del proyecto |
-| `/review` | Revisa los cambios sin confirmar (sin tocar nada) |
 | `/hooks` | Los [hooks](#hooks) configurados: comandos que se ejecutan solos |
 | `/config`, `/help`, `/exit` | Rutas de la configuración, ayuda y salir |
+
+### Revisar antes del commit
+
+`/review` busca fallos en lo que tienes sin confirmar: lo preparado, lo que no y los ficheros nuevos que no estén ignorados. `/review main` (o cualquier rama o commit) mira todo lo que ha cambiado desde que te separaste de ahí, también lo que está sin confirmar. Detrás puedes decirle en qué fijarse: `/review main los permisos`.
+
+- **Solo lee.** Lo hace un agente que no puede editar, ejecutar comandos ni salir a internet. Lee también el código de alrededor y quién usa lo que has cambiado.
+- **Pocos fallos y concretos**, los más graves primero, cada uno con su fichero y línea, qué pasa y en qué caso falla. vipcode comprueba que lo que cita existe y descarta lo que no. Si no encuentra nada, lo dice. Aun así puede equivocarse o dejarse algo: no sustituye a tus pruebas.
+- **Al acabar te pregunta si quieres que el agente lo arregle** (todo o lo que tú digas), con los permisos de siempre. También puedes pedírselo después: «arregla el 2».
+- **No manda el contenido de los ficheros que suelen guardar claves**, ni las claves que reconozca escritas en el código (y te avisa de dónde están). Tampoco mira binarios, ficheros generados como `package-lock.json` ni los que pasan por un filtro de git, y dice cuáles.
+- Si los cambios no caben de una vez en el modelo, va por partes (cuatro como mucho, para no gastar tu cupo) y te dice qué se queda sin revisar. Mira solo la carpeta en la que estás.
+
+En un script: `vipcode run "/review"` o `vipcode run --json "/review main"` (termina con código 1 si no ha podido revisar, no si encuentra fallos). Si prefieres tu propia revisión, crea un [comando](#agentes-y-comandos-propios) que se llame `review`: se usa el tuyo.
 
 ### Agentes
 
