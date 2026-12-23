@@ -1,0 +1,52 @@
+# Dependencias al día sin llenar el repositorio de avisos: como mucho, un pull request a la semana con todo lo que sube sin
+# cambiar de versión mayor (npm) y otro con las acciones de GitHub. Las versiones mayores van sueltas, porque hay que
+# leer qué rompen. Lo de seguridad no espera al lunes ni al «cooldown»: sale en cuanto hay arreglo.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: Europe/Madrid
+    # Sube también el mínimo de package.json: quien instala vipcode desde npm no usa nuestro package-lock.json
+    versioning-strategy: increase
+    # Unos días de margen: si una versión sale rota o con código malicioso, suele retirarse antes
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 4
+    commit-message:
+      prefix: Dependencias
+    groups:
+      seguridad:
+        applies-to: security-updates
+        patterns: ["*"]
+      dependencias:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # Miden el ancho del texto y tienen que ser las mismas que usa ink, o la interfaz se descuadra: suben con él
+      - dependency-name: string-width
+        update-types: ["version-update:semver-major"]
+      - dependency-name: wrap-ansi
+        update-types: ["version-update:semver-major"]
+      # La 8 pide Node 22.13 (vipcode funciona desde el 22.0) y el SDK de MCP sigue con la 7: habría dos copias
+      - dependency-name: cross-spawn
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: Europe/Madrid
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: Acciones
+    groups:
+      acciones:
+        patterns: ["*"]
