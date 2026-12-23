@@ -188,7 +188,7 @@ test("/commit en un repositorio cuya configuración ejecuta programas pregunta a
   const before = git(ws.proj, "rev-parse", "HEAD");
   let { out, adapter } = capture([false]);
   await app.handleCommand("/commit Cambia a.txt", adapter);
-  assert.match(out.notice.join("\n"), /ejecuta programas/);
+  assert.match(out.notice.join("\n"), /puede ejecutar programas/);
   assert.equal(git(ws.proj, "rev-parse", "HEAD"), before);
   ({ out, adapter } = capture([true]));
   await app.handleCommand("/commit Cambia a.txt", adapter);

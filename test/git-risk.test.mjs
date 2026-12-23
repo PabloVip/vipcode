@@ -369,7 +369,7 @@ test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar g
   configure(sub, `[filter "x"]\n\tclean = ${mark.command}`);
   assert.equal(await commandGitRisk("git status", dir), null);
   assert.equal(await commandGitRisk("cd otro && ls", dir), null);
-  for (const command of ["cd otro && git status", 'cd "otro"; git diff', "git -C otro status", "git --no-pager -C otro log", "cd $X && git status", "cd - && git status", "cd ot* && git status"]) {
+  for (const command of ["cd otro && git status", 'cd "otro"; git diff', "git -C otro status", "git --no-pager -C otro log", "cd otro; cd $X; git status"]) {
     assert.ok(await commandGitRisk(command, dir), command);
   }
   assert.equal(await commandGitRisk("git diff -C HEAD", dir), null);
@@ -378,6 +378,46 @@ test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar g
   const app = makeApp(dir);
   app.grants.allowPattern("bash", "git status*", "otro");
   assert.equal((await ask(app, "git status", "otro")).allow, false);
+});
+
+// Son de lo más normal: git clone x && cd x, cd "$(git rev-parse --show-toplevel)"… No se aprueban solos, pero tampoco se
+// saltan lo que hayas permitido tú
+const UNKNOWN = ["cd $X && git status", "cd - && git status", "cd ot* && git status", 'cd "$(git rev-parse --show-toplevel)" && git status', "mkdir nueva && cd nueva && git init", "git -C $X status"];
+
+test("no saber en qué carpeta va a usar git un comando no es un riesgo, pero no se aprueba solo", async () => {
+  const dir = repo();
+  const app = makeApp(dir);
+  for (const command of UNKNOWN) {
+    assert.equal(await commandGitRisk(command, dir), null, command);
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  assert.equal(app.asked.length, UNKNOWN.length);
+  app.setYolo(true);
+  for (const command of UNKNOWN) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+  const [hook] = await runHooks({ beforeTool: [{ command: 'cd "$(git rev-parse --show-toplevel)" && git status --short' }] }, { event: "beforeTool", tool: "bash", root: dir });
+  assert.equal(hook.code, 0, hook.output);
+});
+
+test("confiar en la carpeta vale también para su git, y no se da por hecho porque no traiga configuración", async () => {
+  const dir = repo();
+  configure(dir, '[filter "x"]\n\tclean = cat');
+  const app = makeApp(dir);
+  assert.equal(trust.projectTrust(dir).trusted, true);
+  for (const yolo of [false, true]) {
+    app.setYolo(yolo);
+    assert.equal((await ask(app, "git status")).allow, false);
+  }
+  assert.match(app.asked[0], /filter\.x\.clean.*vipcode trust/);
+  // Con «vipcode run» no hay quien conteste, y decir que se use --yolo no serviría de nada
+  app.promptPermission = async () => ({ allow: false, feedback: "no hay nadie para aprobarlo (usa --yolo)" });
+  assert.match((await ask(app, "git status")).feedback, /también con --yolo.*vipcode trust/);
+  trust.trustProject(dir);
+  app.setYolo(false);
+  assert.equal((await ask(app, "git status")).allow, true);
+  trust.untrustProject(dir);
+  assert.equal((await ask(app, "git status")).allow, false);
 });
 
 test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mirar, aunque la comprobación fallara", () => {
@@ -502,7 +542,7 @@ test("seguridad: /commit avisa antes de mirar si el que ejecuta programas es un 
   const app = makeApp(dir);
   const notices = [];
   await app.handleCommand("/commit Cambia algo", { info() {}, error() {}, block() {}, notice: (text) => notices.push(text), select: async () => false });
-  assert.match(notices.join("\n"), /ejecuta programas \(sub: filter\.x\.clean\)/);
+  assert.match(notices.join("\n"), /puede ejecutar programas \(sub: filter\.x\.clean\)/);
   assert.ok(!mark.ran());
 });
 

@@ -137,7 +137,9 @@ export async function commandGitRisk(command: string, cwd: string): Promise<stri
     return null;
   }
   const folders = new Set([cwd]);
-  let current = cwd;
+  // null: no se sabe a dónde ha ido («cd -», con variables o comodines, o a una carpeta que aún no existe). Eso no es un riesgo:
+  // de serie nada con cd ni con -C se aprueba solo, y lo que hayas permitido tú (una regla, /yolo, un hook) sigue valiendo
+  let current: string | null = cwd;
   for (const part of splitCommand(command)) {
     const moves = /^(cd|chdir|pushd|sl|set-location|push-location)\b/i.test(part);
     if (!moves && !/^\S*[Gg][Ii][Tt]\S*\s+(-\S+\s+)*-C/.test(part)) {
@@ -145,16 +147,13 @@ export async function commandGitRisk(command: string, cwd: string): Promise<stri
     }
     const words = shellWords(part) || [];
     const names = moves ? words.slice(1).filter((word) => !/^(-|\/d$)/i.test(word)).slice(-1) : words.filter((_, i) => words[i - 1] === "-C");
-    // Sin destino («cd -»), con variables, comodines o barras que cada shell lee a su manera, o con una carpeta que aún no
-    // existe, no se sabe qué repositorio va a mirar
-    if (names.length === 0 || names.some((name) => name === "" || /^~|[\\*?]/.test(name))) {
-      return "no se sabe en qué carpeta";
+    const known: boolean = names.length > 0 && (current !== null || path.isAbsolute(names[0]));
+    let folder: string | null = known ? path.resolve(current ?? "", ...names) : null;
+    if (folder !== null && fs.existsSync(folder)) {
+      folders.add(folder);
+    } else {
+      folder = null;
     }
-    const folder = path.resolve(current, ...names);
-    if (!fs.existsSync(folder)) {
-      return "no se sabe en qué carpeta";
-    }
-    folders.add(folder);
     if (moves) {
       current = folder;
     }
