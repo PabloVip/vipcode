@@ -169,7 +169,7 @@ function ownFile(top: string, value: string): boolean {
 
 function readable(top: string, value: string): boolean {
   const size = regularSize(path.resolve(top, value.replace(/^~(?=[/\\]|$)/, os.homedir())));
-  return !/^(~[^/\\]|%)/.test(value) && size !== null && size <= MAX_GIT_FILE;
+  return !/^(~[^/\\]|%|:)/.test(value) && size !== null && size <= MAX_GIT_FILE;
 }
 
 // «filter.lfs.clean\ngit-lfs clean» → filter.clean=git-lfs clean. Una opción sin valor es «true»

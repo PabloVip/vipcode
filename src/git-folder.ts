@@ -16,6 +16,19 @@ const MAX_ENTRIES = 100_000;
 // Objetos sueltos: solo se mira qué son, y en un repositorio sin compactar puede haber muchos
 const MAX_LOOSE = 200_000;
 const TOO_MANY = "tiene demasiados ficheros para mirarlos";
+// Lo que se tarda como mucho en mirar un repositorio, porque mientras tanto no se atiende a nada más. Lo normal son unos milisegundos
+const MAX_MS = 3000;
+
+// Lo que queda por gastar en mirar un repositorio: ficheros, objetos sueltos y tiempo
+interface Budget {
+  left: number;
+  loose: number;
+  until: number;
+}
+
+function spent(budget: Budget, kind: "left" | "loose" = "left"): boolean {
+  return --budget[kind] < 0 || Date.now() > budget.until;
+}
 // Los que no lee enteros, o no lee (.git/tags es de ctags)
 const BIG = /^(index|tags|sharedindex\..*)$/;
 const TREES = ["refs", "logs", "info", "reftable", "rebase-merge", "rebase-apply", "sequencer"];
@@ -91,7 +104,7 @@ export function findGitFolder(from: string): GitFolder | null {
 }
 
 export function oddGitDir(dir: string): string | null {
-  const budget = { left: MAX_ENTRIES };
+  const budget: Budget = { left: MAX_ENTRIES, loose: MAX_LOOSE, until: Date.now() + MAX_MS };
   if (!kind(path.join(dir, "commondir"))) {
     return oddRepo(dir, budget);
   }
@@ -104,7 +117,7 @@ export function oddGitDir(dir: string): string | null {
   return oddRepo(common, budget);
 }
 
-function oddRepo(dir: string, budget: { left: number }): string | null {
+function oddRepo(dir: string, budget: Budget): string | null {
   const worktrees = names(path.join(dir, "worktrees")).map((name) => path.join(dir, "worktrees", name));
   for (const folder of [dir, ...worktrees]) {
     let odd = oddEntries(folder, budget, { big: BIG, links: /^(hooks$|\.#)/ });
@@ -120,16 +133,17 @@ function oddRepo(dir: string, budget: { left: number }): string | null {
 
 // De los objetos no se mira lo que ocupan, solo que sean ficheros; y la lista que dice en qué otras carpetas hay más (git clone
 // --shared o --reference)
-function oddObjects(dir: string, budget: { left: number }, depth: number, seen: Set<string>): string | null {
-  // Una lista puede repetir carpetas, o nombrarse a sí misma, para no acabar nunca
-  if (seen.has(dir)) {
-    return null;
-  }
-  seen.add(dir);
-  if (--budget.left < 0) {
+function oddObjects(dir: string, budget: Budget, depth: number, seen: Set<string>): string | null {
+  if (spent(budget)) {
     return TOO_MANY;
   }
-  const odd = oddEntries(dir, budget, {}) ?? oddEntries(path.join(dir, "pack"), budget, { big: /./ }) ?? oddEntries(path.join(dir, "info"), budget, { big: /^commit-graph/, deep: true }) ?? oddLoose(dir);
+  // Una lista puede repetir carpetas, escribirlas de otra manera o nombrarse a sí misma, para no acabar nunca
+  const real = realPath(dir);
+  if (seen.has(real)) {
+    return null;
+  }
+  seen.add(real);
+  const odd = oddEntries(dir, budget, {}) ?? oddEntries(path.join(dir, "pack"), budget, { big: /./ }) ?? oddEntries(path.join(dir, "info"), budget, { big: /^commit-graph/, deep: true }) ?? oddLoose(dir, budget);
   // git tampoco sigue más allá de cinco
   if (odd || depth > 5) {
     return odd;
@@ -146,10 +160,9 @@ function oddObjects(dir: string, budget: { left: number }, depth: number, seen: 
   return null;
 }
 
-function oddLoose(dir: string): string | null {
-  const budget = { left: MAX_LOOSE };
+function oddLoose(dir: string, budget: Budget): string | null {
   for (const name of names(dir).filter((folder) => /^[0-9a-f]{2}$/i.test(folder))) {
-    const odd = oddEntries(path.join(dir, name), budget, { big: /./ });
+    const odd = oddEntries(path.join(dir, name), budget, { big: /./, count: "loose" });
     if (odd) {
       return odd;
     }
@@ -159,7 +172,7 @@ function oddLoose(dir: string): string | null {
 
 // Lo primero de esta carpeta que no sea una carpeta o un fichero normal, o que ocupe demasiado. «links»: los nombres que pueden
 // ser un enlace (hay quien enlaza la carpeta de hooks, y Emacs deja uno mientras escribes el mensaje de un commit)
-function oddEntries(dir: string, budget: { left: number }, options: { big?: RegExp; links?: RegExp; deep?: boolean }): string | null {
+function oddEntries(dir: string, budget: Budget, options: { big?: RegExp; links?: RegExp; deep?: boolean; count?: "loose" }): string | null {
   const said = (file: string, why: string) => `${showLine(path.join(path.basename(path.dirname(file)), path.basename(file))).slice(0, 80)} ${why}`;
   let entries: fs.Dirent[];
   try {
@@ -171,7 +184,7 @@ function oddEntries(dir: string, budget: { left: number }, options: { big?: RegE
     const file = path.join(dir, listed.name);
     // En Windows, lo que está en OneDrive sale en la lista como si fuera un enlace: se mira de verdad
     const entry = listed.isDirectory() || listed.isFile() ? listed : (kind(file) ?? listed);
-    if (--budget.left < 0) {
+    if (spent(budget, options.count)) {
       return TOO_MANY;
     }
     if (entry.isDirectory()) {

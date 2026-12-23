@@ -48,12 +48,15 @@ class Folders {
 
   want(name: string) {
     // Con lo que no se entiende, o con demasiadas, se entra en todas
-    const all = /[[\]\\?{]/.test(name) || this.wanted.size >= MAX_RULES;
-    this.wanted.add(all ? "*" : name.toLowerCase());
+    if (/[[\]\\?{]/.test(name) || this.wanted.size >= MAX_RULES) {
+      this.wanted = new Set(["*"]);
+    } else if (!this.wanted.has("*")) {
+      this.wanted.add(name.toLowerCase());
+    }
   }
 
-  enters(name: string, ignored: string[]): boolean {
-    return !(this.skip(name) || ignored.includes(name) || ignored.includes(`/${name}`)) || [...this.wanted].some((pattern) => wildcardMatch(pattern, name.toLowerCase()));
+  enters(name: string, ignored: Set<string>): boolean {
+    return !(this.skip(name) || ignored.has(name) || ignored.has(`/${name}`)) || [...this.wanted].some((pattern) => wildcardMatch(pattern, name.toLowerCase()));
   }
 }
 
@@ -64,9 +67,15 @@ function isFolder(dir: string, entry: fs.Dirent): boolean {
 
 // Lo que vale para una carpeta y las de debajo: los nombres que se descartan y si están en un repositorio
 interface Scope {
-  ignored: string[];
+  ignored: Set<string>;
   repo: boolean;
 }
+
+// Las de arriba y las de esta carpeta. De tantas que no se escriben a mano, las primeras
+function join(above: Set<string>, rules: string[]): Set<string> {
+  return new Set([...above, ...rules].slice(0, MAX_RULES));
+}
+
 type Visit = { odd: string } | Scope;
 
 // Recorre las carpetas hasta la primera con algo raro. «visit» recibe los nombres en minúsculas: en macOS y Windows .GITIGNORE es
@@ -74,15 +83,19 @@ type Visit = { odd: string } | Scope;
 async function walk(root: string, folders: Folders, start: Scope, visit: (dir: string, names: Set<string>, above: Scope) => Visit, signal?: AbortSignal): Promise<string | null> {
   const started = Date.now();
   let turn = started;
-  const pending = [{ dir: root, above: start }];
-  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const { dir, above } = next;
+  // false: ha pasado demasiado tiempo, o lo has cancelado
+  const breathe = async (): Promise<boolean> => {
     if (Date.now() - turn > 15) {
       await new Promise((resolve) => setImmediate(resolve));
       turn = Date.now();
-      if (signal?.aborted || turn - started > MAX_MS) {
-        return TOO_LONG;
-      }
+    }
+    return !signal?.aborted && turn - started <= MAX_MS;
+  };
+  const pending = [{ dir: root, above: start }];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { dir, above } = next;
+    if (!(await breathe())) {
+      return TOO_LONG;
     }
     let entries: fs.Dirent[];
     try {
@@ -96,8 +109,11 @@ async function walk(root: string, folders: Folders, start: Scope, visit: (dir: s
       return seen.odd;
     }
     // Las que empiezan por / solo valen aquí
-    const below = seen === above ? above : { repo: seen.repo, ignored: seen.ignored.filter((name) => !name.startsWith("/")) };
-    for (const entry of entries) {
+    const below = seen === above ? above : { repo: seen.repo, ignored: new Set([...seen.ignored].filter((name) => !name.startsWith("/"))) };
+    for (const [i, entry] of entries.entries()) {
+      if (i % 200 === 199 && !(await breathe())) {
+        return TOO_LONG;
+      }
       if (isFolder(dir, entry) && entry.name !== ".git" && folders.enters(entry.name, seen.ignored)) {
         pending.push({ dir: path.join(dir, entry.name), above: below });
       }
@@ -112,11 +128,11 @@ const shown = (root: string, file: string) => showLine(path.relative(root, file)
 export function oddForGit(root: string, heavy: string[]): Promise<string | null> {
   const folders = new Folders((name) => heavy.includes(name));
   let total = 0;
-  return walk(root, folders, { ignored: [], repo: true }, (dir, names, above) => {
+  return walk(root, folders, { ignored: new Set(), repo: true }, (dir, names, above) => {
     if (names.size === 0) {
       return above;
     }
-    const ignored = [...above.ignored];
+    let ignored = above.ignored;
     for (const name of [".gitignore", ".gitattributes"]) {
       const file = path.join(dir, name);
       const size = names.has(name) ? regularSize(file) : 0;
@@ -127,7 +143,7 @@ export function oddForGit(root: string, heavy: string[]): Promise<string | null>
       if (size > 0 && name === ".gitignore") {
         // git no hace caso a uno que es un enlace: sus reglas no descartan nada
         const rules = folders.learn(readRegular(file));
-        ignored.push(...(fs.lstatSync(file).isSymbolicLink() ? [] : rules));
+        ignored = fs.lstatSync(file).isSymbolicLink() ? ignored : join(ignored, rules);
       }
     }
     // Un repositorio dentro del proyecto: git lee en qué commit está
@@ -156,7 +172,7 @@ export async function oddForSearch(root: string, options: { single?: boolean; in
     }
     const own = names.has(".git");
     const repo = own || above.repo;
-    const ignored = own ? [] : [...above.ignored];
+    let ignored = own ? new Set<string>() : above.ignored;
     const files = [".gitignore", ".ignore", ".rgignore"].filter((name) => names.has(name)).map((name) => path.join(dir, name));
     for (const file of [...files, ...(own ? excludeFiles(dir, root) : [])]) {
       const size = regularSize(file);
@@ -166,14 +182,14 @@ export async function oddForSearch(root: string, options: { single?: boolean; in
       }
       if (size > 0) {
         const rules = folders.learn(readRegular(file));
-        ignored.push(...(repo && files.includes(file) ? rules : []));
+        ignored = repo && files.includes(file) ? join(ignored, rules) : ignored;
       }
     }
     return { ignored, repo };
   };
   // También lee los de las carpetas de arriba
   const all = new Set([".gitignore", ".ignore", ".rgignore", ".git"]);
-  const start: Scope = { ignored: [], repo: false };
+  const start: Scope = { ignored: new Set(), repo: false };
   for (let dir = path.dirname(root), below = root; dir !== below; below = dir, dir = path.dirname(dir)) {
     const seen = visit(dir, new Set([...all].filter((name) => fs.existsSync(path.join(dir, name)))), start);
     if ("odd" in seen) {

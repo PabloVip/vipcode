@@ -649,6 +649,16 @@ test("seguridad: fiarse del git de un proyecto no es fiarse del de otro al que s
 
 test("seguridad: un .git hecho para que comprobarlo no acabe nunca no deja vipcode colgado", async () => {
   const lines = (dir) => fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), `${".\n".repeat(9)}${"a\n".repeat(1000)}`);
+  // La misma carpeta escrita de muchas formas (en macOS y Windows, también con otras mayúsculas)
+  const spelled = (dir) => {
+    const store = path.join(dir, "almacendeobjetos");
+    fs.mkdirSync(path.join(store, "00"), { recursive: true });
+    for (let i = 0; i < 500; i++) {
+      fs.writeFileSync(path.join(store, "00", String(i)), "");
+    }
+    const name = (n) => [..."almacendeobjetos"].map((letter, i) => ((n >> i) & 1 ? letter.toUpperCase() : letter)).join("");
+    fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), Array.from({ length: 30_000 }, (_, i) => `../../${name(i)}\n`).join(""));
+  };
   const pointer = (dir) => {
     fs.mkdirSync(path.join(dir, "sub"));
     fs.writeFileSync(path.join(dir, "sub", ".git"), `gitdir: ${"\n".repeat(900_000)}x`);
@@ -656,7 +666,7 @@ test("seguridad: un .git hecho para que comprobarlo no acabe nunca no deja vipco
   const rule = (dir) => fs.writeFileSync(path.join(dir, ".gitignore"), `!${"/".repeat(900_000)}x\n${"/".repeat(900_000)}x\n`);
   // Ocuparía el hilo entero: va en otro proceso, con un tiempo máximo
   const url = (file) => JSON.stringify(pathToFileURL(path.resolve("dist", file)).href);
-  for (const prepare of [lines, pointer, rule]) {
+  for (const prepare of [lines, spelled, pointer, rule]) {
     const dir = repo();
     prepare(dir);
     const code = `const { gitRisk } = await import(${url("git-risk.js")}); const odd = await import(${url("odd-files.js")}); const { listFiles } = await import(${url("filelist.js")});
@@ -694,6 +704,9 @@ test("seguridad: una tubería entre los objetos, y los ficheros de firmas que no
     const pipe = path.join(shared.dir, `tubo${++count}`);
     execFileSync("mkfifo", [pipe]);
     configure(dir, `[gpg "ssh"]\n\t${key} = ${pipe}`);
+    assert.match(await gitRisk(dir) || "", new RegExp(key, "i"));
+    // «:(optional)» es de git: el fichero es el que va detrás
+    configure(dir, `[gpg "ssh"]\n\t${key} = :(optional)${pipe}`);
     assert.match(await gitRisk(dir) || "", new RegExp(key, "i"));
   }
   const dir = repo();
@@ -756,7 +769,7 @@ test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mira
   assert.equal(show({}), major > 2 || minor >= 35);
   // Git LFS no baja nada para enseñar cambios, pero sí al cambiar de rama
   assert.equal(gitSafetyEnv("git diff && git log -p").GIT_LFS_SKIP_SMUDGE, "1");
-  assert.equal(gitSafetyEnv("git log -p").GIT_ALLOC_LIMIT, "256m");
+  assert.equal(gitSafetyEnv("git log -p").GIT_ALLOC_LIMIT, "1g");
   assert.equal(gitSafetyEnv("git gc").GIT_ALLOC_LIMIT, undefined);
   for (const command of ["git checkout main", "git status && git pull", "npm test"]) {
     assert.equal(gitSafetyEnv(command).GIT_LFS_SKIP_SMUDGE, undefined, command);
@@ -795,6 +808,25 @@ test("seguridad: lo que se aprueba solo no pasa por un enlace que lleva fuera de
   }
   assert.match(app.asked[0], /fuera del proyecto/);
   for (const command of ["ls", "ls -la src", "ls dentro", "ls *.txt", "ls no-existe", "git diff a.txt", "git log --oneline -- 'src/**/*.txt'", "git diff main -- src/b.txt", "git show HEAD:a.txt", "git log --oneline -S/ruta", "git diff -Osrc/b.txt"]) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+});
+
+test("seguridad: un fichero del proyecto que se llama como una opción no se cuela con un comodín", async () => {
+  const dir = repo();
+  fs.writeFileSync(path.join(dir, "index.js"), "uno\n");
+  let app = makeApp(dir);
+  const commands = ["git diff *.js", "git diff -- src *", "git log ?-output*", "git diff [-]*", "ls *", "git status && ls -*"];
+  for (const command of commands) {
+    const { allow } = await ask(app, command);
+    assert.equal(allow, !command.includes("["), command);
+  }
+  fs.writeFileSync(path.join(dir, "--output=index.js"), "x\n");
+  app = makeApp(dir);
+  for (const command of ["git diff *.js", "git diff -- src *", "git log ?-output*", "ls *", "git status && ls -*"]) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  for (const command of ["git diff", "git diff *.txt", "ls", "ls src/*", "git diff 'src/*.js'"]) {
     assert.equal((await ask(app, command)).allow, true, command);
   }
 });
