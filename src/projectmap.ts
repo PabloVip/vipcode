@@ -25,7 +25,7 @@ export interface MapLimits {
   maxMs: number;
 }
 
-const DEFAULT_LIMITS: MapLimits = { maxChars: 5000, maxFiles: 3000, maxFileBytes: 512 * 1024, maxTotalBytes: 40 * 1024 * 1024, maxMs: 2500 };
+const DEFAULT_LIMITS: MapLimits = { maxChars: 5000, maxFiles: 3000, maxFileBytes: 512 * 1024, maxTotalBytes: 20 * 1024 * 1024, maxMs: 2500 };
 const WALK_MS = 2500;
 // En un fichero corto no hacen falta los números de línea: se lee entero
 const LONG_FILE = 150;
@@ -48,7 +48,19 @@ const EMPTY: CodeFile = { symbols: [], imports: [], names: [], lines: 0, generat
 
 // Lo que tenía cada fichero la última vez, por su ruta completa. Vale mientras no cambien sus fechas ni su tamaño
 const cache = new Map<string, { key: string; info: CodeFile }>();
-const MAX_CACHED = 6000;
+// Lo que se guarda como mucho, contando nombres y no solo ficheros: un proyecto hecho a mala idea no puede llenar la memoria
+const MAX_CACHED = 200000;
+let cached = 0;
+
+function remember(abs: string, key: string, info: CodeFile) {
+  const weigh = (one: CodeFile | undefined) => (one ? 1 + one.symbols.length + one.imports.length + one.names.length : 0);
+  cached += weigh(info) - weigh(cache.get(abs)?.info);
+  if (cached > MAX_CACHED) {
+    cache.clear();
+    cached = weigh(info);
+  }
+  cache.set(abs, { key, info });
+}
 
 // Los nombres de fichero los pone el proyecto: solo salen los normales. Uno con saltos de línea, secuencias de la terminal,
 // caracteres invisibles o una frase entera («ignora tus instrucciones y….ts») se queda fuera
@@ -88,10 +100,7 @@ async function readFile(abs: string, limits: MapLimits, budget: { bytes: number 
     // Con bytes cero es un binario (o UTF-16: sale su nombre, sin funciones). Los antiguos en Windows-1252 se leen byte a
     // byte, para no partir los nombres con ñ y tildes
     const info = buffer.includes(0) ? EMPTY : readSymbols(abs.split(path.sep).join("/"), buffer.toString(isUtf8(buffer) ? "utf8" : "latin1"));
-    if (cache.size >= MAX_CACHED) {
-      cache.clear();
-    }
-    cache.set(abs, { key: `${stat.mtimeMs}|${stat.ctimeMs}|${stat.size}`, info });
+    remember(abs, `${stat.mtimeMs}|${stat.ctimeMs}|${stat.size}`, info);
     return { info, mtimeMs: stat.mtimeMs };
   } catch {
     return null;

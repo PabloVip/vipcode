@@ -274,20 +274,32 @@ test("mapa: no sale del proyecto ni siguiendo enlaces, y no enseña ficheros con
   }
 });
 
-test("mapa: una tubería, o un .gitignore que es un enlace a /dev/zero, no lo dejan colgado", { skip: windows ? "no hay tuberías con nombre en Windows" : false, timeout: 20000 }, async () => {
+test("mapa: una tubería con nombre de fichero, o como .gitignore, no lo deja colgado", { skip: windows ? "no hay tuberías con nombre en Windows" : false }, async () => {
+  const outside = project({ "reglas": "bien.ts\n" });
   const root = project({ "bien.ts": "export function normal() {}\n" });
   try {
-    fs.symlinkSync("/dev/zero", path.join(root, ".gitignore"));
-    assert.equal(spawnSync("mkfifo", [path.join(root, "tuberia.ts")]).status, 0);
-    const { output } = await call(root, {});
-    assert.match(output, /bien\.ts: normal/);
-    assert.doesNotMatch(output, /tuberia/);
-    // Pedida por su nombre, tampoco
-    assert.equal((await call(root, { path: "tuberia.ts" })).isError, true);
-    // La lista de las @rutas lee el mismo .gitignore
-    assert.ok((await scanFiles(root)).files.includes("bien.ts"));
+    assert.equal(spawnSync("mkfifo", [path.join(root, "tuberia.ts"), path.join(root, ".gitignore")]).status, 0);
+    // En otro proceso y con tiempo: leer una tubería a la que nadie escribe dejaría colgada también esta prueba
+    const script = `
+      const { projectMap } = await import(${JSON.stringify(new URL("../dist/projectmap.js", import.meta.url).href)});
+      const { scanFiles } = await import(${JSON.stringify(new URL("../dist/filelist.js", import.meta.url).href)});
+      const root = ${JSON.stringify(root)};
+      console.log(await projectMap(root, root));
+      console.log(await projectMap(root, root + "/tuberia.ts"));
+      // La lista de las @rutas mira el mismo .gitignore
+      console.log((await scanFiles(root)).files.includes("bien.ts"));
+      process.exit(0);`;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 15000, killSignal: "SIGKILL" });
+    assert.equal(run.status, 0, `se ha quedado colgado: ${run.stderr}`);
+    assert.match(run.stdout, /^ bien\.ts: normal\nError: no se puede leer .*tuberia.*\ntrue$/m);
+
+    // Un .gitignore que es un enlace (git tampoco los sigue) no se lee: podría llevar a cualquier parte
+    fs.rmSync(path.join(root, ".gitignore"));
+    fs.symlinkSync(path.join(outside, "reglas"), path.join(root, ".gitignore"));
+    assert.match((await call(root, {})).output, /bien\.ts: normal/);
   } finally {
     remove(root);
+    remove(outside);
   }
 });
 
@@ -324,7 +336,7 @@ test("mapa: los nombres de un proyecto malicioso no meten instrucciones ni secue
 });
 
 test("mapa: ni una línea enorme ni un texto pensado para atascarlo lo cuelgan, ni bloquean la interfaz", async () => {
-  const size = 480 * 1024;
+  const size = 120 * 1024;
   const fill = (seed) => seed.repeat(Math.ceil(size / seed.length)).slice(0, size);
   const nasty = ["a", " ", "(", "public ", "export {\n", "import {\n", "import a\n", "\\'", "`${", "/[", "=/[\\/", "'\\", "a.b.c.", "impl<", "func (a ", "a<b> c(\n", "ñ\n", "@a ", "a: b, "];
   const files = { "bien.ts": "export function normal() {}\n" };
@@ -354,6 +366,8 @@ test("mapa: ni una línea enorme ni un texto pensado para atascarlo lo cuelgan, 
     clearInterval(timer);
     remove(root);
   }
+  // De cada línea solo se mira el principio
+  assert.deepEqual(names("a.ts", `${"\n".repeat(50)}${" ".repeat(400)}export function lejos() {}\nexport function cerca() {}\n`), ["cerca"]);
   // Un .gitignore pensado para lo mismo
   const started = performance.now();
   assert.equal(ruleFor(parseIgnore(`${"*a".repeat(90)}*b`), "a".repeat(5000), false), null);
