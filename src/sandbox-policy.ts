@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { HOME_DIR, isInside, protectedDirs } from "./paths.js";
 import { hooksPaths, realPath } from "./permissions.js";
+import { readRegular } from "./readfile.js";
 import type { NetworkAccess, SandboxSettings } from "./sandbox-config.js";
 import { withoutSecrets } from "./shell.js";
 
@@ -84,11 +85,7 @@ function expand(entry: string, root: string): string {
 }
 
 function read(file: string): string {
-  try {
-    return fs.readFileSync(file, "utf8").trim();
-  } catch {
-    return "";
-  }
+  return (readRegular(file) || "").trim();
 }
 
 // La carpeta interna de git que usa este proyecto, que puede estar fuera de él: en una carpeta de más arriba (abres una

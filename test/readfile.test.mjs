@@ -60,15 +60,24 @@ const cases = {
   "el .gitignore": { pipe: ".gitignore", code: (root) => `await (await import(${dist("filelist.js")})).scanFiles(${root})` },
   "un comando .md": { pipe: "ordenes/a.md", code: (root) => `(await import(${dist("frontmatter.js")})).readMarkdownDir([${root} + "/ordenes"], ${root})` },
   "la configuración de git": { pipe: "sub/.git/config", code: (root) => `(await import(${dist("permissions.js")})).gitInternalPath("sub/a.txt", ${root})` },
+  "la configuración de git, con los comandos aislados": {
+    pipe: "fuera/config",
+    files: { "sub/.git": "gitdir: ../fuera\n" },
+    code: (root) => `(await import(${dist("sandbox-policy.js")})).gitDirsOf(${root} + "/sub")`,
+  },
   "un fichero que pide el modelo": {
     pipe: "a.txt",
     code: (root) => `await (await import(${dist("tools.js")})).CORE_TOOLS.find((tool) => tool.name === "read_file").run({ path: "a.txt" }, { root: ${root}, ask: async () => ({ allow: true }), readFiles: new Map() })`,
   },
 };
-for (const [name, { pipe, code }] of Object.entries(cases)) {
+for (const [name, { pipe, files = {}, code }] of Object.entries(cases)) {
   test(`ficheros del proyecto: una tubería en lugar de ${name} no deja vipcode colgado`, { skip: windows }, () => {
     const root = project("tuberia");
     fs.mkdirSync(path.dirname(path.join(root, pipe)), { recursive: true });
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
     execFileSync("mkfifo", [path.join(root, pipe)]);
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", `${code(JSON.stringify(root))}; console.log("sigue");`], { encoding: "utf8", timeout: 10000, killSignal: "SIGKILL" });
     assert.match(run.stdout, /sigue/, run.stderr || "se ha quedado esperando");

@@ -219,7 +219,7 @@ test("tokens: aprende cuántos cuentan de verdad los proveedores y ya no manda a
     providers: [provider("tokcorto", mock.url, [{ id: "corto", context: 5000 }]), provider("toklargo", mock.url, [{ id: "largo", context: 100000 }])],
     enabledProviders: ["tokcorto", "toklargo"],
   });
-  const prompt = `resume esto: ${"palabra ".repeat(625)}`;
+  const prompt = `resume esto: ${"palabra ".repeat(500)}`;
   // La primera vez cabe en el corto según lo que calcula vipcode, y va a él (es el primero)
   let result = await runVip(["run", prompt], { cwd: ws.proj, home: ws.home });
   assert.match(result.output, /soy corto/, result.output);
