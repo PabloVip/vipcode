@@ -181,12 +181,13 @@ export function sandboxStatus(config: unknown, root: string): { state: "off" | "
   return { state: "on", text: t`Los comandos del agente van aislados con ${process.platform === "darwin" ? "sandbox-exec" : "bubblewrap"}: escriben solo en el proyecto y en temporales, no leen tus secretos y van ${networkText(settings)}` };
 }
 
-// Lo que delata que ha fallado por el aislamiento, y no por otra cosa
-const DENIED = /operation not permitted|read-only file system|permission denied|device or resource busy|\bE(PERM|ROFS|ACCES|BUSY)\b|could not read username|gpg failed to sign|host key verification failed/i;
+// Lo que delata que ha fallado por el aislamiento, y no por otra cosa. Lo de pnpm: no usa tu almacén, y con otro no sigue con lo
+// que ya está instalado
+const DENIED = /operation not permitted|read-only file system|permission denied|device or resource busy|\bE(PERM|ROFS|ACCES|BUSY)\b|could not read username|gpg failed to sign|host key verification failed|ERR_PNPM_UNEXPECTED_STORE/i;
 // Con código 0 (un «npm test | tail» siempre lo da) solo vale un error con su forma entera, no que se nombre en un texto
-const DENIED_LINE = /: (operation not permitted|read-only file system)|\b(EPERM|EROFS): /i;
+const DENIED_LINE = /: (operation not permitted|read-only file system)|\b(EPERM|EROFS): |ERR_PNPM_UNEXPECTED_STORE/i;
 // Ha querido usar los temporales de todos (en Linux, /tmp es ya el suyo)
-const SHARED_TMP = /\/tmp\b|\/var\/folders\/|\bmktemp\b/;
+const SHARED_TMP = /(^|[\s'"`:=(])(\/private)?\/(tmp|var\/tmp|var\/folders)\/|\bmktemp\b/m;
 const DENIED_NETWORK = /could not resolve|name resolution|nodename nor servname|network is unreachable|failed to connect|couldn't connect|connection refused|\bE(NOTFOUND|AI_AGAIN|NETUNREACH|CONNREFUSED)\b/i;
 
 export interface Isolation {
@@ -297,7 +298,7 @@ export function sandboxedTools<T extends { name: string; description: string; pa
             ...tool.parameters,
             properties: {
               ...(tool.parameters.properties as Record<string, unknown>),
-              sandbox: { type: "boolean", description: t("Los comandos van aislados: solo escriben en el proyecto y en temporales. false: fuera del aislamiento, preguntando al usuario; solo si aislado ha fallado por eso") },
+              sandbox: { type: "boolean", description: t("Los comandos van aislados: solo escriben en el proyecto y en $TMPDIR (nuevo en cada comando). false: fuera del aislamiento, preguntando al usuario; solo si aislado ha fallado por eso") },
             },
           },
         }

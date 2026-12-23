@@ -272,6 +272,10 @@ export function sandboxEnv(env: Record<string, string | undefined>, policy: Sand
     BUN_INSTALL_CACHE_DIR: cache("bun"),
     YARN_GLOBAL_FOLDER: cache("yarn"),
   });
+  // El Python de Apple guarda lo compilado en tu Library, y pip no instala nada que haya que compilar si no puede
+  if (process.platform === "darwin") {
+    clean.PYTHONPYCACHEPREFIX = cache("python");
+  }
   // Sin internet no se podrían llenar: entonces se usa lo que ya tengas descargado, que se puede leer
   if (policy.network === true) {
     Object.assign(clean, { CARGO_HOME: cache("cargo"), GOMODCACHE: cache("go-mod"), DENO_DIR: cache("deno"), COREPACK_HOME: cache("corepack") });

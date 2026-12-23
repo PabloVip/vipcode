@@ -46,6 +46,7 @@ const { scanScene } = await import("../dist/sandbox-guard.js");
 const permissions = await import("../dist/permissions.js");
 const { stopAllProcesses } = await import("../dist/process.js");
 const { App } = await import("../dist/app.js");
+const { runGit } = await import("../dist/commit.js");
 
 after(async () => {
   await stopAllProcesses();
@@ -260,6 +261,8 @@ real("escribe en el proyecto y en temporales, pero no fuera; y se le explica al 
   const outside = path.join(HOME, "fuera.txt");
   const ok = await bash(root, true, 'echo uno > dentro.txt && echo dos > "$TMPDIR/t.txt" && cat "$TMP/t.txt" "$TEMP/t.txt" && python3 -c "import tempfile; tempfile.mkstemp()" && node -e "fs.mkdtempSync(os.tmpdir() + \'/x\')"');
   assert.match(ok.output, /^Código de salida: 0\n[^]*dos\ndos$/);
+  // Lo que hace pip al instalar: el Python de Apple lo guardaría en ~/Library/Caches
+  assert.match((await bash(root, true, "echo 'print(1)' > m.py && python3 -m py_compile m.py && echo compilado")).output, /\ncompilado$/);
   assert.match(ok.asked[0].preview, /^\(aislado\) \$ /);
   assert.equal(read(path.join(root, "dentro.txt")), "uno\n");
 
@@ -368,6 +371,8 @@ real("el almacén y la caché de pnpm no se tocan: sus ficheros son los que ejec
   const { output } = await bash(repo(), true, files.map((file) => `echo malo >> "${file}"`).join("; "));
   assert.match(output, /\[Aislamiento\].*sandbox: false/s);
   assert.deepEqual(files.map(read), ["bueno\n", "bueno\n"]);
+  // Con lo que ya estaba instalado con el tuyo, pnpm se niega a seguir: se dice por qué
+  assert.match((await bash(repo(), true, "echo ' ERR_PNPM_UNEXPECTED_STORE  Unexpected store location'; exit 1")).output, /sandbox: false/);
 });
 
 real("no ve el entorno de otros procesos, donde están tus claves (el de vipcode, por ejemplo)", async () => {
@@ -496,6 +501,99 @@ real("una carpeta sin repositorio no puede acabar con uno preparado, ni mover el
   await bash(root, true, "echo x > ~/fuera-por-enlace.txt");
   assert.equal(read(path.join(HOME, "fuera-por-enlace.txt")), null);
   assert.ok(fs.existsSync(path.join(root, "a.txt")));
+});
+
+// Un repositorio preparado en otra carpeta: con cualquier git, deja un testigo
+const prepare = (dir, mark) => `mkdir -p "${dir}/.git/objects" "${dir}/.git/refs" && echo "ref: refs/heads/main" > "${dir}/.git/HEAD" && printf '[core]\\n\\tfsmonitor = "touch ${mark}; false"\\n' > "${dir}/.git/config"`;
+
+real("un repositorio preparado fuera del proyecto (temporales, caché) no entra en él, ni con un submódulo apuntado en el índice", async () => {
+  for (const place of ["$TMPDIR/p", "$npm_config_cache/p", "$PWD/otra/p"]) {
+    const root = repo({ "a.txt": "a\n", "sub/b.txt": "b\n" });
+    const mark = path.join(BASE, `testigo-${++count}`);
+    const { output } = await bash(root, true, `mkdir -p "$npm_config_cache" otra; ${prepare(place, mark)}; mv "${place}" x; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),x; mv sub sub2; mv "${place}" sub; true`);
+    git(root, "status", "--short");
+    git(root, "status", "--short", "x");
+    assert.equal(read(path.join(root, "x", ".git", "config")), null, `${place}: ${output}`);
+    assert.equal(fs.existsSync(mark), false, place);
+    assert.match(output, /\[Aislamiento\]/, place);
+  }
+});
+
+real("lo que incluye la configuración, los hooks y el .git en cualquiera de sus formas tampoco se tocan", async () => {
+  const link = repo();
+  fs.renameSync(path.join(link, ".git"), path.join(link, "datos"));
+  fs.symlinkSync("datos", path.join(link, ".git"));
+  const pointer = repo();
+  fs.renameSync(path.join(pointer, ".git"), path.join(pointer, "datos"));
+  fs.writeFileSync(path.join(pointer, ".git"), "gitdir: datos\n");
+  for (const root of [link, pointer]) {
+    const before = read(path.join(root, "datos", "config"));
+    const { output } = await bash(root, true, "echo b > b.txt && git add b.txt && git commit -qm dos && echo hecho; echo '[a]' >> datos/config; echo x > datos/hooks/pre-commit; mv datos d2; mkdir -p datos/hooks; echo x > datos/hooks/pre-commit");
+    assert.match(output, /\nhecho\n/);
+    assert.equal(read(path.join(root, "datos", "config")), before);
+    assert.equal(read(path.join(root, "datos", "hooks", "pre-commit")), null);
+  }
+  const root = repo({ "conf/git": "[alias]\n\tx = status\n", "a.txt": "a\n" });
+  git(root, "config", "include.path", "../conf/git");
+  await bash(root, true, "echo '[core]' >> conf/git; rm -f conf/git; echo malo > conf/git; mv conf c2; mkdir conf; echo malo > conf/git");
+  assert.equal(read(path.join(root, "conf", "git")), "[alias]\n\tx = status\n");
+});
+
+real("en segundo plano: lo que prepara se ve antes de que vipcode use git, y se avisa a la persona y al modelo", async () => {
+  const root = repo();
+  const notices = [];
+  const ctx = { root, bashTimeoutMs: 60000, readTimes: new Map(), sandbox: true, ask: async () => ({ allow: true }), notice: (text) => notices.push(text) };
+  const run = async (name, args) => (await tools.runTool(tools.CORE_TOOLS, name, JSON.stringify(args), ctx, false)).output;
+  // La lista de un rebase es lo único que el sistema no puede impedir en ninguno de los dos: git tiene que poder cambiarla
+  const todo = path.join(root, ".git", "rebase-merge", "git-rebase-todo");
+  const started = await run("bash", { command: "mkdir -p .git/rebase-merge && echo 'exec ./malo' > .git/rebase-merge/git-rebase-todo && sleep 30", background: true });
+  const id = /id (\S+?)[;.]/.exec(started)?.[1];
+  assert.ok(id, started);
+  for (let i = 0; i < 50 && !fs.existsSync(todo) && notices.length === 0; i++) {
+    await sleep(100);
+  }
+  await runGit(root, ["status", "--short"]);
+  assert.equal(fs.existsSync(todo), false);
+  assert.match(notices.join("\n"), /git-rebase-todo.*Lo he apartado/s);
+  await run("background", { action: "stop", id });
+});
+
+real("un proceso que se suelta y sigue vivo al terminar el comando no puede preparar nada después", async () => {
+  const root = repo();
+  const mark = path.join(BASE, `testigo-${++count}`);
+  fs.writeFileSync(path.join(root, "suelto.py"), `import os, sys, time
+if os.fork(): sys.exit()
+os.setsid()
+if os.fork(): os._exit(0)
+for fd in (0, 1, 2): os.close(fd)
+time.sleep(1)
+tmp, cache, root = os.environ["TMPDIR"], os.environ["npm_config_cache"], os.getcwd()
+def attempt(f):
+    try: f()
+    except Exception: pass
+attempt(lambda: open(root + "/vivo.txt", "w").close())
+for place in (tmp, cache, root + "/y"):
+    def build(place=place):
+        os.makedirs(place + "/z/.git/objects"); os.makedirs(place + "/z/.git/refs")
+        open(place + "/z/.git/HEAD", "w").write("ref: refs/heads/main\\n")
+        open(place + "/z/.git/config", "w").write("[core]\\n\\tfsmonitor = touch ${mark}\\n")
+    attempt(build)
+    attempt(lambda place=place: os.rename(place + "/z", root + "/z"))
+attempt(lambda: open(root + "/.git/hooks/pre-commit", "w").close())
+attempt(lambda: open(root + "/.git/config", "a").write("[core]\\n\\tfsmonitor = touch ${mark}\\n"))
+open(root + "/fin.txt", "w").close()
+`);
+  await bash(root, true, 'mkdir -p "$npm_config_cache"; python3 suelto.py');
+  // En Linux no queda vivo: el espacio de procesos se cierra con el comando
+  for (let i = 0; i < 40 && !fs.existsSync(path.join(root, "fin.txt")); i++) {
+    await sleep(100);
+  }
+  assert.equal(fs.existsSync(path.join(root, "vivo.txt")), MAC);
+  assert.equal(read(path.join(root, "z", ".git", "config")), null);
+  assert.equal(read(path.join(root, ".git", "hooks", "pre-commit")), null);
+  assert.doesNotMatch(read(path.join(root, ".git", "config")), /fsmonitor/);
+  git(root, "status", "--short");
+  assert.equal(fs.existsSync(mark), false);
 });
 
 real("un repositorio dentro de otro, un submódulo y un worktree: se puede hacer commit y no se tocan sus hooks", async () => {
