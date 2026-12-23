@@ -7,6 +7,7 @@ import { type PermissionAction, type PermissionConfig, deepMerge } from "./confi
 import { wildcardMatch } from "./match.js";
 import { HOME_DIR, INSTALL_DIR, isInside } from "./paths.js";
 import { readRegular } from "./readfile.js";
+import { showLine } from "./sanitize.js";
 import { mentionsSecret } from "./secrets.js";
 import { splitArgs } from "./shell.js";
 
@@ -472,10 +473,16 @@ export function permissionsFor(base: PermissionConfig, override?: PermissionConf
   return deepMerge(base, override);
 }
 
-// Sugerencia de patrón para "siempre este comando": "npm test -- --watch" → "npm test*"
+// Sugerencia de patrón para "siempre este comando": "npm test -- --watch" → "npm test*". Vacía si no se puede ofrecer: con
+// caracteres que no se ven o que mueven el cursor (podrían borrar la pregunta y pintar otra), o con un comodín, que valdría
+// para mucho más de lo que parece
 export function suggestPattern(command: string): string {
   const first = splitCommand(command)[0] || command.trim();
   const words = first.split(/\s+/);
+  const start = words.slice(0, 2).join(" ");
+  if (showLine(start) !== start || /[*?]/.test(start)) {
+    return "";
+  }
   const twoWords = ["npm", "pnpm", "yarn", "bun", "git", "cargo", "go", "pip", "pip3", "python", "python3", "node", "npx", "docker", "make", "uv", "poetry", "deno", "composer", "php", "dotnet", "mvn", "gradle", "./gradlew", "bundle", "rails", "rake", "pytest", "php artisan"];
   if (words.length >= 2 && twoWords.includes(words[0])) {
     return `${words[0]} ${words[1]}*`;

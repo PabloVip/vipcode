@@ -7,7 +7,7 @@ import type { Progress, UiAdapter } from "./app.js";
 import { toolLabel } from "./labels.js";
 import { renderMarkdown } from "./markdown.js";
 import { type PermissionReply, type PermissionRequest, type SessionGrants, suggestPattern } from "./permissions.js";
-import { showControl, stripControl, stripUnsafe } from "./sanitize.js";
+import { showControl, showLine, stripControl, stripUnsafe } from "./sanitize.js";
 import { type Session, sessionMarkdownPath } from "./session.js";
 import { formatTodos } from "./tools.js";
 import { type UpdateStep, stepProgress } from "./update.js";
@@ -150,14 +150,15 @@ export function plainPermissionPrompt(getReadline: () => Interface | null, grant
       return { allow: false, feedback: "cancelado" };
     }
     console.log("");
-    console.log(pc.bold(pc.yellow(`? ${showControl(request.title)}`)));
+    console.log(pc.bold(pc.yellow(`? ${showLine(request.title)}`)));
     console.log(colorPreview(request.preview));
     let options = "[s]í / [n]o / [t]odo en esta sesión / [e] no y explicar";
     let pattern = "";
     if (request.kind === "bash") {
       pattern = suggestPattern(request.subject);
-      const where = request.workdir ? ` en ${showControl(request.workdir)}` : "";
-      options = `[s]í / [n]o / [t]odo / [p] siempre «${pattern}»${where} / [e] no y explicar`;
+      const where = request.workdir ? ` en ${showLine(request.workdir)}` : "";
+      const always = pattern ? ` / [p] siempre «${pattern}»${where}` : "";
+      options = `[s]í / [n]o / [t]odo${always} / [e] no y explicar`;
     }
     while (true) {
       let answer = "";
