@@ -44,10 +44,22 @@ export const ui = {
   },
 };
 
+// En un fichero con saltos de línea de Windows, cada línea del diff acaba en \r y se vería un ␍ en todas. Se quita solo si es así en
+// todo lo que cambia: si no, el cambio puede ser justo ese y hay que verlo. En lo que no es un diff (un comando) no se toca
+function hideWindowsEnds(preview: string): string {
+  const lines = preview.split("\n");
+  const changed = lines.filter((line) => /^[+-] /.test(line));
+  const isDiff = lines.every((line) => line.trim() === "" || /^(@@|[+-] |  |…)/.test(line));
+  if (!isDiff || changed.length === 0 || !changed.every((line) => line.endsWith("\r"))) {
+    return preview;
+  }
+  return lines.map((line) => line.replace(/\r$/, "")).join("\n");
+}
+
 // Líneas quitadas en rojo, añadidas en verde, cabeceras @@ en cian y el contexto atenuado.
 // Es lo que apruebas: los caracteres de control se ven (␛) en vez de actuar
 export function colorPreview(preview: string, faint: (text: string) => string = pc.dim): string {
-  return showControl(preview)
+  return showControl(hideWindowsEnds(preview))
     .split("\n")
     .map((line) => {
       if (line.startsWith("+ ")) {
