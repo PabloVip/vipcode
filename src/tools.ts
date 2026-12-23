@@ -9,11 +9,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { Worker } from "node:worker_threads";
 import fg from "fast-glob";
 import type { ChatCompletionTool } from "openai/resources/chat/completions";
+import { DEFAULT_PERMISSION } from "./config.js";
 import { debugLog } from "./debug.js";
 import { isImagePath, toDataUrl } from "./images.js";
 import { isSecretPath } from "./secrets.js";
 import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, runningJobs, startJob, stopJob, waitForJob } from "./background.js";
-import type { Permission, PermissionReply, PermissionRequest } from "./permissions.js";
+import { type Permission, type PermissionReply, type PermissionRequest, evaluate } from "./permissions.js";
 import { stripControl } from "./sanitize.js";
 import { perScope } from "./scope.js";
 import { isInside, protectedDirs } from "./paths.js";
@@ -1546,10 +1547,27 @@ function searchInWorker(dir: string, files: string[], pattern: string, flags: st
   });
 }
 
-// Un .git/config con core.fsmonitor ejecutaría un programa en cada «git status» (que se aprueba solo)
-export function gitSafetyEnv(): Record<string, string> {
-  const count = Number(process.env.GIT_CONFIG_COUNT) || 0;
-  return { GIT_CONFIG_COUNT: String(count + 1), [`GIT_CONFIG_KEY_${count}`]: "core.fsmonitor", [`GIT_CONFIG_VALUE_${count}`]: "false" };
+// Lo que haría que git ejecutara algo del repositorio al mirarlo (git status, git diff… se aprueban solos), apagado: el
+// programa de core.fsmonitor, el hook que salta cuando git status refresca el índice (GIT_OPTIONAL_LOCKS), entrar en los
+// submódulos para enseñar sus cambios y repetir las mezclas con sus programas. Es la segunda barrera: antes, git-risk.ts mira
+// si hay que preguntar. diff.autoRefreshIndex no se apaga: git diff daría por cambiado lo que solo tiene otra fecha
+const GIT_SAFETY = { "core.fsmonitor": "false", "diff.submodule": "short", "status.submoduleSummary": "false", "log.diffMerges": "separate" };
+
+export function gitSafetyEnv(command: string): Record<string, string> {
+  let count = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  const env: Record<string, string> = { GIT_OPTIONAL_LOCKS: "0" };
+  for (const [key, value] of Object.entries(GIT_SAFETY)) {
+    env[`GIT_CONFIG_KEY_${count}`] = key;
+    env[`GIT_CONFIG_VALUE_${count}`] = value;
+    count++;
+  }
+  env.GIT_CONFIG_COUNT = String(count);
+  // Para enseñar cambios, Git LFS no tiene que bajar nada: lo haría con el programa de ssh que diga el repositorio. En lo
+  // demás (cambiar de rama, git pull…) sí, o te dejaría los ficheros sin su contenido
+  if (evaluate(DEFAULT_PERMISSION, "bash", command) === "allow") {
+    env.GIT_LFS_SKIP_SMUDGE = "1";
+  }
+  return env;
 }
 
 // Lo que se espera a un comando en segundo plano antes de dar por bueno que ha arrancado: si falla enseguida (no existe, el
@@ -1618,7 +1636,7 @@ const bashTool: Tool = {
     if (args.timeout_ms && args.timeout_ms > 0) {
       timeout = Math.min(args.timeout_ms, 600000);
     }
-    const environment = (shell: ReturnType<typeof commandShell>) => ({ ...process.env, ...shell.env, ...gitSafetyEnv(), VIPCODE: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", PAGER: "cat" });
+    const environment = (shell: ReturnType<typeof commandShell>) => ({ ...process.env, ...shell.env, ...gitSafetyEnv(command), VIPCODE: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", PAGER: "cat" });
 
     if (background) {
       const shell = commandShell();

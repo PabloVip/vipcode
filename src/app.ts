@@ -12,6 +12,7 @@ import { type CommandDefinition, expandCommand, loadCommands } from "./commands.
 import { cleanCommitMessage, commitContext, commitLine, commitMessages, gitCommit, gitRoot, pendingFiles, runGit, stagedFiles } from "./commit.js";
 import { formatUSD } from "./cost.js";
 import { CONFIG_PATH, type Config, type McpServerConfig, type ModelConfig, type ProviderConfig, configNotices, isAnonymous, loadConfig, setGlobalConfigValue } from "./config.js";
+import { commandGitRisk, gitRisk } from "./git-risk.js";
 import { type RefreshSummary, buildProviders, detectLocal, refreshModels } from "./discovery.js";
 import { describeHooks, hookCount } from "./hooks.js";
 import { isRemoteSession, loginOpenRouter, openBrowser } from "./login.js";
@@ -20,7 +21,7 @@ import { LspManager } from "./lsp.js";
 import { McpManager, errorText } from "./mcp.js";
 import { LEGAL_NOTICE, VERSION } from "./meta.js";
 import { AUTH_PATH, HOME_DIR, NOTICES_PATH, STATE_PATH, ensureHomeDir } from "./paths.js";
-import { type PermissionReply, type PermissionRequest, SessionGrants, createAsker, permissionsFor, riskyGitConfig } from "./permissions.js";
+import { type PermissionReply, type PermissionRequest, SessionGrants, createAsker, permissionsFor } from "./permissions.js";
 import { Ranking, loadRankingData, rankingKey, refreshRanking } from "./ranking.js";
 import { runReview } from "./review.js";
 import { Router } from "./router.js";
@@ -265,11 +266,12 @@ export class App {
     );
   }
 
-  ask(request: PermissionRequest, agent: AgentDefinition): Promise<PermissionReply> {
+  async ask(request: PermissionRequest, agent: AgentDefinition): Promise<PermissionReply> {
     const permission = permissionsFor(this.config.permission, agent.permission);
-    // En un repositorio cuya configuración de git ejecuta programas, ningún git se aprueba solo
-    if (request.kind === "bash" && /^\s*git\b/.test(request.subject) && riskyGitConfig(this.root)) {
-      request = { ...request, force: true, title: `${request.title} (la configuración de git de esta carpeta ejecuta programas)` };
+    // En un repositorio que puede hacer que git ejecute programas, ningún comando con git se aprueba solo
+    const risk = request.kind === "bash" ? await commandGitRisk(request.subject, path.resolve(this.root, request.workdir || ".")) : null;
+    if (risk) {
+      request = { ...request, force: true, title: `${request.title} (el git de esta carpeta puede ejecutar programas: ${risk})` };
     }
     return createAsker(
       () => permission,
@@ -1056,10 +1058,11 @@ export class App {
       return;
     }
     const root = found.root;
-    // Un repositorio cuya configuración de git ejecuta programas (filtros, includes…: un .git descargado, por ejemplo)
-    // los ejecutaría al preparar y al confirmar: se avisa y se pregunta siempre, también con /commit <mensaje>
-    if (riskyGitConfig(root)) {
-      ui.notice("Ojo: la configuración de git de este repositorio ejecuta programas (filtros, includes…), y git add y git commit los usarían. Si no la has puesto tú, revisa .git/config antes de seguir.");
+    // Un repositorio cuya configuración de git (o la de un submódulo) ejecuta programas (filtros, includes…: un .git descargado,
+    // por ejemplo) los ejecutaría al preparar y al confirmar: se avisa y se pregunta siempre, también con /commit <mensaje>
+    const risk = await gitRisk(root);
+    if (risk) {
+      ui.notice(`Ojo: la configuración de git de este repositorio ejecuta programas (${risk}), y git add y git commit los usarían. Si no la has puesto tú, revisa .git/config antes de seguir.`);
       const go = ui.select ? await ui.select("¿Sigo con el commit?", [{ label: "No", value: false }, { label: "Sí, la configuración es mía", value: true }]) : false;
       if (!go) {
         ui.info("No he hecho nada.");

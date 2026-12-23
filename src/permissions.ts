@@ -85,8 +85,10 @@ export function splitCommand(command: string): string[] {
 // ($(…), `…`), escribir en ficheros (> o --output) y retornos de carro que pueden disfrazarlo. Si no, «ls > ~/.zshrc»
 // pasaría por «ls*», o «echo x > fichero» por un «sí siempre» a echo
 export function alwaysAsk(command: string): boolean {
-  const writes = /[<>]\(|>/.test(command.replace(HARMLESS_REDIRECTS, " ")) || /--output\b|\r/.test(command);
-  if (writes || /\$\(|`/.test(command) || RISKY_GIT.test(command) || hasBareParentheses(command)) {
+  // Las opciones, también como le llegarán al programa: «--out""put» y «--out\put» son --output
+  const forms = [command, command.replace(/["'\\^\u2018-\u201f]/g, "")];
+  const writes = /[<>]\(|>/.test(command.replace(HARMLESS_REDIRECTS, " ")) || forms.some((form) => /--output\b|\r/.test(form));
+  if (writes || /\$\(|`/.test(command) || forms.some((form) => RISKY_GIT.test(form)) || hasBareParentheses(command)) {
     return true;
   }
   // Los que se aprueban solos (git status/diff/log/show, ls) no pueden mirar fuera del proyecto: «git diff /dev/null
@@ -128,7 +130,7 @@ function outsideQuotes(text: string, escapes: boolean): string {
 // Las palabras de un comando tal como le llegarán al programa, sin comillas, o null si lleva algo que la shell puede convertir
 // en otra cosa: variables, llaves, corchetes… Es una lista de lo que se deja pasar, no de lo que se prohíbe, porque «."."/x» o
 // «.{.,}/x» son «../x» y hay demasiadas formas de escribirlo
-function shellWords(text: string): string[] | null {
+export function shellWords(text: string): string[] | null {
   const words: string[] = [];
   let word = "";
   let started = false;
@@ -206,8 +208,9 @@ function reachesOutside(part: string): boolean {
 }
 
 // git que ejecuta programas o lee ficheros de fuera aunque parezca de solo lectura: «git difftool -x orden» ejecuta
-// la orden, y «git diff --no-index» lee cualquier fichero
-const RISKY_GIT = /\b(difftool|mergetool)\b|--(no-index|ext-diff|extcmd|textconv|exec|upload-pack|receive-pack)\b/;
+// la orden, «git diff --no-index» lee cualquier fichero, --remerge-diff y --diff-merges usan los programas de mezclar del
+// repositorio y --submodule entra en los submódulos, también en los que ya no están en el índice (git-risk.ts no los ve)
+const RISKY_GIT = /\b(difftool|mergetool)\b|--(no-index|ext-diff|extcmd|textconv|exec|upload-pack|receive-pack|remerge-diff|diff-merges)\b|--submodule(?!=short\b)/;
 // Rutas que salen del proyecto: absolutas, ~, .., la carpeta personal
 const OUTSIDE_PATH = /^(\/|~|\.\.([/\\]|$)|[a-z]:[/\\]|\\\\|\$home\b|\$\{home\}|%userprofile%|\$env:)/i;
 
@@ -437,25 +440,6 @@ export function gitCommandRisk(command: string, root?: string, workdir?: string)
   const words = clean.split(/[\s=:;&|<>(),]+/).filter((word) => word !== "");
   // La barra \ es un separador en Windows y un escape en bash: se mira de las dos formas
   return words.some((word) => [word, word.replace(/\\/g, "")].some((form) => gitInternalPath(form, root, { cwd: workdir, globs: true })));
-}
-
-// Un repositorio cuya configuración local hace que git ejecute programas (filtros clean/smudge, textconv, diff
-// externo, includes): ahí ni «git status» se aprueba solo. Git LFS se reconoce y no cuenta
-export function riskyGitConfig(root: string): boolean {
-  let gitDir = path.join(root, ".git");
-  try {
-    if (fs.statSync(gitDir).isFile()) {
-      const pointer = /gitdir:\s*(.+)/.exec(fs.readFileSync(gitDir, "utf8"));
-      if (!pointer) {
-        return false;
-      }
-      gitDir = path.resolve(root, pointer[1].trim());
-    }
-    const lines = fs.readFileSync(path.join(gitDir, "config"), "utf8").split(/\r?\n/);
-    return lines.some((line) => /^\s*\[\s*include(if)?\b/i.test(line) || (/^\s*(textconv|external|clean|smudge|process|fsmonitor)\s*=/i.test(line) && !/=\s*"?git-lfs\s/i.test(line)));
-  } catch {
-    return false;
-  }
 }
 
 export function evaluate(config: PermissionConfig, kind: Permission, subject: string): PermissionAction {

@@ -70,6 +70,21 @@ expect {
   timeout { falla "el espacio no desmarca" }
 }
 pausa 0.3
+# En un ordenador lento, la última letra y el espacio pueden llegar juntos: marca igual, no es parte del filtro
+send "\177"
+pausa 0.3
+send "m "
+expect {
+  "♥ a/m" {}
+  timeout { falla "el espacio pegado a una letra no marca" }
+}
+pausa 0.3
+send "\177m "
+expect {
+  "  a/m" {}
+  timeout { falla "el espacio pegado a una letra no desmarca" }
+}
+pausa 0.3
 send "\033"
 expect {
   "Favoritos: solo se usan estos" {}

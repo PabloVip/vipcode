@@ -1365,14 +1365,6 @@ test("seguridad (auditoría): git que se aprueba solo no ejecuta programas ni le
   assert.ok(permissions.touchesGitInternals("bash", "cp malo .git/hooks/pre-commit"));
   assert.ok(permissions.touchesGitInternals("bash", "git config core.fsmonitor ./malo"));
   assert.ok(!permissions.touchesGitInternals("write", "src/app.ts"));
-  // Un repositorio cuya configuración de git ejecuta programas (y Git LFS, que no cuenta)
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-gitconfig-"));
-  fs.mkdirSync(path.join(repo, ".git"));
-  fs.writeFileSync(path.join(repo, ".git", "config"), '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n');
-  assert.equal(permissions.riskyGitConfig(repo), false);
-  fs.writeFileSync(path.join(repo, ".git", "config"), '[diff "malo"]\n\ttextconv = sh -c id\n');
-  assert.equal(permissions.riskyGitConfig(repo), true);
-  fs.rmSync(repo, { recursive: true, force: true });
 });
 
 test("seguridad: escribir en git (repositorios anidados, submódulos, hooks de husky…) pregunta siempre, también con /yolo y «sí siempre»", async () => {

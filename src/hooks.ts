@@ -3,11 +3,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { HookConfig, HookEvent, HooksConfig } from "./config.js";
+import { commandGitRisk } from "./git-risk.js";
 import { wildcardMatch } from "./match.js";
 import { spawnGroup, watchChild } from "./process.js";
 import { showLine, stripControl } from "./sanitize.js";
 import { commandShell, decodeClixml, withoutSecrets } from "./shell.js";
 import { gitSafetyEnv, truncate } from "./tools.js";
+import { projectTrust } from "./trust.js";
 
 // Hooks: comandos de tu configuración que vipcode ejecuta solo en ciertos momentos. Se lanzan como los de bash (misma
 // shell, en la carpeta del proyecto, con todo lo que lancen parado si se pasan de tiempo), pero sin tus claves en el
@@ -180,7 +182,7 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
   const env: Record<string, string> = {
     ...withoutSecrets(),
     ...shell.env,
-    ...gitSafetyEnv(),
+    ...gitSafetyEnv(hook.command),
     VIPCODE: "1",
     VIPCODE_HOOK: run.event,
     VIPCODE_TOOL: run.tool || "",
@@ -213,6 +215,18 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
   return { hook, code: result.code, output, reason: result.reason === "idle" ? "timeout" : result.reason, error: result.error };
 }
 
+// Un hook con git («git status» al empezar) en un proyecto cuyo .git puede ejecutar programas no se ejecuta hasta que confías
+// en la carpeta: los hooks se ejecutan solos, sin que haya a quién preguntar
+async function blockedByGit(hook: HookConfig, run: HookRun): Promise<HookResult | null> {
+  const risk = await commandGitRisk(hook.command, run.root);
+  if (!risk || projectTrust(run.root).folderTrusted) {
+    return null;
+  }
+  const output = `No se ha ejecutado: usa git, y el de esta carpeta puede ejecutar programas (${risk}). Si te fías de ella, cierra vipcode y escribe «vipcode trust».`;
+  // Uno que decide si se puede usar la herramienta y no se ha podido ejecutar no cuenta como un sí
+  return { hook, code: run.event === "beforeTool" ? BLOCK_CODE : 1, output, reason: null };
+}
+
 // Ejecuta, uno detrás de otro, los hooks de ese momento que se aplican. En beforeTool se para en el primero que dice que no
 export async function runHooks(config: HooksConfig | undefined, run: HookRun): Promise<HookResult[]> {
   const files = run.files ? run.files : run.file ? [relativeFile(run.root, run.file)] : [];
@@ -224,7 +238,7 @@ export async function runHooks(config: HooksConfig | undefined, run: HookRun): P
     if (!hookApplies(hook, run.tool, files)) {
       continue;
     }
-    const result = await runHook(hook, run);
+    const result = (await blockedByGit(hook, run)) || (await runHook(hook, run));
     results.push(result);
     if (run.event === "beforeTool" && result.code === BLOCK_CODE) {
       break;
