@@ -988,6 +988,8 @@ export async function runTask(task, extra = {}, model = null, dist = DIST) {
       stopped: stats.stopped || 0,
       announced: stats.announced || 0,
       unchecked: stats.unchecked || 0,
+      // Cuántas veces ha usado cada herramienta: una nueva que nadie usa no sirve de nada
+      tools: { ...stats.tools },
       toolErrors: Object.values(stats.toolErrors || {}).reduce((sum, count) => sum + count, 0),
       tokens: usage.prompt + usage.completion,
       seconds: Math.round((Date.now() - started) / 1000),
