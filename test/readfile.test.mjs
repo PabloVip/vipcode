@@ -1,0 +1,76 @@
+// Copyright (C) 2026 Pablo Vicente Juan
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-readfile-"));
+process.env.VIPCODE_HOME = path.join(HOME, ".vipcode");
+process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
+
+const { readRegular } = await import("../dist/readfile.js");
+const { scanFiles } = await import("../dist/filelist.js");
+const windows = process.platform === "win32" && "en Windows no hay tuberías con nombre, y los enlaces piden permisos";
+const project = (name) => fs.mkdtempSync(path.join(HOME, `${name}-`));
+
+// Aquí no se usa nunca /dev/zero: si la protección fallara, la prueba agotaría la memoria del ordenador. /dev/null es un
+// dispositivo igual, pero vacío, y una tubería sin nadie al otro lado deja esperando a quien la abra
+test("ficheros del proyecto: solo se lee lo que es un fichero normal", { skip: windows }, () => {
+  const root = project("normal");
+  const file = path.join(root, "a.txt");
+  fs.writeFileSync(file, "hola");
+  fs.symlinkSync(file, path.join(root, "enlace"));
+  fs.symlinkSync("/dev/null", path.join(root, "dispositivo"));
+  assert.equal(readRegular(file), "hola");
+  assert.equal(readRegular(file, 4), "hola");
+  assert.equal(readRegular(file, 3), null);
+  assert.equal(readRegular(path.join(root, "enlace")), "hola");
+  assert.equal(readRegular(path.join(root, "enlace"), 100, false), null);
+  assert.equal(readRegular(path.join(root, "dispositivo")), null);
+  assert.equal(readRegular(root), null);
+  assert.equal(readRegular(path.join(root, "no-existe")), null);
+});
+
+test("ficheros del proyecto: un .gitignore que es un enlace no se lee", { skip: windows }, async () => {
+  const rules = path.join(HOME, "reglas");
+  fs.writeFileSync(rules, "generado/\n");
+  // Las mismas reglas en un fichero normal sí cuentan
+  for (const link of [true, false]) {
+    const root = project("gitignore");
+    fs.mkdirSync(path.join(root, "generado"));
+    fs.writeFileSync(path.join(root, "generado", "a.txt"), "x");
+    if (link) {
+      fs.symlinkSync(rules, path.join(root, ".gitignore"));
+    } else {
+      fs.copyFileSync(rules, path.join(root, ".gitignore"));
+    }
+    const { files } = await scanFiles(root);
+    assert.equal(files.includes("generado/a.txt"), link, files.join(" "));
+  }
+});
+
+// Leer una tubería para el hilo entero, así que cada cosa va en su proceso, con un tiempo máximo
+const dist = (name) => JSON.stringify(pathToFileURL(path.resolve("dist", name)).href);
+const cases = {
+  "el .gitignore": { pipe: ".gitignore", code: (root) => `await (await import(${dist("filelist.js")})).scanFiles(${root})` },
+  "un comando .md": { pipe: "ordenes/a.md", code: (root) => `(await import(${dist("frontmatter.js")})).readMarkdownDir([${root} + "/ordenes"], ${root})` },
+  "la configuración de git": { pipe: "sub/.git/config", code: (root) => `(await import(${dist("permissions.js")})).gitInternalPath("sub/a.txt", ${root})` },
+  "un fichero que pide el modelo": {
+    pipe: "a.txt",
+    code: (root) => `await (await import(${dist("tools.js")})).CORE_TOOLS.find((tool) => tool.name === "read_file").run({ path: "a.txt" }, { root: ${root}, ask: async () => ({ allow: true }), readFiles: new Map() })`,
+  },
+};
+for (const [name, { pipe, code }] of Object.entries(cases)) {
+  test(`ficheros del proyecto: una tubería en lugar de ${name} no deja vipcode colgado`, { skip: windows }, () => {
+    const root = project("tuberia");
+    fs.mkdirSync(path.dirname(path.join(root, pipe)), { recursive: true });
+    execFileSync("mkfifo", [path.join(root, pipe)]);
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", `${code(JSON.stringify(root))}; console.log("sigue");`], { encoding: "utf8", timeout: 10000, killSignal: "SIGKILL" });
+    assert.match(run.stdout, /sigue/, run.stderr || "se ha quedado esperando");
+  });
+}

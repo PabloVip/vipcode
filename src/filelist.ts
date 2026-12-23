@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readRegular } from "./readfile.js";
 
 // Lista de ficheros para autocompletar @rutas. Si abres vipcode en una carpeta enorme (tu carpeta personal, la raíz del
 // disco), recorrerla entera de golpe dejaba la pantalla colgada. Ahora se recorre en segundo plano, primero lo de arriba
@@ -102,12 +103,8 @@ function notify() {
 function gitignoredNames(root: string): { anywhere: Set<string>; atRoot: Set<string> } {
   const anywhere = new Set<string>();
   const atRoot = new Set<string>();
-  let text = "";
-  try {
-    text = fs.readFileSync(path.join(root, ".gitignore"), "utf8");
-  } catch {
-    return { anywhere, atRoot };
-  }
+  // git tampoco hace caso a un .gitignore que es un enlace
+  const text = readRegular(path.join(root, ".gitignore"), 1024 * 1024, false) || "";
   for (const raw of text.split(/\r?\n/).slice(0, 1000)) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#") || line.startsWith("!") || /[*?[\]\\]/.test(line)) {
