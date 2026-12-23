@@ -8,6 +8,7 @@ import { bwrapPlan, findBwrap } from "./bubblewrap.js";
 import { msg, t } from "./i18n.js";
 import { realPath } from "./permissions.js";
 import { type SandboxSettings, sandboxSettings } from "./sandbox-config.js";
+import { type Scene, type SetAside, asideText, checkIsolated, emptyScene, startWatch } from "./sandbox-guard.js";
 import { type SandboxPolicy, sandboxCacheDir, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
 import { SANDBOX_EXEC, seatbeltArgs } from "./seatbelt.js";
 import type { Shell } from "./shell.js";
@@ -30,9 +31,8 @@ interface Launch {
 interface Wrapped extends Launch {
   // Sus temporales, que se borran al terminar
   tmp: string;
-  // Carpetas que hay que crear antes y quitar al terminar, y lo que no debería aparecer (solo en Linux)
+  // Carpetas que hay que crear antes y quitar al terminar (solo en Linux)
   placeholders: string[];
-  watch: string[];
 }
 
 const PROBE_MS = 15000;
@@ -74,15 +74,15 @@ function removeAway(dir: string, remove: (away: string) => void) {
 
 let usernsFlag: boolean | null = null;
 
-function wrap(policy: SandboxPolicy, command: { file: string; args: string[] }, cwd: string, env: Env): Wrapped {
+function wrap(policy: SandboxPolicy, command: { file: string; args: string[] }, cwd: string, env: Env, scene: Scene): Wrapped {
   if (process.platform === "darwin") {
-    return { file: SANDBOX_EXEC, args: [...seatbeltArgs(policy), command.file, ...command.args], env: sandboxEnv(env, policy, policy.tmp), tmp: policy.tmp, placeholders: [], watch: [] };
+    return { file: SANDBOX_EXEC, args: [...seatbeltArgs(policy), command.file, ...command.args], env: sandboxEnv(env, policy, policy.tmp), tmp: policy.tmp, placeholders: [] };
   }
   const bwrap = findBwrap(policy.root)!;
   // Sin espacios de nombres dentro de este: solo lo saben hacer las versiones nuevas (0.8 o más)
   usernsFlag ??= String(spawnSync(bwrap, ["--help"], { encoding: "utf8", timeout: PROBE_MS }).stdout).includes("--disable-userns");
-  const plan = bwrapPlan(policy, realPath(cwd), { empty: sessionDirs().empty, disableUserns: usernsFlag });
-  return { file: bwrap, args: [...plan.args, command.file, ...command.args], env: sandboxEnv(env, policy, "/tmp"), tmp: policy.tmp, placeholders: plan.placeholders, watch: plan.watch };
+  const plan = bwrapPlan(policy, realPath(cwd), { empty: sessionDirs().empty, disableUserns: usernsFlag, scene });
+  return { file: bwrap, args: [...plan.args, command.file, ...command.args], env: sandboxEnv(env, policy, "/tmp"), tmp: policy.tmp, placeholders: plan.placeholders };
 }
 
 // Las carpetas vacías que se ponen para protegerlas se comparten entre los comandos que haya a la vez: quitar una deshace la
@@ -98,8 +98,7 @@ function enter(wrapped: Wrapped) {
   }
 }
 
-// Devuelve lo que ha aparecido y no debería (ya quitado)
-function leave(wrapped: Wrapped): string[] {
+function leave() {
   active--;
   if (active === 0) {
     for (const dir of pending) {
@@ -112,11 +111,6 @@ function leave(wrapped: Wrapped): string[] {
     }
     pending.clear();
   }
-  const found = wrapped.watch.filter((file) => fs.existsSync(file));
-  for (const file of found) {
-    fs.rmSync(file, { recursive: true, force: true });
-  }
-  return found;
 }
 
 const APPARMOR = msg("En Ubuntu 24.04: sudo apt install apparmor-profiles && sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict");
@@ -150,12 +144,12 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
   if (process.platform === "darwin" && !fs.existsSync(SANDBOX_EXEC)) {
     return { problem: t("este macOS no tiene sandbox-exec"), fix: "" };
   }
-  const wrapped = wrap(policy, { file: fs.existsSync("/usr/bin/true") ? "/usr/bin/true" : "/bin/true", args: [] }, policy.root, { PATH: process.env.PATH });
+  const wrapped = wrap(policy, { file: fs.existsSync("/usr/bin/true") ? "/usr/bin/true" : "/bin/true", args: [] }, policy.root, { PATH: process.env.PATH }, emptyScene());
   const key = JSON.stringify([wrapped.file, wrapped.args]);
   if (!probes.has(key)) {
     enter(wrapped);
     const result = spawnSync(wrapped.file, wrapped.args, { env: wrapped.env, encoding: "utf8", timeout: PROBE_MS });
-    leave(wrapped);
+    leave();
     probes.set(key, result.status === 0 ? null : (result.error?.message || result.stderr || t`código ${result.status}`).trim().split("\n").slice(-1)[0].slice(0, 200));
   }
   const failure = probes.get(key);
@@ -214,13 +208,17 @@ const PLAIN: Isolation = {
   title: "",
   label: "",
   rejected: "",
-  launch: (shell, command, _cwd, env) => ({ file: shell.file, args: shell.args(command), env }),
+  launch: (shell, command, _cwd, env) => {
+    checkIsolated();
+    return { file: shell.file, args: shell.args(command), env };
+  },
   started: () => {},
   note: () => "",
 };
 
-// Cómo se ejecuta un comando del agente. «outside»: lo ha pedido fuera del aislamiento, y eso lo decides siempre tú
-export function isolate(config: unknown, root: string, outside: boolean): Isolation {
+// Cómo se ejecuta un comando del agente. «outside»: lo ha pedido fuera del aislamiento, y eso lo decides siempre tú. «notice»
+// es para contarte a ti lo que se haya apartado
+export function isolate(config: unknown, root: string, outside: boolean, notice?: (text: string) => void): Isolation {
   const settings = sandboxSettings(config);
   if (!settings.enabled) {
     return PLAIN;
@@ -235,14 +233,22 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
   }
   const { policy } = ready;
   let wrapped: Wrapped | null = null;
-  let appeared: string[] = [];
+  let watch: ReturnType<typeof startWatch> | null = null;
+  let found: SetAside[] = [];
   return {
     ...PLAIN,
     label: t("(aislado) "),
     launch(shell, command, cwd, env) {
-      wrapped = wrap({ ...policy, tmp: newTmp() }, { file: shell.file, args: quietShell(shell, command) }, cwd, env);
-      enter(wrapped);
-      return wrapped;
+      watch = startWatch(policy, notice);
+      try {
+        const { scene } = watch;
+        wrapped = wrap({ ...policy, tmp: newTmp(), locked: [...new Set([...policy.locked, ...scene.locked])] }, { file: shell.file, args: quietShell(shell, command) }, cwd, env, scene);
+        enter(wrapped);
+        return wrapped;
+      } catch (err) {
+        watch.end();
+        throw err;
+      }
     },
     started(child) {
       const current = wrapped!;
@@ -250,7 +256,8 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
       const done = () => {
         if (!left) {
           left = true;
-          appeared = leave(current);
+          found = watch!.end();
+          leave();
           removeAway(current.tmp, (away) => fs.rm(away, { recursive: true, force: true }, () => {}));
         }
       };
@@ -261,8 +268,8 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
       // Avisos de programas que siguen igual: el «git» de macOS, que no puede guardar una caché suya, y pnpm sin tu .npmrc
       const output = text.replace(/^.*(xcrun_db|\bWARN\b).*$/gm, "");
       const notes: string[] = [];
-      if (appeared.length > 0) {
-        notes.push(t`[Aislamiento] El comando ha creado ${appeared.map((file) => path.relative(policy.root, file)).join(t(" y "))}, con lo que git ejecutaría programas: se ha borrado.`);
+      if (found.length > 0) {
+        notes.push(asideText(found, policy.root));
       }
       if (code === 0 ? DENIED_LINE.test(output) : DENIED.test(output) || (settings.network !== true && DENIED_NETWORK.test(output))) {
         notes.push(

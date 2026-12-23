@@ -8,6 +8,7 @@ import path from "node:path";
 import { debugLog } from "./debug.js";
 import { t } from "./i18n.js";
 import { SNAPSHOTS_DIR } from "./paths.js";
+import { checkIsolated } from "./sandbox-guard.js";
 import { findProgram } from "./shell.js";
 
 // Carpetas que no se guardan en las instantáneas (además de lo que diga el .gitignore del proyecto)
@@ -52,6 +53,7 @@ export class Snapshots {
   }
 
   private git(args: string[], timeoutMs = 30000, input?: string): Promise<GitResult> {
+    checkIsolated();
     return new Promise((resolve) => {
       const child = execFile(
         findProgram("git") || "git",

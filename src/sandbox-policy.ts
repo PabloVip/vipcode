@@ -24,6 +24,10 @@ export interface SandboxPolicy {
   locked: string[];
   // Las carpetas internas de git en las que se puede escribir (para git commit)
   gitDirs: string[];
+  // Las de tus ficheros (el proyecto y lo que digas en «write»), donde se busca lo que git o vipcode ejecutarían después
+  open: string[];
+  // La carpeta del repositorio del proyecto, que puede ser una de más arriba («» si no hay)
+  repo: string;
   // Carpeta de temporales de este comando
   tmp: string;
   // Caché de npm, pip, cargo… de los comandos aislados
@@ -139,15 +143,21 @@ export function gitDirsOf(root: string): { repo: string; entry: string; dirs: st
     } catch {
       // aquí no hay
     }
-    if (stat?.isDirectory()) {
+    // Sin HEAD no es un repositorio: git sigue buscando más arriba
+    if (stat?.isDirectory() && fs.existsSync(path.join(entry, "HEAD"))) {
       return { repo: dir, entry, dirs: [entry] };
+    }
+    // Un enlace, solo si no sale del propio repositorio
+    if (stat?.isSymbolicLink()) {
+      const target = realPath(entry);
+      return isInside(target, dir) && fs.existsSync(path.join(target, "HEAD")) ? { repo: dir, entry, dirs: [target] } : null;
     }
     if (stat?.isFile()) {
       const pointer = /^gitdir:\s*(.+)$/m.exec(read(entry));
       const gitDir = pointer ? realPath(path.resolve(dir, pointer[1].trim())) : "";
       return { repo: dir, entry, dirs: gitDir ? linkedDirs(dir, entry, gitDir) : [] };
     }
-    if (stat || path.dirname(dir) === dir) {
+    if ((stat && !stat.isDirectory()) || path.dirname(dir) === dir) {
       return null;
     }
   }
@@ -184,7 +194,8 @@ export function sandboxPolicy(settings: SandboxSettings, projectRoot: string, tm
   const git = gitDirsOf(root);
   const gitDirs = git?.dirs ?? [];
   const cache = realPath(sandboxCacheDir(home));
-  const extra = settings.write.map((entry) => realPath(expand(entry, root)));
+  // Solo si existen: en el sitio de una que no existe, un comando podría crear un enlace a cualquier otra
+  const extra = settings.write.map((entry) => realPath(expand(entry, root))).filter((dir) => fs.existsSync(dir));
   const secrets = [...SECRETS, ...(process.platform === "darwin" ? SECRETS_MAC : SECRETS_LINUX)].map((name) => path.join(home, name));
   const variables = SECRET_VARS.flatMap((name) => (process.env[name] || "").split(path.delimiter)).filter((value) => path.isAbsolute(value));
   if (process.env.ZDOTDIR && path.isAbsolute(process.env.ZDOTDIR)) {
@@ -203,12 +214,13 @@ export function sandboxPolicy(settings: SandboxSettings, projectRoot: string, tm
   return {
     root,
     network: settings.network,
-    // Las de fuera, solo si existen: en el sitio de una que no existe, un comando podría crear un enlace a cualquier otra. El
-    // almacén de pnpm no está: sus ficheros son los mismos que usan tus otros proyectos, y los ejecutan sin aislar
-    writable: unique([root, ...gitDirs, cache, ...extra.filter((dir) => fs.existsSync(dir))]),
+    // El almacén de pnpm no está: sus ficheros son los mismos que usan tus otros proyectos, y los ejecutan sin aislar
+    writable: unique([root, ...gitDirs, cache, ...extra]),
     hidden: unique([...hidden, ...data]),
     locked: unique(locked),
     gitDirs,
+    open: unique([root, ...extra]),
+    repo: git?.repo ?? "",
     tmp,
     cache,
   };

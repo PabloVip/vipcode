@@ -42,6 +42,7 @@ const { gitDirsOf, sandboxPolicy } = await import("../dist/sandbox-policy.js");
 const { prepareSandbox, sandboxStatus, sandboxedTools } = await import("../dist/sandbox.js");
 const { seatbeltArgs } = await import("../dist/seatbelt.js");
 const { bwrapPlan } = await import("../dist/bubblewrap.js");
+const { scanScene } = await import("../dist/sandbox-guard.js");
 const permissions = await import("../dist/permissions.js");
 const { stopAllProcesses } = await import("../dist/process.js");
 const { App } = await import("../dist/app.js");
@@ -189,7 +190,8 @@ test("Linux: disco de solo lectura, /run y /tmp tapados, red aparte y lo protegi
   const root = repo();
   git(root, "init", "-q", "dentro");
   const policy = sandboxPolicy(sandboxSettings({ network: false, hide: ["a.txt"] }), root, path.join(BASE, "t"));
-  const { args, placeholders } = bwrapPlan(policy, root, { empty: "/vacio", disableUserns: true });
+  const plan = (one, cwd, disableUserns = false) => bwrapPlan(one, cwd, { empty: "/vacio", disableUserns, scene: scanScene(one) });
+  const { args, placeholders } = plan(policy, root, true);
   const at = (...words) => {
     const index = args.findIndex((_, i) => words.every((word, n) => args[i + n] === word));
     assert.ok(index >= 0, `falta ${words.join(" ")}`);
@@ -206,10 +208,15 @@ test("Linux: disco de solo lectura, /run y /tmp tapados, red aparte y lo protegi
   assert.ok(at("--ro-bind", "/vacio", path.join(HOME, ".npmrc")) > writable);
   assert.ok(at("--ro-bind", "/vacio", path.join(root, "a.txt")) > writable);
   assert.deepEqual(placeholders, []);
-  assert.ok(!bwrapPlan(sandboxPolicy(sandboxSettings(true), root, path.join(BASE, "t")), root, { empty: "/vacio", disableUserns: false }).args.includes("--unshare-net"));
+  assert.ok(!plan(sandboxPolicy(sandboxSettings(true), root, path.join(BASE, "t")), root).args.includes("--unshare-net"));
   // Sin repositorio: se pone un .git vacío para que no se pueda crear otro, y se quita después
   const plain = project();
-  assert.deepEqual(bwrapPlan(sandboxPolicy(sandboxSettings(true), plain, path.join(BASE, "t")), plain, { empty: "/vacio", disableUserns: false }).placeholders, [path.join(plain, ".git")]);
+  assert.deepEqual(plan(sandboxPolicy(sandboxSettings(true), plain, path.join(BASE, "t")), plain).placeholders, [path.join(plain, ".git")]);
+  // Si ya lo ha puesto otro comando que sigue en marcha, no se toma por un repositorio en el que se puede escribir
+  fs.mkdirSync(path.join(plain, ".git"));
+  const second = plan(sandboxPolicy(sandboxSettings(true), plain, path.join(BASE, "t")), plain);
+  assert.deepEqual(second.placeholders, []);
+  assert.ok(second.args.join("\n").includes(`--ro-bind\n${path.join(plain, ".git")}\n`));
 });
 
 test("un fichero .git que apunta a otro repositorio tuyo no da permiso para escribir en él; un worktree y un submódulo de verdad, sí", { skip: process.platform === "win32" }, () => {
@@ -228,6 +235,12 @@ test("un fichero .git que apunta a otro repositorio tuyo no da permiso para escr
   const linked = project();
   fs.symlinkSync(path.join(other, ".git"), path.join(linked, ".git"));
   assert.equal(gitDirsOf(linked), null);
+  // Si el enlace no sale del repositorio, sí
+  fs.unlinkSync(path.join(linked, ".git"));
+  git(linked, "init", "-q");
+  fs.renameSync(path.join(linked, ".git"), path.join(linked, "datos-git"));
+  fs.symlinkSync("datos-git", path.join(linked, ".git"));
+  assert.deepEqual(gitDirsOf(linked).dirs, [path.join(linked, "datos-git")]);
 
   const worktree = path.join(BASE, "worktree-real");
   git(other, "worktree", "add", "-q", worktree);
@@ -468,7 +481,7 @@ real("git status, add, commit, ramas y stash funcionan; la configuración y los 
     assert.equal(read(path.join(root, ".git", "config")), config, command);
     assert.equal(read(path.join(root, ".git", "hooks", "pre-commit")), null, command);
   }
-  // commondir le diría a git que use otra configuración: en Linux no se puede impedir, se borra al terminar
+  // commondir le diría a git que use otra configuración: en Linux no se puede impedir, se aparta al terminar
   await bash(root, true, "mkdir -p otra && echo ../otra > .git/commondir");
   assert.equal(read(path.join(root, ".git", "commondir")), null);
   assert.match(git(root, "status", "--short"), /otra|^$|c$/m);

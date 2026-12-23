@@ -82,7 +82,10 @@ export function seatbeltArgs(policy: SandboxPolicy): string[] {
     return `(param "P${params.length / 2 - 1}")`;
   };
   const each = (filter: string, files: string[]) => files.map((file) => `  (${filter} ${param(file)})`).join("\n");
-  const root = param(policy.root);
+  const open = policy.open.map(param);
+  // En ningún sitio donde se escriba: se prepararía un repositorio en los temporales o en la caché y se traería entero al
+  // proyecto, que al mover una carpeta el sistema no mira lo que lleva dentro
+  const everywhere = [...policy.writable, policy.tmp].map(param);
   const git = LOCKED_GIT_NAMES.map(anyCase).join("|");
   // Los repositorios de los submódulos y las fichas de los worktrees, que están dentro de la carpeta de git: ni su configuración ni
   // mover sus carpetas (se pondrían otras en su lugar)
@@ -99,9 +102,9 @@ export function seatbeltArgs(policy: SandboxPolicy): string[] {
     // Lo que git ejecuta: los hooks y la configuración de cualquier repositorio del proyecto, los de sus submódulos y worktrees, y
     // el propio .git, que no se puede crear, mover ni cambiar por otro
     `\n; Lo que se ejecutaría después sin aislar\n(deny file-write*\n${each("subpath", policy.locked)}
-  (require-all (subpath ${root}) (regex #"/${anyCase(".git")}(/(${git})(/|$)|$)"))
-  (require-all (subpath ${root}) (require-not (regex #"/node_modules/")) (regex #"/(${LOCKED_NAMES.map(anyCase).join("|")})(/|$)")))`,
-    nested(root, `/${anyCase(".git")}`),
+${everywhere.map((dir) => `  (require-all (subpath ${dir}) (regex #"/${anyCase(".git")}(/(${git})(/|$)|$)"))`).join("\n")}
+${open.map((dir) => `  (require-all (subpath ${dir}) (require-not (regex #"/node_modules/")) (regex #"/(${LOCKED_NAMES.map(anyCase).join("|")})(/|$)"))`).join("\n")})`,
+    ...open.map((dir) => nested(dir, `/${anyCase(".git")}`)),
     ...policy.gitDirs.map((dir) => nested(param(dir), "")),
     // Los secretos: ni leerlos ni cambiarlos. Que existen y cuánto ocupan sí se ve (si no, fallaría hasta «ls -la ~»)
     `\n; Secretos\n(deny file-read* file-write*\n${each("subpath", policy.hidden)})\n(allow file-read-metadata)`,

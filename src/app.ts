@@ -30,6 +30,7 @@ import { commandShell, decodeClixml, findProgram } from "./shell.js";
 import { type TutorialCard, type TutorialEvent, tutorialCard, tutorialDone } from "./tutorial.js";
 import { resolvePath, truncate } from "./tools-base.js";
 import { sandboxStatus } from "./sandbox.js";
+import { checkIsolated } from "./sandbox-guard.js";
 import { showLine } from "./sanitize.js";
 import { type ProjectTrust, projectTrust } from "./trust.js";
 import { joinList } from "./trustinfo.js";
@@ -341,6 +342,7 @@ export class App {
       const found = commandShell();
       shell = { file: found.file, args: found.args(command), env: found.env };
     }
+    checkIsolated();
     // En su propio grupo de procesos: al pararlo (Esc o si se pasa de tiempo) se para también todo lo que haya lanzado,
     // por ejemplo el servidor de un «!npm run dev»
     const child = spawnGroup(shell.file, shell.args, {

@@ -475,6 +475,7 @@ export class Agent {
       ask: (request) => this.deps.ask(request, agent),
       // Lo ya leído no se vuelve a preguntar; a un subagente que no puede leer claves tampoco le valen las que dejaste leer a otro
       readTimes: depth > 0 && agent.permission?.secrets === "deny" ? new Map() : this.readTimes,
+      notice: (text) => this.events.onNotice?.(text),
     };
     if (lsp && lsp.enabled()) {
       ctx.diagnostics = (file, all) => lsp.report(file, all);
