@@ -240,6 +240,9 @@ function showSymbols(symbols: CodeSymbol[], withLines: boolean): string {
     .join(" ");
 }
 
+// Los objetos y tipos internos solo salen al pedir su fichero
+const inMap = (symbol: CodeSymbol) => symbol.rank < 4;
+
 interface Pick {
   file: MapFile;
   chosen: CodeSymbol[];
@@ -259,6 +262,7 @@ function choose(files: MapFile[], maxChars: number): Pick[] {
     items.push({ file, symbol: null, value: file.score * 1.2, cost: path.posix.basename(file.path).length + 8 });
     // Dentro del fichero, primero lo público y lo que más usan los demás
     const order = file.info.symbols
+      .filter(inMap)
       .map((symbol) => ({ symbol, order: symbol.rank - 0.7 * Math.log2(1 + (used.get(symbol.name) || 0)) }))
       .sort((a, b) => a.order - b.order || a.symbol.line - b.symbol.line);
     order.slice(0, 40).forEach(({ symbol }, i) => {
@@ -304,7 +308,7 @@ function render(picks: Pick[]): string[] {
     for (const { file, chosen } of list) {
       const long = file.info.lines > LONG_FILE;
       chosen.sort((a, b) => a.line - b.line);
-      const more = file.info.symbols.length - chosen.length;
+      const more = file.info.symbols.filter(inMap).length - chosen.length;
       const symbols = showSymbols(chosen, long);
       lines.push(` ${path.posix.basename(file.path)}${long ? ` (${file.info.lines})` : ""}${symbols ? `: ${symbols}` : ""}${symbols && more > 0 ? ` +${more}` : ""}`);
     }

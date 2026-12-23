@@ -11,7 +11,8 @@
 export interface CodeSymbol {
   name: string;
   line: number;
-  // Cuánto interesa: 0 funciones y clases públicas, 1 métodos y constantes públicas, 2 tipos, 3 lo interno
+  // Cuánto interesa: 0 funciones y clases públicas, 1 métodos y constantes públicas, 2 tipos, 3 lo interno y 4 los objetos
+  // y tipos internos, que solo salen al pedir ese fichero
   rank: number;
   // La clase (o el tipo) a la que pertenece un método
   parent?: string;
@@ -418,9 +419,9 @@ function readJs(lines: Line[], out: Collector, markup: boolean) {
       const callable = value.includes("=>") || /=\s*(async\s+)?(function|class)\b/.test(value);
       if (callable || isExported) {
         out.add(name, line.number, isExported ? (callable ? 0 : 1) : 3);
-      } else if (!/^\s*(=\s*(\d|["'`]|true\b|false\b|null\b)|;|$)/.test(value) && !requires) {
-        // Un objeto o una llamada: solo cuenta si después se exporta
-        out.add(name, line.number, 4);
+      } else if (!requires) {
+        // Un valor suelto solo cuenta si después se exporta; uno de varias líneas es algo más (la definición de una herramienta…)
+        out.add(name, line.number, /[{[(]$/.test(value) ? 4 : 5);
       }
     } else {
       out.add(name, line.number, isExported ? 2 : 4);
@@ -768,16 +769,16 @@ export function readSymbols(file: string, text: string): CodeFile {
     readClasses(lines, out, language);
   }
 
-  // Lo que se exporta aparte sube a público, y lo que solo contaba si se exportaba se quita. Los nombres repetidos (las
+  // Lo que se exporta aparte sube a público, y lo que solo contaba si se exportaba (5) se quita. Los nombres repetidos (las
   // versiones de una función con distintos parámetros), una vez
   const seen = new Set<string>();
   const symbols: CodeSymbol[] = [];
   for (const symbol of out.symbols) {
     const key = `${symbol.parent || ""}.${symbol.name}`;
     if (!symbol.parent && out.exported.has(symbol.name)) {
-      symbol.rank = Math.min(symbol.rank, symbol.rank === 4 ? 1 : 0);
+      symbol.rank = symbol.rank >= 4 ? 1 : 0;
     }
-    if (symbol.rank < 4 && !seen.has(key)) {
+    if (symbol.rank < 5 && !seen.has(key)) {
       seen.add(key);
       symbols.push(symbol);
     }
