@@ -216,8 +216,8 @@ test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, f
   const run = (name) => `touch "${mark}-${name}"; cat`;
   const pwned = () => fs.readdirSync(ws.dir).filter((name) => name.startsWith("PWNED"));
   // Filtros, uno con «=» en el nombre (con -c, la opción se cortaría por ahí) y otro que se hace pasar por Git LFS
-  write(ws, ".gitattributes", "*.uno filter=uno\n*.dos filter=a=b.c\n*.tres filter=lfs\n");
-  for (const name of ["a.uno", "a.dos", "a.tres"]) {
+  write(ws, ".gitattributes", "*.uno filter=uno\n*.dos filter=a=b.c\n*.tres filter=lfs\n*.conv diff=conv\n");
+  for (const name of ["a.uno", "a.dos", "a.tres", "a.conv"]) {
     write(ws, name, "antes\n");
   }
   // Un submódulo con su propio filtro
@@ -238,7 +238,7 @@ test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, f
     ["filter.uno.required", "true"],
     ["filter.a=b.c.process", run("process")],
     ["filter.lfs.clean", `git-lfs clean -- %f; ${run("lfs")}`],
-    ["diff.uno.textconv", run("textconv")],
+    ["diff.conv.textconv", run("textconv")],
     ["diff.external", run("externo")],
   ]) {
     git(ws.proj, "config", key, value);
@@ -246,7 +246,7 @@ test("/review no ejecuta nada de lo que traiga el repositorio: filtros, hooks, f
   git(sub, "config", "filter.sub.clean", run("submodulo"));
   fs.writeFileSync(path.join(ws.proj, ".git", "hooks", "post-index-change"), `#!/bin/sh\n${run("hook")}\n`, { mode: 0o755 });
   const later = new Date(Date.now() + 5000);
-  for (const name of ["a.uno", "a.dos", "a.tres", "src/total.js", "sub/s.txt"]) {
+  for (const name of ["a.uno", "a.dos", "a.tres", "a.conv", "src/total.js", "sub/s.txt"]) {
     write(ws, name, "despues\n");
     fs.utimesSync(path.join(ws.proj, name), later, later);
   }
