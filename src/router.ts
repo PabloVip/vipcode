@@ -16,6 +16,7 @@ import { debugLog } from "./debug.js";
 import { quotaFor } from "./limits.js";
 import { wildcardMatch } from "./match.js";
 import { STATE_PATH, writeFileAtomic } from "./paths.js";
+import { faultPause, limitName, limitPause, MAX_PAUSE_MS, parseDuration, retryFromHeaders, retryFromMessage, waitText, whenText } from "./pauses.js";
 import type { Ranking } from "./ranking.js";
 import { retiredModels } from "./remote-catalog.js";
 import { couldBeTextCall, parseTextCalls } from "./textcalls.js";
@@ -180,6 +181,9 @@ const IDLE_MS = 120000;
 const SPEED_TTL_MS = 6 * 60 * 60 * 1000;
 // Un modelo que se ha atascado va detrás de los demás unas horas (luego se le da otra oportunidad)
 const STUCK_TTL_MS = 3 * 60 * 60 * 1000;
+// Lo que se recuerda que un modelo falla una y otra vez, y que un proveedor dice que tarda mucho en volver
+const FAULT_TTL_MS = 6 * 60 * 60 * 1000;
+const LONG_LIMIT_TTL_MS = 2 * DAY_MS;
 // Lo que se deja para el trabajo principal: los resúmenes se saltan la mitad mejor de los modelos libres y los
 // subagentes, la cuarta parte (si no queda otro, también los usan)
 const RESERVED_SHARE: Record<WorkKind, number> = { main: 0, subagent: 0.25, summary: 0.5 };
@@ -196,6 +200,11 @@ export function firstResponseMs(base: number, tokens: number): number {
 
 function duration(ms: number): string {
   return ms < 60000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60000)} min`;
+}
+
+// Qué se dice de una pausa, si lo que dice el proveedor que tarda es más de lo que se le va a dejar
+function pauseText(says: number, pause: number): string {
+  return pause < says ? `dice que vuelve en ${waitText(says)}; lo vuelvo a probar en ${waitText(pause)}` : `pausa ${waitText(pause)}`;
 }
 
 // Estimación rápida de tokens (unos 3,6 caracteres por token; cada imagen cuenta como ~1.200)
@@ -286,59 +295,6 @@ function isAbort(err: unknown, signal?: AbortSignal): boolean {
   return name === "AbortError" || name === "APIUserAbortError";
 }
 
-// "1m25.5s", "7.66s", "2h3m" → milisegundos
-function parseDuration(text: string): number {
-  let ms = 0;
-  const hours = /(\d+(?:\.\d+)?)h/.exec(text);
-  const minutes = /(\d+(?:\.\d+)?)m(?!s)/.exec(text);
-  const seconds = /(\d+(?:\.\d+)?)s/.exec(text);
-  if (hours) {
-    ms += Number(hours[1]) * 3600000;
-  }
-  if (minutes) {
-    ms += Number(minutes[1]) * 60000;
-  }
-  if (seconds) {
-    ms += Number(seconds[1]) * 1000;
-  }
-  return Math.ceil(ms);
-}
-
-function retryFromHeaders(headers: unknown): number {
-  const h = headers as Headers | undefined;
-  if (!h || typeof h.get !== "function") {
-    return 0;
-  }
-  const ms = h.get("retry-after-ms");
-  if (ms && !Number.isNaN(Number(ms))) {
-    return Number(ms);
-  }
-  const retryAfter = h.get("retry-after");
-  if (retryAfter) {
-    if (!Number.isNaN(Number(retryAfter))) {
-      return Number(retryAfter) * 1000;
-    }
-    const date = Date.parse(retryAfter);
-    if (!Number.isNaN(date)) {
-      return Math.max(0, date - Date.now());
-    }
-  }
-  return 0;
-}
-
-// Gemini manda "retryDelay": "41s" y Groq "Please try again in 1m25.5s"
-function retryFromMessage(message: string): number {
-  const delay = /retry_?delay["'\s:=]+["']?(\d+(?:\.\d+)?s)/i.exec(message);
-  if (delay) {
-    return parseDuration(delay[1]);
-  }
-  const again = /try again in\s+((?:\d+(?:\.\d+)?h)?(?:\d+(?:\.\d+)?m(?!s))?(?:\d+(?:\.\d+)?s)?)/i.exec(message);
-  if (again && again[1]) {
-    return parseDuration(again[1]);
-  }
-  return 0;
-}
-
 // Decide qué hacer con un error del proveedor
 function classify(err: unknown): Classified {
   let message = String((err as Error)?.message || err);
@@ -395,12 +351,12 @@ function classify(err: unknown): Classified {
       return { kind: "unsupported", retryAfterMs: 7 * DAY_MS, detail: "no incluido en el plan gratis" };
     }
     if (/per.?day|daily|rpd|tpd|requestsperday|tokensperday|free-models-per-day/.test(compact)) {
-      return { kind: "daily", retryAfterMs, detail: "límite diario agotado" };
+      return { kind: "daily", retryAfterMs, detail: limitName(retryAfterMs, "day") };
     }
     if (/per.?month|monthly/.test(compact)) {
-      return { kind: "daily", retryAfterMs: retryAfterMs || DAY_MS, detail: "límite mensual agotado" };
+      return { kind: "daily", retryAfterMs: retryAfterMs || DAY_MS, detail: limitName(retryAfterMs, "month") };
     }
-    return { kind: "rate", retryAfterMs, detail: "límite por minuto" };
+    return { kind: "rate", retryAfterMs, detail: limitName(retryAfterMs, /per.?hour|hourly/.test(compact) ? "hour" : undefined) };
   }
   if (
     status === 413 ||
@@ -467,6 +423,22 @@ function prepareMessages(slot: Slot, messages: ChatCompletionMessageParam[]): Ch
   });
 }
 
+// Un modelo que falla (errores raros, respuestas vacías) con peticiones que otro sí contesta: cuántas veces seguidas, cuándo
+// fue la última y hasta cuándo se le aparta (en el pasado si todavía no)
+interface Fault {
+  count: number;
+  at: number;
+  until: number;
+}
+
+// Un proveedor que dice que un modelo tarda más de una hora en volver: cuántas veces seguidas lo ha dicho, cuándo fue la
+// última y cuándo vuelve según él (se le vuelve a probar antes, por si no es verdad)
+interface LongLimit {
+  count: number;
+  at: number;
+  until: number;
+}
+
 interface RouterState {
   cooldowns: Record<string, number>;
   // Modelos que no existen o no sirven: hasta cuándo no se vuelven a probar
@@ -481,6 +453,9 @@ interface RouterState {
   speed?: Record<string, { ms: number; at: number }>;
   // Modelos que se han atascado hace poco: cuántas veces y cuándo fue la última
   stuck?: Record<string, { count: number; at: number }>;
+  // Modelos que fallan con peticiones que otros sí contestan, y límites que según el proveedor tardan mucho en volver
+  faults?: Record<string, Fault>;
+  longLimits?: Record<string, LongLimit>;
   // Tokens que cuentan los proveedores por cada uno de los que calcula estimateTokens
   tokenFactor?: number;
 }
@@ -582,6 +557,11 @@ export class Router {
   speed: Record<string, { ms: number; at: number }> = {};
   // Los que se han atascado hace poco: el router aprende quién tarda, y con esto también quién trabaja mal
   stuck: Record<string, { count: number; at: number }> = {};
+  // Los que fallan una y otra vez con peticiones que otros contestan, y los límites que según el proveedor tardan mucho
+  faults: Record<string, Fault> = {};
+  longLimits: Record<string, LongLimit> = {};
+  // Las pausas por fallar que ya se han dicho en esta sesión («modelo hasta cuándo»)
+  private faultsTold = new Set<string>();
   // Modelos de cada proveedor que no han respondido hace poco (cuándo y cuál), para ver si lo que falla es el proveedor
   private stalls: Record<string, { key: string; at: number }[]> = {};
   // Cuántos tokens cuentan de verdad los proveedores por cada uno de los que calculamos: estimateTokens va por caracteres
@@ -785,6 +765,12 @@ export class Router {
       this.recent = data.recent || {};
       this.speed = data.speed || {};
       this.stuck = data.stuck || {};
+      this.faults = data.faults || {};
+      this.longLimits = data.longLimits || {};
+      // Hasta la 0.6.0 se guardaba lo que dijera el proveedor, aunque fueran 10 días
+      for (const [key, until] of Object.entries(this.cooldowns)) {
+        this.cooldowns[key] = Math.min(until, Date.now() + MAX_PAUSE_MS);
+      }
       this.tokenFactor = typeof data.tokenFactor === "number" && Number.isFinite(data.tokenFactor) ? clampFactor(data.tokenFactor) : null;
     } catch {
       this.cooldowns = {};
@@ -825,6 +811,16 @@ export class Router {
         delete this.stuck[key];
       }
     }
+    for (const [key, entry] of Object.entries(this.faults)) {
+      if (now - entry.at > FAULT_TTL_MS) {
+        delete this.faults[key];
+      }
+    }
+    for (const [key, entry] of Object.entries(this.longLimits)) {
+      if (now - entry.at > LONG_LIMIT_TTL_MS) {
+        delete this.longLimits[key];
+      }
+    }
     try {
       const state: RouterState = {
         cooldowns: this.cooldowns,
@@ -835,6 +831,8 @@ export class Router {
         recent: this.recent,
         speed: this.speed,
         stuck: this.stuck,
+        faults: this.faults,
+        longLimits: this.longLimits,
         tokenFactor: this.tokenFactor ?? undefined,
       };
       writeFileAtomic(STATE_PATH, JSON.stringify(state, null, 2));
@@ -848,6 +846,92 @@ export class Router {
       this.cooldowns[slot.key] = until;
     }
     this.saveState();
+  }
+
+  // Cuánto se dejan en pausa estos modelos si el proveedor dice que vuelven dentro de «ms» (daily: dice que es un límite
+  // diario). Si es mucho, se apunta para volver a probarlos antes, y cada vez más tarde si lo repite. startedAt: cuándo se
+  // hizo la petición (varios subagentes a la vez cuentan como una vez, no como varias seguidas)
+  private pauseFor(slots: Slot[], ms: number, startedAt: number, daily = false): number {
+    const now = Date.now();
+    let times = 0;
+    for (const slot of slots) {
+      const old = this.longLimits[slot.key];
+      if (old && now - old.at <= LONG_LIMIT_TTL_MS) {
+        times = Math.max(times, startedAt < old.at ? old.count - 1 : old.count);
+      }
+    }
+    const pause = limitPause(ms, times + 1, daily);
+    for (const slot of slots) {
+      if (pause < ms) {
+        this.longLimits[slot.key] = { count: times + 1, at: now, until: now + ms };
+      } else {
+        delete this.longLimits[slot.key];
+      }
+    }
+    return pause;
+  }
+
+  // Hasta cuándo está apartado un modelo por fallar una y otra vez (null si no lo está)
+  faultUntil(key: string, now = Date.now()): number | null {
+    const until = this.faults[key]?.until || 0;
+    return until > now ? until : null;
+  }
+
+  // Otro modelo ha contestado la misma petición con la que estos han dado un error raro: el problema es suyo, no de la
+  // petición. A la segunda vez seguida se apartan un rato, y más cada vez hasta que contesten bien
+  private noteFaults(failed: { slot: Slot; startedAt: number }[], handlers: ChatHandlers) {
+    const now = Date.now();
+    for (const { slot, startedAt } of failed) {
+      const old = this.faults[slot.key];
+      const fresh = old !== undefined && now - old.at <= FAULT_TTL_MS;
+      // Iba a la vez que otra que ya se ha apuntado (varios subagentes): es el mismo fallo
+      if (fresh && startedAt < old.at) {
+        continue;
+      }
+      const count = (fresh ? old.count : 0) + 1;
+      const pause = faultPause(count);
+      this.faults[slot.key] = { count, at: now, until: now + pause };
+      if (pause > 0) {
+        this.faultsTold.add(`${slot.key} ${now + pause}`);
+        handlers.onNotice?.(`${slot.key}: ha fallado ${count} veces seguidas con peticiones que otro modelo sí contesta → pausa ${waitText(pause)}${this.chosenNote(slot)}`);
+      }
+    }
+  }
+
+  // Si el modelo apartado lo has elegido tú (con /model o en tus favoritos), se dice qué pasa mientras
+  private chosenNote(slot: Slot): string {
+    if (this.pinned && matchesModel(this.pinned, slot.key)) {
+      return " (lo has fijado con /model: mientras tanto uso otros; /reset-limits para probarlo ya)";
+    }
+    if (this.favoritesActive()) {
+      return " (es uno de tus favoritos: mientras tanto uso los demás de tu lista; /reset-limits para probarlo ya)";
+    }
+    return "";
+  }
+
+  // Los que has elegido tú y siguen apartados por fallar desde otra sesión: se dice una vez, que no se note solo porque
+  // contesta otro
+  private tellFaults(handlers: ChatHandlers) {
+    const now = Date.now();
+    for (const slot of this.slots) {
+      const until = this.faultUntil(slot.key, now);
+      const note = until ? this.chosenNote(slot) : "";
+      if (until && note && !this.faultsTold.has(`${slot.key} ${until}`)) {
+        this.faultsTold.add(`${slot.key} ${until}`);
+        handlers.onNotice?.(`${slot.key}: sigue en pausa ${waitText(until - now)} porque fallaba una y otra vez${note}`);
+      }
+    }
+  }
+
+  // Lo acabas de elegir con /model: se olvida que fallaba y se le vuelve a preguntar ya
+  forgive(pattern: string) {
+    const keys = Object.keys(this.faults).filter((key) => matchesModel(pattern, key));
+    for (const key of keys) {
+      delete this.faults[key];
+    }
+    if (keys.length > 0) {
+      this.saveState();
+    }
   }
 
   // Uso de hoy (si ha cambiado el día, empieza de cero)
@@ -979,6 +1063,14 @@ export class Router {
         available = false;
       } else if (until > now) {
         status = `en pausa hasta ${new Date(until).toLocaleTimeString()}`;
+        const says = this.longLimits[slot.key]?.until || 0;
+        if (says > until) {
+          status = `límite: dice que vuelve ${whenText(says, now)}; lo vuelvo a probar ${whenText(until, now)}`;
+        }
+        available = false;
+      } else if (this.faultUntil(slot.key, now)) {
+        const fault = this.faults[slot.key];
+        status = `en pausa hasta ${new Date(fault.until).toLocaleTimeString()} (ha fallado ${fault.count} veces seguidas)`;
         available = false;
       }
       const slow = available ? this.slowStart(slot, now) : null;
@@ -1022,6 +1114,8 @@ export class Router {
     this.cooldowns = {};
     this.unsupported = {};
     this.stuck = {};
+    this.faults = {};
+    this.longLimits = {};
     this.skipped.clear();
     this.saveState();
   }
@@ -1096,7 +1190,8 @@ export class Router {
       .map((entry) => entry.slot);
   }
 
-  // Slots utilizables ahora mismo para una petición de este tamaño, en el orden en que se prueban
+  // Slots utilizables ahora mismo para una petición de este tamaño, en el orden en que se prueban. Los apartados por fallar una
+  // y otra vez, solo con «faulty» (cuando no queda otro)
   private candidates(
     estTokens: number,
     excluded: Set<string>,
@@ -1105,6 +1200,7 @@ export class Router {
     prefer?: string,
     work: WorkKind = "main",
     fixed?: string,
+    faulty = false,
   ): Slot[] {
     const now = Date.now();
     let list = this.pool(fixed).filter((slot) => {
@@ -1112,6 +1208,9 @@ export class Router {
         return false;
       }
       if ((this.unsupported[slot.key] || 0) > now || (this.cooldowns[slot.key] || 0) > now) {
+        return false;
+      }
+      if (!faulty && this.faultUntil(slot.key, now)) {
         return false;
       }
       if (needsVision && !slot.model.vision) {
@@ -1143,7 +1242,7 @@ export class Router {
   }
 
   // Cuánto falta para que vuelva el primer slot que cabe en la petición
-  private soonestReturn(estTokens: number, excluded: Set<string>, needsVision: boolean, needsTools: boolean, fixed?: string): number {
+  private soonestReturn(estTokens: number, excluded: Set<string>, needsVision: boolean, needsTools: boolean, fixed?: string, faulty = false): number {
     const now = Date.now();
     let soonest = Infinity;
     for (const slot of this.pool(fixed)) {
@@ -1153,7 +1252,7 @@ export class Router {
       if ((needsVision && !slot.model.vision) || (needsTools && slot.model.tools === false)) {
         continue;
       }
-      if ((this.unsupported[slot.key] || 0) > now) {
+      if ((this.unsupported[slot.key] || 0) > now || (!faulty && this.faultUntil(slot.key, now))) {
         continue;
       }
       const wait = (this.cooldowns[slot.key] || 0) - now;
@@ -1176,9 +1275,13 @@ export class Router {
       // Los que están en pausa también cuentan (con lo que falta para que vuelvan), detrás de los libres
       list = [...list, ...this.pool(fixed).filter((slot) => !list.includes(slot))];
     }
-    return list
-      .filter((slot) => !this.unusable(slot) && (this.unsupported[slot.key] || 0) <= now && !(needsTools && slot.model.tools === false) && !this.spendBlock(slot))
-      .map((slot) => ({ key: slot.key, context: this.effectiveContext(slot), waitMs: Math.max(0, (this.cooldowns[slot.key] || 0) - now) }));
+    list = list.filter((slot) => !this.unusable(slot) && (this.unsupported[slot.key] || 0) <= now && !(needsTools && slot.model.tools === false) && !this.spendBlock(slot));
+    // Los apartados por fallar cuentan como en pausa mientras quede otro; si no queda, se usan
+    const others = list.some((slot) => !this.faultUntil(slot.key, now) && (this.cooldowns[slot.key] || 0) - now <= this.config.maxWaitMs);
+    return list.map((slot) => {
+      const until = Math.max(this.cooldowns[slot.key] || 0, (others && this.faultUntil(slot.key, now)) || 0);
+      return { key: slot.key, context: this.effectiveContext(slot), waitMs: Math.max(0, until - now) };
+    });
   }
 
   // El contexto más grande entre los modelos libres ahora mismo (en las unidades de estimateTokens): los que están en
@@ -1304,6 +1407,7 @@ export class Router {
     // Lo gastado hoy también en otras ventanas de vipcode; si ya se ha llegado a un tope, se dice antes de nada
     this.spentToday = readSpend().total;
     this.warnSpend(handlers);
+    this.tellFaults(handlers);
 
     let messages = request.messages;
     const needsTools = Boolean(request.tools && request.tools.length > 0);
@@ -1317,24 +1421,35 @@ export class Router {
     let estTokens = estimateTokens(messages) + estimateTokens(request.tools || []);
     // Slots que han fallado en esta petición por motivos no permanentes (contexto, error raro)
     const excluded = new Set<string>();
+    // Los que han dado un error raro con esta petición: solo es culpa suya si otro la contesta
+    let failed: { slot: Slot; startedAt: number }[] = [];
+    // Ya no queda otro: también se prueban los apartados por fallar una y otra vez
+    let faulty = false;
     // Si se espera al modelo del paso anterior, se le vuelve a preguntar a él primero
     let stickTo: string | undefined;
     let stickyUsed = false;
 
     while (true) {
-      const list = this.candidates(estTokens, excluded, needsVision, needsTools, stickTo ?? request.prefer, request.work, request.fixed);
+      const list = this.candidates(estTokens, excluded, needsVision, needsTools, stickTo ?? request.prefer, request.work, request.fixed, faulty);
 
       if (list.length === 0) {
-        const wait = this.soonestReturn(estTokens, excluded, needsVision, needsTools, request.fixed);
+        const wait = this.soonestReturn(estTokens, excluded, needsVision, needsTools, request.fixed, faulty);
         if (wait > 0 && wait <= this.config.maxWaitMs) {
           handlers.onNotice?.(`Todos ${this.favoritesActive() ? "tus favoritos" : "los proveedores"} están en pausa; espero ${Math.ceil(wait / 1000)} s…`);
           await sleep(wait + 500, signal);
+          continue;
+        }
+        if (!faulty) {
+          faulty = true;
           continue;
         }
         if (needsVision) {
           // Los que ven imágenes están agotados: seguimos con el resto sin las imágenes
           messages = stripImages(messages);
           needsVision = false;
+          // Sin las imágenes ya es otra petición: que la conteste otro no dice nada de los que han fallado
+          failed = [];
+          faulty = false;
           estTokens = estimateTokens(messages) + estimateTokens(request.tools || []);
           handlers.onNotice?.("Los modelos que aceptan imágenes no están disponibles; sigo sin las imágenes.");
           continue;
@@ -1349,7 +1464,7 @@ export class Router {
         } else if (wait === Infinity) {
           reason = `Ningún ${favorites ? "favorito" : "modelo"} ha podido contestar: arriba está lo que ha fallado en cada uno (/models dice cómo está cada uno).`;
         } else if (wait > 0) {
-          reason += ` El primero vuelve a las ${new Date(Date.now() + wait).toLocaleTimeString()}.`;
+          reason += ` ${this.firstBack(wait, request.fixed)}`;
         }
         // Es lo que has pedido: que una tarea no pase a otro modelo. Se para y se dice, y tú decides
         if (favorites) {
@@ -1369,6 +1484,7 @@ export class Router {
 
       const slot = list[0];
       let streamedText = false;
+      const startedAt = Date.now();
       // Lo que lleva gastado esta llamada a un modelo de pago, por si falla a medias (también se cobra)
       let spentSoFar: Usage | null = null;
       handlers.onAttempt?.(slot.key);
@@ -1389,6 +1505,10 @@ export class Router {
           onReasoning: handlers.onReasoning,
           spent: (usage) => (spentSoFar = usage),
         });
+        // Contesta bien: se olvida lo que fallaba y lo que decía que iba a tardar, y los que no han podido con esto se apuntan
+        delete this.faults[slot.key];
+        delete this.longLimits[slot.key];
+        this.noteFaults(failed, handlers);
         if (this.lastSlot && this.lastSlot.key !== slot.key) {
           handlers.onNotice?.(`usando ${slot.key}`);
         }
@@ -1431,6 +1551,8 @@ export class Router {
           if (ms <= 0) {
             ms = 60000;
           }
+          const says = ms;
+          ms = this.pauseFor(scope, ms, startedAt);
           this.setCooldown(scope, now + ms);
           // Es el modelo con el que iba la tarea y vuelve pronto: mejor esperarle que pasarle la tarea a medias a otro
           if (request.stickyWaitMs && !stickyUsed && request.previousSlot === slot.key && ms <= request.stickyWaitMs) {
@@ -1441,14 +1563,17 @@ export class Router {
             await sleep(ms + 500, signal);
             continue;
           }
-          action = `pausa ${Math.ceil(ms / 1000)} s`;
+          action = pauseText(says, ms);
         } else if (info.kind === "daily") {
           let until = nextUtcMidnight();
           if (info.retryAfterMs > 0) {
-            until = now + info.retryAfterMs;
+            until = now + this.pauseFor(scope, info.retryAfterMs, startedAt, true);
           }
           this.setCooldown(scope, until);
           action = `pausa hasta ${new Date(until).toLocaleString()}`;
+          if (now + info.retryAfterMs > until) {
+            action = pauseText(info.retryAfterMs, until - now);
+          }
         } else if (info.kind === "server") {
           if (info.stall && this.providerStalled(slot, now)) {
             // Tampoco contestaba otro modelo suyo hace poco: lo que falla es el proveedor. Se pausa entero, y así no se
@@ -1459,8 +1584,9 @@ export class Router {
             );
             action = `pausa ${duration(Math.max(info.retryAfterMs, PROVIDER_PAUSE_MS))} a todo ${slot.provider.label || slot.provider.name} (no contesta ninguno de sus modelos)`;
           } else {
-            this.setCooldown([slot], now + info.retryAfterMs);
-            action = `pausa ${duration(info.retryAfterMs)}`;
+            const ms = this.pauseFor([slot], info.retryAfterMs, startedAt);
+            this.setCooldown([slot], now + ms);
+            action = ms < info.retryAfterMs ? pauseText(info.retryAfterMs, ms) : `pausa ${duration(ms)}`;
           }
         } else if (info.kind === "auth") {
           // Si la clave falla, fallan todos los modelos de ese proveedor
@@ -1476,6 +1602,9 @@ export class Router {
           action = "modelo descartado";
         } else {
           excluded.add(slot.key);
+          if (info.kind === "other") {
+            failed.push({ slot, startedAt });
+          }
           action = "pruebo otro";
         }
 
@@ -1487,6 +1616,16 @@ export class Router {
         handlers.onNotice?.(`${prefix}${slot.key}: ${info.detail} → ${action}`);
       }
     }
+  }
+
+  // Cuándo vuelve el primero, o cuándo se le vuelve a probar si el proveedor dice que tarda más
+  private firstBack(wait: number, fixed?: string): string {
+    const back = Date.now() + wait;
+    const long = this.pool(fixed).find((slot) => Math.abs((this.cooldowns[slot.key] || 0) - back) < 1000 && (this.longLimits[slot.key]?.until || 0) > back);
+    if (long) {
+      return `El primero dice que vuelve ${whenText(this.longLimits[long.key].until)}, pero lo vuelvo a probar ${whenText(back)} por si es antes.`;
+    }
+    return `El primero vuelve a las ${new Date(back).toLocaleTimeString()}.`;
   }
 
   // Una llamada a un proveedor con la API de Anthropic. Si no acepta algo de lo nuevo que se le pide (una beta, el relevo a

@@ -746,6 +746,7 @@ async function main() {
       ui.notice(`${options.model} no está en tus favoritos: no se usa. Añádelo con /favoritos o usa /favoritos off.`);
     } else {
       app.router.pinned = options.model;
+      app.router.forgive(options.model);
     }
   }
   app.setYolo(options.yolo);

@@ -13,6 +13,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 - **Si trabajas solo con Claude, los subagentes van a Sonnet y no a Opus**, que cuesta el doble. Para que usen otro, pon `subagent` en `models` de tu configuración.
 - **Las respuestas de Claude pueden ser el doble de largas** (128.000 tokens, contando lo que piensa) antes de cortarse.
+- **Un modelo que falla una y otra vez ya no se prueba en cada paso.** Si un modelo daba un error raro («400 Provider returned error») o contestaba vacío, vipcode pasaba a otro, pero en el paso siguiente volvía a probarlo: en una prueba real, el mejor modelo de Kilo falló 4 o 5 veces en cada tarea, y cada intento cuenta en tus 200 peticiones por hora. Ahora, si otro modelo sí contesta la misma petición, a la segunda vez seguida lo deja en pausa 5 minutos, y más si sigue fallando (hasta una hora); en cuanto contesta bien, vuelve a ser como los demás. Te lo dice, también si es uno de tus favoritos o el fijado con `/model`. Se recuerda entre sesiones, sale en `/models` y en `/limites`, y `/reset-limits` (o elegirlo otra vez con `/model`) lo olvida. Si no queda otro modelo se usa igualmente, y si no contesta ninguno no aparta a nadie: puede que el problema sea la petición.
 
 ### Corregido
 
@@ -20,6 +21,7 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - **Claude conserva lo que ha razonado entre una herramienta y la siguiente.** vipcode le cambiaba el identificador a sus llamadas al devolvérselas, y eso puede invalidar el razonamiento que va detrás.
 - **Cuando otro Claude coge el relevo a mitad de una respuesta**, porque el primero la rechaza por sus filtros, ya no se ejecutan las llamadas a herramientas que había empezado el primero, y el gasto cuenta lo de los dos, cada uno a su precio.
 - **Una respuesta de Claude cortada porque no le cabe más en el contexto** se trata como cortada: sus llamadas a medias no se ejecutan.
+- **Los límites largos dicen lo que son.** OVHcloud contestó que faltaban 888.070 segundos y vipcode decía «límite por minuto → pausa 888070 s». Ahora dice qué límite es según lo que dura (por minuto, por hora, diario, mensual) y en unidades que se entienden («dice que vuelve en 10 días»), también en `/models`. Además, si el proveedor dice que tarda más de una hora sin decir que sea un límite diario, vipcode lo vuelve a probar antes, a los 10 minutos y cada vez más tarde, y ninguna pausa pasa de un día: muchos límites son por IP y se acaban al cambiar de red. Y entiende más formas de decir cuánto falta («try again in 20 seconds», «450ms», «2 hours»), que antes contaban como un minuto.
 
 ## [0.6.0] - 2026-12-17
 

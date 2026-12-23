@@ -1203,6 +1203,7 @@ export class App {
           ui.info("Rotación automática.");
         } else if (this.router.slots.some((slot) => slot.key === arg)) {
           this.router.pinned = arg;
+          this.router.forgive(arg);
           ui.info(`Preferido: ${arg}`);
         } else if (this.router.slotFor(arg)) {
           ui.error(`${arg} no está en tus favoritos. Añádelo con /favoritos añadir ${arg}, o escribe /favoritos off para usar todos.`);

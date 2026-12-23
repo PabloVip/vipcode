@@ -120,7 +120,8 @@ vipcode works out what each call costs with Anthropic's official prices (input, 
 
 vipcode starts with the best free models you have available and switches between them as needed:
 
-- **Limits.** When a model hits the limit of its free plan, vipcode pauses it until it's back (whatever the provider says, or until the next day for daily limits) and moves on to the next one. Pauses are remembered even if you close vipcode.
+- **Limits.** When a model hits the limit of its free plan, vipcode pauses it until it's back (whatever the provider says, or until the next day for daily limits) and moves on to the next one. Pauses are remembered even if you close vipcode. If the provider says it will take more than an hour without calling it a daily limit, vipcode tells you when it says it'll be back, but tries it sooner (after 10 minutes, then later and later if it says the same, at most once a day): many limits are per IP and go away when you change networks.
+- **Models that keep failing.** If a model returns an odd error or an empty answer and another one can handle the same request, the problem is that model: the second time in a row vipcode sets it aside for 5 minutes, and longer each time it keeps failing (15, 45, one hour), until it answers properly. It tells you, especially if it's one of your favorites or the one pinned with `/model`, and still uses it if there's nothing else left. If no model can answer, the problem may be the request, so none is set aside.
 - **Overloaded.** If a provider says the model is overloaded (the well-known 503 error), vipcode lets it rest for a couple of minutes and uses another one meanwhile.
 - **Slow.** If a model doesn't start answering within about 40 seconds (60 for Gemini, which tends to be slower; a bit more for long conversations), vipcode tries another one and remembers it's slow so it goes last. Once a model has started answering, vipcode waits for it.
 - **Providers that are down.** If two different models from the same provider stop responding within a few minutes, the problem is the provider: vipcode pauses it entirely for 5 minutes and moves straight on to others, instead of waiting for each of its models.
@@ -132,7 +133,7 @@ vipcode starts with the best free models you have available and switches between
 
 For a complex task you may not want just any model to step in: with **`/favoritos`** you choose which ones to work with and only those are used, for subagents and summaries too (in your list's order; only what you set in `models` is used even if it's not on it). If they run out, vipcode waits if they're back soon and, if not, stops and tells you when they return, instead of handing your task to another model; `/favoritos off` uses them all for that session. Better 3 or more models from at least 2 providers: the fewer they are, the sooner the free quota runs out.
 
-`/models` shows each model and its status (available, paused until…, slow, stuck) with a ♥ on your favorites, `/model <provider/model>` pins one (for summaries and subagents too, except what you set in `models`) and `/model auto` goes back to rotation. In the [configuration](#configuration), `order` puts your favorites first.
+`/models` shows each model and its status (available, paused until…, failing, slow, stuck) with a ♥ on your favorites, `/model <provider/model>` pins one (for summaries and subagents too, except what you set in `models`) and `/model auto` goes back to rotation. In the [configuration](#configuration), `order` puts your favorites first.
 
 ## Long conversations
 
@@ -216,7 +217,7 @@ The bottom bar shows the agent, the model, how much of its free plan is left and
 | `/procesos [parar [id]]` | What the agent left running in the background, like a long test run: see it, stop it and see how the recently finished ones ended |
 | `/mcp [login\|logout <server>]`, `/lsp` | Status of MCP and language servers; sign in or out of the MCP servers that require it |
 | `/yolo [on\|off]` | Approve everything without asking for the session (except reading files with secrets and writing to the git configuration) |
-| `/reset-limits` | Forget the saved provider pauses |
+| `/reset-limits` | Forget the saved pauses (limits and models that keep failing) |
 | `/update` | Update vipcode |
 | `/init` | Creates or improves `AGENTS.md` with the project's instructions |
 | `/review` | Reviews uncommitted changes (without touching anything) |
