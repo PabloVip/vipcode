@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Pablo Vicente Juan
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -17,6 +18,7 @@ process.env.USERPROFILE = HOME;
 
 const tools = await import("../dist/tools.js");
 const pdf = await import("../dist/pdf.js");
+const { memoryOf } = await import("../dist/child-limits.js");
 
 const project = (files = {}) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-pdf-proyecto-"));
@@ -193,9 +195,8 @@ test("seguridad: un PDF hecho para atascar se corta por tiempo, por memoria o co
   assert.match(await pdf.pdfToText(data, { label: "bomba.pdf", from: 4, next, limits }), /Cuarta$/);
 
   // Una biblioteca que no termina nunca, sin soltar el hilo
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-pdf-lenta-"));
-  const library = path.join(dir, "lenta.mjs");
-  fs.writeFileSync(library, "export function getDocument() { for (;;) {} }\n");
+  const slow = fakeLibrary("for (;;) {}");
+  const library = slow.file;
   text = await pdf.pdfToText(data, { label: "lento.pdf", next, limits: { library, timeoutMs: 1500 } });
   assert.match(text, /^Error: lento\.pdf tarda más de 2 s/);
   const controller = new AbortController();
@@ -204,7 +205,77 @@ test("seguridad: un PDF hecho para atascar se corta por tiempo, por memoria o co
   text = await pdf.pdfToText(data, { label: "lento.pdf", next, limits: { library }, signal: controller.signal });
   assert.equal(text, "Error: lectura cancelada.");
   assert.ok(Date.now() - before < 5000);
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  slow.remove();
+});
+
+// Una biblioteca que hace de PDF.js, con lo que se quiera en getDocument
+const fakeLibrary = (body) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-pdf-falsa-"));
+  const file = path.join(dir, "falsa.mjs");
+  fs.writeFileSync(file, `export function getDocument() { ${body} }\n`);
+  return { file, remove: () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
+};
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("seguridad: la memoria del lector de PDF se mide también desde fuera, por si él no se entera", async () => {
+  // La medida del sistema se parece a la de Node (en cada sistema se saca de un sitio distinto)
+  const own = process.memoryUsage.rss();
+  const measured = await memoryOf(process.pid);
+  assert.ok(measured > own / 3 && measured < own * 3, `${measured} y ${own}`);
+  assert.equal(await memoryOf(2 ** 30), null);
+
+  // Pide 150 MB por un camino que el proceso no cuenta (los Buffer de Node) y después no suelta el hilo: solo se ve desde fuera
+  const library = fakeLibrary("globalThis.kept = Buffer.alloc(150 * 1024 * 1024, 1); for (;;) {}");
+  try {
+    const start = Date.now();
+    const text = await pdf.pdfToText(Buffer.from("%PDF-1.4"), { label: "x.pdf", next, limits: { library: library.file, memoryMb: 120 } });
+    assert.match(text, /^Error: x\.pdf necesita demasiada memoria/);
+    assert.ok(Date.now() - start < 15000);
+  } finally {
+    library.remove();
+  }
+});
+
+test("seguridad: si vipcode muere de golpe, el lector de PDF no se queda en marcha", { skip: process.platform === "win32" ? "en Windows lo cierra el sistema con vipcode" : false }, async () => {
+  const running = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Uno con el hilo ocupado, al que solo puede parar el sistema por el procesador que gasta, y otro que espera algo que no llega
+  for (const body of ["for (;;) {}", "return { promise: new Promise(() => {}) };"]) {
+    const library = fakeLibrary(body);
+    const script = `
+      const { pdfToText } = await import(${JSON.stringify(new URL("../dist/pdf.js", import.meta.url).href)});
+      await pdfToText(Buffer.from("%PDF-1.4"), { label: "x.pdf", next: String, limits: { library: ${JSON.stringify(library.file)}, timeoutMs: 2000 } });`;
+    const parent = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
+    let child = 0;
+    try {
+      for (let i = 0; i < 100 && !child; i++) {
+        await sleep(20);
+        const line = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).split("\n").find((row) => Number(row.trim().split(/\s+/)[1]) === parent.pid);
+        child = line ? Number(line.trim().split(/\s+/)[0]) : 0;
+      }
+      assert.ok(child > 0, "no se ha visto arrancar el lector");
+      await sleep(500);
+      assert.ok(running(child));
+      parent.kill("SIGKILL");
+      const deadline = Date.now() + 12000;
+      while (running(child) && Date.now() < deadline) {
+        await sleep(100);
+      }
+      assert.ok(!running(child), `sigue en marcha: ${body}`);
+    } finally {
+      parent.kill("SIGKILL");
+      if (child && running(child)) {
+        process.kill(child, "SIGKILL");
+      }
+      library.remove();
+    }
+  }
 });
 
 test("seguridad: aunque un PDF consiguiera ejecutar código, no puede leer, escribir, lanzar programas ni ver tus claves", async () => {

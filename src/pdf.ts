@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { memoryOf, withCpuLimit } from "./child-limits.js";
 import { debugLog } from "./debug.js";
 import type { ChildMessage, ChildOptions } from "./pdf-child.mjs";
 import { spawnGroup } from "./process.js";
@@ -16,7 +17,9 @@ export const MAX_PDF_BYTES = 50 * 1024 * 1024;
 const MAX_CHARS = 20000;
 const MAX_PAGES = 50;
 const TIMEOUT_MS = 20000;
-const MEMORY_MB = 1024;
+const MEMORY_MB = 512;
+// Cada cuánto se mide desde aquí la memoria del proceso. Un PDF normal termina antes de la primera vez
+const MEMORY_CHECK_MS = 250;
 // Lo que puede llegar a escribir el proceso, contando con una página enorme
 const MAX_REPLY_BYTES = 16 * 1024 * 1024;
 // Con lo que se cierra el proceso si se pasa de memoria (EXIT_MEMORY en pdf-child.mts)
@@ -121,6 +124,7 @@ function childArgs(library: string, options: ChildOptions): string[] {
 function readPages(data: Uint8Array, from: number, maxPages: number, limits: PdfLimits, signal?: AbortSignal): Promise<PdfPages> {
   const result: PdfPages = { total: 0, pages: [] };
   const timeoutMs = limits.timeoutMs ?? TIMEOUT_MS;
+  const memoryMb = limits.memoryMb ?? MEMORY_MB;
   return new Promise((resolve) => {
     let args: string[];
     try {
@@ -130,7 +134,7 @@ function readPages(data: Uint8Array, from: number, maxPages: number, limits: Pdf
         from,
         maxPages,
         maxChars: MAX_CHARS,
-        memoryMb: limits.memoryMb ?? MEMORY_MB,
+        memoryMb,
       });
     } catch (err) {
       resolve({ ...result, error: "start", detail: (err as Error).message });
@@ -138,7 +142,9 @@ function readPages(data: Uint8Array, from: number, maxPages: number, limits: Pdf
     }
     // Sin nada del entorno: ni tus claves ni un NODE_OPTIONS que le cambie los permisos. Windows necesita SystemRoot para arrancar
     const env = process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {};
-    const child = spawnGroup(process.execPath, args, { env, windowsHide: true, input: data });
+    // El tiempo lo corta el temporizador de abajo; el límite de procesador es para cuando vipcode ya no está
+    const command = withCpuLimit(process.execPath, args, (timeoutMs / 1000) * 2);
+    const child = spawnGroup(command.file, command.args, { env, windowsHide: true, input: data });
     let finished = false;
     let done = false;
     let buffered = "";
@@ -150,6 +156,7 @@ function readPages(data: Uint8Array, from: number, maxPages: number, limits: Pdf
       }
       finished = true;
       clearTimeout(timer);
+      clearTimeout(memoryTimer);
       signal?.removeEventListener("abort", cancel);
       child.kill("SIGKILL");
       if (error) {
@@ -161,6 +168,17 @@ function readPages(data: Uint8Array, from: number, maxPages: number, limits: Pdf
     };
     const cancel = () => finish("cancelled");
     const timer = setTimeout(() => finish("timeout"), timeoutMs);
+    // El proceso ya vigila lo que pide PDF.js; esto lo mide desde fuera, por si algo se le escapa
+    const maxBytes = memoryMb * 1024 * 1024;
+    const checkMemory = async () => {
+      const used = child.pid ? await memoryOf(child.pid) : null;
+      if (used !== null && used > maxBytes) {
+        finish("memory", `${Math.round(used / 1024 / 1024)} MB`);
+      } else if (!finished) {
+        memoryTimer = setTimeout(checkMemory, MEMORY_CHECK_MS);
+      }
+    };
+    let memoryTimer = setTimeout(checkMemory, MEMORY_CHECK_MS);
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) {
       cancel();
