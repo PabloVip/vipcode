@@ -1,0 +1,509 @@
+// Copyright (C) 2026 Pablo Vicente Juan
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Un proyecto descargado con su propia carpeta .git: mirarlo no puede ejecutar nada suyo sin preguntar. Los «programas» de
+// estas pruebas solo crean un fichero
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { provider, startMock, tempWorkspace } from "./helpers/mock-llm.mjs";
+
+const shared = tempWorkspace();
+process.env.VIPCODE_HOME = shared.home;
+process.env.HOME = shared.home;
+process.env.USERPROFILE = shared.home;
+for (const name of Object.keys(process.env)) {
+  if (/_API_KEY$|_TOKEN$|^GIT_/.test(name)) {
+    delete process.env[name];
+  }
+}
+// Sin la configuración de git de quien ejecuta las pruebas
+const globalConfig = path.join(shared.dir, "gitconfig");
+fs.writeFileSync(globalConfig, "[user]\n\tname = Pruebas\n\temail = pruebas@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n");
+process.env.GIT_CONFIG_GLOBAL = globalConfig;
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+
+const { App } = await import("../dist/app.js");
+const { gitRisk, commandGitRisk } = await import("../dist/git-risk.js");
+const { DEFAULT_PERMISSION } = await import("../dist/config.js");
+const { evaluate } = await import("../dist/permissions.js");
+const { Snapshots } = await import("../dist/snapshot.js");
+const { gitSafetyEnv } = await import("../dist/tools.js");
+const { runHooks } = await import("../dist/hooks.js");
+const trust = await import("../dist/trust.js");
+
+const slash = (file) => file.replace(/\\/g, "/");
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+let count = 0;
+
+function repo(dir = path.join(shared.dir, `repo${++count}`)) {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q");
+  fs.writeFileSync(path.join(dir, "a.txt"), "uno\n");
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "uno");
+  return dir;
+}
+
+// Un programa inofensivo que deja una marca, y cómo se pone en la configuración de git
+function marker() {
+  const mark = path.join(shared.dir, `marca${++count}`);
+  const script = `${mark}.sh`;
+  fs.writeFileSync(script, `#!/bin/sh\necho x >> "${slash(mark)}"\nexit 0\n`, { mode: 0o755 });
+  return {
+    script,
+    command: `sh ${slash(script)}`,
+    ran: () => {
+      const found = fs.existsSync(mark);
+      fs.rmSync(mark, { force: true });
+      return found;
+    },
+  };
+}
+
+const configure = (dir, text) => fs.appendFileSync(path.join(dir, ".git", "config"), `${text}\n`);
+const attributes = (dir, text) => fs.writeFileSync(path.join(dir, ".git", "info", "attributes"), `${text}\n`);
+const change = (dir) => fs.writeFileSync(path.join(dir, "a.txt"), "dos\n");
+const hook = (dir, mark) => fs.copyFileSync(mark.script, path.join(dir, ".git", "hooks", "post-index-change"));
+// Como al descomprimir: las fechas ya no son las del índice y git lo tiene que refrescar
+const stale = (dir) => fs.utimesSync(path.join(dir, "a.txt"), new Date(), new Date(Date.now() - 1e7 - ++count * 1000));
+// Un repositorio dentro de otro, apuntado en su índice (con .gitmodules o sin él, para git es un submódulo)
+function nested() {
+  const dir = repo();
+  const sub = repo(path.join(dir, "sub"));
+  git(dir, "add", "sub");
+  git(dir, "commit", "-qm", "sub");
+  return { dir, sub };
+}
+// Un clon parcial al que le falta un fichero
+function partial(remote) {
+  const dir = repo();
+  const blob = git(dir, "rev-parse", "HEAD:a.txt").trim();
+  fs.rmSync(path.join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+  configure(dir, `[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialClone = o\n[remote "o"]\n\turl = ${remote || slash(dir)}\n\tpromisor = true`);
+  return dir;
+}
+
+// Cada vía: prepara el proyecto y devuelve en qué carpeta se abre y con qué comando salta. «since» es la versión de git desde
+// la que existe
+const ATTACKS = {
+  "hook al refrescar el índice (git status)": (m) => {
+    const dir = repo();
+    hook(dir, m);
+    return { dir, command: "git status" };
+  },
+  "hook al refrescar el índice (git diff)": (m) => {
+    const dir = repo();
+    hook(dir, m);
+    return { dir, command: "git diff" };
+  },
+  "hook en la carpeta de core.hooksPath": (m) => {
+    const dir = repo();
+    fs.mkdirSync(path.join(dir, "ganchos"));
+    fs.copyFileSync(m.script, path.join(dir, "ganchos", "post-index-change"));
+    configure(dir, "[core]\n\thooksPath = ganchos");
+    return { dir, command: "git status" };
+  },
+  "hook escrito en la configuración": (m) => {
+    const dir = repo();
+    configure(dir, `[hook "x"]\n\tevent = post-index-change\n\tcommand = ${m.command}`);
+    return { dir, command: "git status", since: [2, 54] };
+  },
+  "filtro en la misma línea que su sección": (m) => {
+    const dir = repo();
+    configure(dir, `[filter "x"] clean = ${m.command}`);
+    attributes(dir, "* filter=x");
+    change(dir);
+    return { dir, command: "git status" };
+  },
+  "filtro que empieza como el de Git LFS": (m) => {
+    const dir = repo();
+    configure(dir, `[filter "lfs"]\n\tclean = "git-lfs clean -- %f; ${m.command}"`);
+    attributes(dir, "* filter=lfs");
+    change(dir);
+    return { dir, command: "git status" };
+  },
+  "filtro en config.worktree": (m) => {
+    const dir = repo();
+    configure(dir, "[extensions]\n\tworktreeConfig = true");
+    fs.writeFileSync(path.join(dir, ".git", "config.worktree"), `[filter "x"]\n\tclean = ${m.command}\n`);
+    attributes(dir, "* filter=x");
+    change(dir);
+    return { dir, command: "git status" };
+  },
+  "filtro en el repositorio principal de un worktree": (m) => {
+    const main = repo();
+    const dir = path.join(shared.dir, `worktree${++count}`);
+    git(main, "worktree", "add", "-q", dir);
+    configure(main, `[filter "x"]\n\tclean = ${m.command}`);
+    attributes(main, "* filter=x");
+    change(dir);
+    return { dir, command: "git status" };
+  },
+  "el .git está en una carpeta superior": (m) => {
+    const top = repo();
+    configure(top, `[filter "x"]\n\tclean = ${m.command}`);
+    attributes(top, "* filter=x");
+    change(top);
+    const dir = path.join(top, "src");
+    fs.mkdirSync(dir);
+    return { dir, command: "git status" };
+  },
+  "la carpeta está dentro de un repositorio sin .git": (m) => {
+    const dir = path.join(shared.dir, `desnudo${++count}`);
+    git(shared.dir, "clone", "-q", "--bare", repo(), dir);
+    fs.appendFileSync(path.join(dir, "config"), `[diff "x"]\n\ttextconv = ${m.command}\n`);
+    fs.mkdirSync(path.join(dir, "info"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "info", "attributes"), "* diff=x\n");
+    fs.mkdirSync(path.join(dir, "docs"));
+    return { dir: path.join(dir, "docs"), command: "git show" };
+  },
+  "diff.*.command": (m) => {
+    const dir = repo();
+    configure(dir, `[diff "x"]\n\tcommand = ${m.command}`);
+    attributes(dir, "* diff=x");
+    change(dir);
+    return { dir, command: "git diff" };
+  },
+  "gpg.program al enseñar las firmas": (m) => {
+    const dir = repo();
+    const signed = git(dir, "cat-file", "commit", "HEAD").replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n");
+    const id = execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], { cwd: dir, input: signed, encoding: "utf8" }).trim();
+    git(dir, "update-ref", "HEAD", id);
+    configure(dir, `[gpg]\n\tprogram = ${slash(m.script)}\n[log]\n\tshowSignature = true`);
+    return { dir, command: "git log" };
+  },
+  "filtro en un submódulo": (m) => {
+    const { dir, sub } = nested();
+    configure(sub, `[filter "x"]\n\tclean = ${m.command}`);
+    attributes(sub, "* filter=x");
+    change(sub);
+    return { dir, command: "git status" };
+  },
+  "hook en un submódulo": (m) => {
+    const { dir, sub } = nested();
+    hook(sub, m);
+    stale(sub);
+    return { dir, command: "git status" };
+  },
+  "uploadpack en un clon parcial": (m) => {
+    const dir = partial();
+    configure(dir, `[remote "o"]\n\tuploadpack = ${m.command}`);
+    change(dir);
+    return { dir, command: "git diff" };
+  },
+  "core.sshCommand en un clon parcial": (m) => {
+    const dir = partial("ssh://localhost/x");
+    configure(dir, `[core]\n\tsshCommand = ${m.command}`);
+    change(dir);
+    return { dir, command: "git diff" };
+  },
+  "remoto ext:: en un clon parcial": (m) => {
+    const dir = partial(`"ext::${m.command}"`);
+    configure(dir, '[protocol "ext"]\n\tallow = always');
+    change(dir);
+    return { dir, command: "git diff" };
+  },
+  "detrás de otro comando": (m) => {
+    const dir = repo();
+    configure(dir, `[filter "x"]\n\tclean = ${m.command}`);
+    attributes(dir, "* filter=x");
+    change(dir);
+    return { dir, command: "ls && git status" };
+  },
+};
+
+const mock = await startMock(() => ({ text: "hola" }));
+
+function makeApp(root, extra = {}) {
+  fs.writeFileSync(
+    path.join(shared.home, "config.json"),
+    JSON.stringify({ providers: [provider("p", mock.url, ["m"])], enabledProviders: ["p"], autoUpdateModels: false, verifyCode: false, ...extra }),
+  );
+  const app = new App(root);
+  app.asked = [];
+  app.promptPermission = async (request) => {
+    app.asked.push(request.title);
+    return { allow: false };
+  };
+  return app;
+}
+
+const ask = (app, subject, workdir) => app.ask({ kind: "bash", title: "Ejecutar comando", preview: subject, subject, workdir }, app.agent.agent);
+const [major, minor] = /(\d+)\.(\d+)/.exec(git(shared.dir, "--version")).slice(1).map(Number);
+
+for (const [name, prepare] of Object.entries(ATTACKS)) {
+  test(`seguridad: un .git ajeno no ejecuta nada sin preguntar: ${name}`, async () => {
+    const mark = marker();
+    const { dir, command, since = [0, 0] } = prepare(mark);
+    if (dir && fs.existsSync(path.join(dir, "a.txt")) && !name.includes("submódulo")) {
+      stale(dir);
+    }
+    // El ataque es de verdad: git, tal cual, ejecuta el programa
+    if (major > since[0] || (major === since[0] && minor >= since[1])) {
+      const args = command.split("&&").pop().trim().split(" ").slice(1);
+      spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 30000 });
+      assert.ok(mark.ran(), "la vía tiene que funcionar sin protección para que esta prueba diga algo");
+    }
+    const app = makeApp(dir);
+    const reply = await ask(app, command);
+    assert.equal(reply.allow, false);
+    assert.equal(app.asked.length, 1, "tiene que preguntar");
+    assert.match(app.asked[0], /el git de esta carpeta puede ejecutar programas/);
+    assert.ok(!mark.ran(), "ni al comprobarlo se ejecuta nada");
+    // Tampoco con «sí a todo»
+    app.setYolo(true);
+    assert.equal((await ask(app, command)).allow, false);
+  });
+}
+
+test("seguridad: un repositorio cuyos ficheros están en otra carpeta pregunta (git diff enseñaría lo de fuera)", async () => {
+  const dir = repo();
+  const outside = path.join(shared.dir, "fuera");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "a.txt"), "cosas de fuera\n");
+  git(dir, "config", "core.worktree", slash(outside));
+  assert.match(git(dir, "diff"), /cosas de fuera/);
+  assert.equal(await gitRisk(dir), "core.worktree");
+});
+
+test("seguridad: lo que git no puede abrir o leer se pregunta, y fuera de un repositorio no", async () => {
+  const broken = repo();
+  configure(broken, "[esto no es una sección");
+  assert.ok(await gitRisk(broken));
+  const empty = fs.mkdtempSync(path.join(shared.dir, "vacia-"));
+  assert.equal(await gitRisk(empty), null);
+});
+
+test("un repositorio normal no pregunta en cada git status", async () => {
+  const dir = repo();
+  // Lo que dejan git clone, git config, Git LFS, husky y los programas más usados
+  configure(
+    dir,
+    `[core]
+	hooksPath = .husky/_
+	autocrlf = input
+	fsmonitor = true
+	untrackedCache = true
+	sshCommand = ssh -i ~/.ssh/trabajo
+	editor = code --wait
+[remote "origin"]
+	url = git@github.com:ana/proyecto.git
+	fetch = +refs/heads/*:refs/remotes/origin/*
+	gh-resolved = base
+[branch "main"]
+	remote = origin
+	merge = refs/heads/main
+	vscode-merge-base = origin/main
+[user]
+	name = Ana
+	signingkey = ~/.ssh/id_ed25519.pub
+[commit]
+	gpgsign = true
+[gpg]
+	format = ssh
+[pull]
+	rebase = true
+[alias]
+	st = status -sb
+[credential]
+	helper = store
+[lfs]
+	repositoryformatversion = 0
+[lfs "https://github.com/ana/proyecto.git/info/lfs"]
+	access = basic
+[filter "lfs"]
+	required = true
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	process = git-lfs filter-process
+[merge "ours"]
+	driver = true
+[diff "lockb"]
+	binary = true
+[gitflow "branch"]
+	master = main
+[hook "linter"]
+	event = pre-commit
+	command = npm run lint`,
+  );
+  // husky y Git LFS ponen hooks, pero ninguno que se ejecute al mirar
+  fs.mkdirSync(path.join(dir, ".husky", "_"), { recursive: true });
+  for (const name of ["pre-commit", "post-checkout", "post-merge", "pre-push"]) {
+    fs.writeFileSync(path.join(dir, ".husky", "_", name), "#!/bin/sh\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, ".git", "hooks", name), "#!/bin/sh\n", { mode: 0o755 });
+  }
+  assert.equal(await gitRisk(dir), null);
+  const app = makeApp(dir);
+  for (const command of ["git status", "git diff --stat", "git log --oneline -5", "git show HEAD", "ls && git status"]) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+  assert.deepEqual(app.asked, []);
+
+  // Una subcarpeta, un worktree, un clon parcial y uno con sparse-checkout
+  fs.mkdirSync(path.join(dir, "src"));
+  assert.equal(await gitRisk(path.join(dir, "src")), null);
+  const clean = repo();
+  const worktree = path.join(shared.dir, `worktree${++count}`);
+  git(clean, "worktree", "add", "-q", worktree);
+  assert.equal(await gitRisk(worktree), null);
+  git(clean, "config", "uploadpack.allowFilter", "true");
+  const url = `file://${process.platform === "win32" ? "/" : ""}${slash(clean)}`;
+  const filtered = path.join(shared.dir, `parcial${++count}`);
+  git(shared.dir, "clone", "-q", "--filter=blob:none", url, filtered);
+  assert.equal(await gitRisk(filtered), null);
+  git(filtered, "sparse-checkout", "set", "src");
+  assert.equal(await gitRisk(filtered), null);
+  // Con submódulos de verdad, desde el proyecto y desde dentro de uno
+  const parent = repo();
+  git(parent, "submodule", "--quiet", "add", url, "lib");
+  assert.equal(await gitRisk(parent), null);
+  assert.equal(await gitRisk(path.join(parent, "lib")), null);
+});
+
+test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar git", async () => {
+  const mark = marker();
+  const dir = repo();
+  const sub = repo(path.join(dir, "otro"));
+  configure(sub, `[filter "x"]\n\tclean = ${mark.command}`);
+  assert.equal(await commandGitRisk("git status", dir), null);
+  assert.equal(await commandGitRisk("cd otro && ls", dir), null);
+  for (const command of ["cd otro && git status", 'cd "otro"; git diff', "git -C otro status", "git --no-pager -C otro log", "cd $X && git status", "cd - && git status", "cd ot* && git status"]) {
+    assert.ok(await commandGitRisk(command, dir), command);
+  }
+  assert.equal(await commandGitRisk("git diff -C HEAD", dir), null);
+  assert.equal(await commandGitRisk("git log --format='%h' && cd .", dir), null);
+  // Lo aprobado para una carpeta, en un repositorio que ejecuta programas, también se pregunta
+  const app = makeApp(dir);
+  app.grants.allowPattern("bash", "git status*", "otro");
+  assert.equal((await ask(app, "git status", "otro")).allow, false);
+});
+
+test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mirar, aunque la comprobación fallara", () => {
+  const mark = marker();
+  const { dir, sub } = nested();
+  hook(sub, mark);
+  configure(sub, `[core]\n\tfsmonitor = ${mark.command}\n[diff]\n\texternal = ${mark.command}`);
+  change(sub);
+  git(sub, "commit", "-qam", "dos");
+  mark.ran();
+  // Con su último commit firmado y preparado: git status con resumen comprobaría la firma
+  const signed = git(sub, "cat-file", "commit", "HEAD").replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n");
+  git(sub, "update-ref", "HEAD", execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], { cwd: sub, input: signed, encoding: "utf8" }).trim());
+  configure(sub, `[gpg]\n\tprogram = ${slash(mark.script)}\n[log]\n\tshowSignature = true`);
+  git(dir, "add", "sub");
+  configure(dir, "[diff]\n\tsubmodule = diff\n[status]\n\tsubmoduleSummary = true");
+  const run = (args, env) => {
+    stale(dir);
+    stale(sub);
+    spawnSync("git", args, { cwd: dir, env: { ...process.env, ...env }, timeout: 30000 });
+    return mark.ran();
+  };
+  for (const args of [["status"], ["diff"], ["show"], ["log", "-p"]]) {
+    assert.equal(run(args, gitSafetyEnv("git status")), false, args.join(" "));
+    assert.equal(run(args, {}), true, args.join(" "));
+  }
+  // Un submódulo que ya no está en el índice, pero sí en los commits: git-risk.ts no lo ve
+  git(dir, "commit", "-qm", "sub otra vez");
+  git(dir, "rm", "-q", "-f", "--cached", "sub");
+  for (const args of [["show"], ["log", "-p"]]) {
+    assert.equal(run(args, gitSafetyEnv("git status")), false, args.join(" "));
+    assert.equal(run(args, {}), true, args.join(" "));
+  }
+  hook(dir, mark);
+  assert.equal(run(["status"], gitSafetyEnv("git status")), false);
+  assert.equal(run(["status"], {}), true);
+  // Una mezcla con conflicto, que git repite con el programa de mezclar del repositorio si se lo piden (git 2.35)
+  const merged = repo();
+  git(merged, "checkout", "-q", "-b", "otra");
+  fs.writeFileSync(path.join(merged, "a.txt"), "otra\n");
+  git(merged, "commit", "-qam", "otra");
+  git(merged, "checkout", "-q", "main");
+  change(merged);
+  git(merged, "commit", "-qam", "dos");
+  git(merged, "merge", "-q", "-s", "ours", "-m", "mezcla", "otra");
+  fs.writeFileSync(path.join(merged, ".gitattributes"), "* merge=x\n");
+  configure(merged, `[merge "x"]\n\tdriver = ${mark.command}\n[log]\n\tdiffMerges = remerge`);
+  const show = (env) => {
+    spawnSync("git", ["log", "-m", "-p"], { cwd: merged, env: { ...process.env, ...env }, timeout: 30000 });
+    return mark.ran();
+  };
+  assert.equal(show(gitSafetyEnv("git log -m -p")), false);
+  assert.equal(show({}), major > 2 || minor >= 35);
+  // Git LFS no baja nada para enseñar cambios, pero sí al cambiar de rama
+  assert.equal(gitSafetyEnv("git diff && git log -p").GIT_LFS_SKIP_SMUDGE, "1");
+  for (const command of ["git checkout main", "git status && git pull", "npm test"]) {
+    assert.equal(gitSafetyEnv(command).GIT_LFS_SKIP_SMUDGE, undefined, command);
+  }
+  // Un fichero al que solo le ha cambiado la fecha no sale como cambiado
+  const same = repo();
+  stale(same);
+  assert.equal(execFileSync("git", ["diff", "--name-only"], { cwd: same, env: { ...process.env, ...gitSafetyEnv("git status") }, encoding: "utf8" }), "");
+});
+
+test("seguridad: las opciones de git que escriben o ejecutan se reconocen aunque se escriban con comillas o barras", () => {
+  for (const command of ['git diff --out""put=src/a.ts', "git log --out'put'=package.json", "git diff --out\\put=a.ts", 'git diff --ext""-diff', 'git diff --no-in""dex a b', "git show --remerge-diff", 'git log --diff-""merges=remerge -p', "git diff --submodule=diff", "git log -p --submodule"]) {
+    assert.equal(evaluate(DEFAULT_PERMISSION, "bash", command), "ask", command);
+  }
+  for (const command of ["git log --author='Ana O' -3", 'git diff -- "a b.txt"', "git log --format='%h %s'", "git show stash@{0}", "git diff --submodule=short"]) {
+    assert.equal(evaluate(DEFAULT_PERMISSION, "bash", command), "allow", command);
+  }
+});
+
+test("seguridad: las instantáneas no ejecutan nada de un repositorio metido en el proyecto, y /undo sigue funcionando", async () => {
+  for (const setting of ["filter", "fsmonitor"]) {
+    const mark = marker();
+    const dir = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+    fs.writeFileSync(path.join(dir, "b.txt"), "uno\n");
+    const sub = repo(path.join(dir, "sub"));
+    configure(sub, setting === "filter" ? `[filter "x"]\n\tclean = ${mark.command}` : `[core]\n\tfsmonitor = ${mark.command}`);
+    attributes(sub, "* filter=x");
+    const snapshots = new Snapshots(dir, true);
+    const before = await snapshots.track();
+    fs.writeFileSync(path.join(dir, "b.txt"), "dos\n");
+    fs.writeFileSync(path.join(dir, "c.txt"), "nuevo\n");
+    change(sub);
+    const after = await snapshots.track();
+    assert.ok(before && after);
+    assert.deepEqual((await snapshots.revert(before, after)).files.sort(), ["b.txt", "c.txt"]);
+    assert.equal(fs.readFileSync(path.join(dir, "b.txt"), "utf8"), "uno\n");
+    assert.ok(!fs.existsSync(path.join(dir, "c.txt")));
+    assert.equal(fs.readFileSync(path.join(sub, "a.txt"), "utf8"), "dos\n");
+    assert.ok(!mark.ran(), setting);
+  }
+});
+
+test("seguridad: un hook tuyo con git no se ejecuta en un repositorio que ejecuta programas hasta que confías en la carpeta", async () => {
+  const mark = marker();
+  const dir = repo();
+  const config = { onStart: [{ command: "git status --short" }] };
+  const [normal] = await runHooks(config, { event: "onStart", root: dir });
+  assert.equal(normal.code, 0);
+  configure(dir, `[filter "x"]\n\tclean = ${mark.command}`);
+  attributes(dir, "* filter=x");
+  change(dir);
+  const [blocked] = await runHooks(config, { event: "onStart", root: dir });
+  assert.notEqual(blocked.code, 0);
+  assert.match(blocked.output, /No se ha ejecutado.*vipcode trust/);
+  assert.ok(!mark.ran());
+  trust.trustProject(dir);
+  const [trusted] = await runHooks(config, { event: "onStart", root: dir });
+  assert.equal(trusted.code, 0);
+  assert.ok(mark.ran());
+});
+
+test("seguridad: /commit avisa antes de mirar si el que ejecuta programas es un submódulo", async () => {
+  const mark = marker();
+  const { dir, sub } = nested();
+  configure(sub, `[filter "x"]\n\tclean = ${mark.command}`);
+  attributes(sub, "* filter=x");
+  change(sub);
+  const app = makeApp(dir);
+  const notices = [];
+  await app.handleCommand("/commit Cambia algo", { info() {}, error() {}, block() {}, notice: (text) => notices.push(text), select: async () => false });
+  assert.match(notices.join("\n"), /ejecuta programas \(sub: filter\.x\.clean\)/);
+  assert.ok(!mark.ran());
+});
+
+test.after(() => mock.close());

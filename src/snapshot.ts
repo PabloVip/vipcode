@@ -124,6 +124,9 @@ export class Snapshots {
     if (!(await this.available())) {
       return null;
     }
+    if (!(await this.forgetNested())) {
+      return null;
+    }
     const add = await this.git(["add", "--all", "--", "."], 60000);
     if (add.code !== 0) {
       debugLog("snapshot add", add.stderr);
@@ -139,6 +142,23 @@ export class Snapshots {
       return null;
     }
     return tree.stdout.trim();
+  }
+
+  // Quita del índice los repositorios que haya dentro del proyecto (submódulos y otros). Si ya están, «git add» lanza otro git
+  // dentro de cada uno para ver si ha cambiado, y ese ejecuta lo que diga la configuración de allí. Como si fueran nuevos, solo
+  // lee en qué commit están, que es lo único que guarda la instantánea
+  private async forgetNested(): Promise<boolean> {
+    const list = await this.git(["ls-files", "--stage", "-z"], 60000);
+    const nested = list.stdout.split("\0").filter((entry) => entry.startsWith("160000 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1));
+    if (nested.some((file) => file.includes("\ufffd"))) {
+      // Un nombre que no es UTF-8 no se podría quitar: mejor sin instantánea
+      return false;
+    }
+    const result = list.code === 0 && nested.length > 0 ? await this.git(["update-index", "--force-remove", "-z", "--stdin"], 60000, `${nested.join("\0")}\0`) : list;
+    if (result.code !== 0) {
+      debugLog("snapshot ls-files", result.stderr);
+    }
+    return result.code === 0;
   }
 
   // Ficheros que cambian entre dos instantáneas: A añadido, M modificado, D borrado
