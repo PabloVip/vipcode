@@ -27,6 +27,7 @@ import {
 import { BLOCK_CODE, type HookResult, hookNotice, hookReport, hooksFor, modifiedAt, relativeFile, runHooks, toolFile } from "./hooks.js";
 import type { LspManager } from "./lsp.js";
 import type { McpManager } from "./mcp.js";
+import { attachPdfs } from "./pdf.js";
 import { type PermissionReply, type PermissionRequest, permissionsFor, splitCommand } from "./permissions.js";
 import { systemPrompt } from "./prompt.js";
 import { type ChatResult, NoSlotError, type Router, type Slot, type Usage, type WorkKind, estimateTokens, matchesModel } from "./router.js";
@@ -800,12 +801,16 @@ export class Agent {
     }
   }
 
-  private buildUserMessage(input: UserInput): Message {
+  private async buildUserMessage(input: UserInput, signal?: AbortSignal): Promise<Message> {
     const mentions = expandMentions(input.text, this.deps.root, this.readTimes);
     for (const file of mentions.files) {
       this.events.onInfo?.(`  + adjunto ${file}`);
     }
-    const text = this.pendingNote + mentions.text;
+    const attached = await attachPdfs(mentions.text, mentions.pdfs, signal);
+    for (const problem of attached.failed) {
+      this.events.onNotice?.(problem);
+    }
+    const text = this.pendingNote + attached.text;
     this.pendingNote = "";
     const images = [...(input.images || []), ...mentions.images];
     if (images.length === 0) {
@@ -1161,7 +1166,8 @@ export class Agent {
       if (reports) {
         this.pendingNote += `${reports}\n\n`;
       }
-      this.session.messages.push(this.buildUserMessage(input));
+      const message = await this.buildUserMessage(input, signal);
+      this.session.messages.push(message);
       this.logEntry({ role: "user", text: input.display ?? input.text, images: input.images?.length || undefined });
       saveSession(this.session);
 
@@ -1333,12 +1339,14 @@ export class Agent {
       // Lo que hayas escrito mientras trabajaba se le entrega ahora, y tiene que contestarlo antes de seguir
       if (this.queue.length > 0) {
         for (const queued of this.queue.splice(0)) {
-          this.session.messages.push(
-            this.buildUserMessage({
+          const message = await this.buildUserMessage(
+            {
               text: `[Mensaje nuevo del usuario mientras trabajabas: contéstale en tu próxima respuesta antes de seguir con la tarea] ${queued.text}`,
               images: queued.images,
-            }),
+            },
+            signal,
           );
+          this.session.messages.push(message);
           this.logEntry({ role: "user", text: queued.text, images: queued.images?.length || undefined });
         }
         this.events.onInfo?.("(mensaje entregado al agente)");
