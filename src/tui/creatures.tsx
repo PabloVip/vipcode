@@ -325,7 +325,7 @@ export function makeCreature(seed = Math.floor(Math.random() * 4294967296)): Cre
   }
 
   const name = pick(FIRST) + (chance(0.35) ? pick(MIDDLE) : "") + pick(LAST);
-  const message = rare ? t`¡Un ${name} dorado! Qué suerte` : pick(MESSAGES).replace("{name}", name);
+  const message = rare ? t`¡Un ${name} dorado! Qué suerte` : t(pick(MESSAGES)).replace("{name}", name);
   return { name, message, color: body, rare, pixels: grid, big: detailed(grid, { body, light, shade, outline }) };
 }
 

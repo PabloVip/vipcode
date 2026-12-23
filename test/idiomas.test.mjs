@@ -118,6 +118,27 @@ test("idiomas: no hay textos en español sin traducción (nuevos: ponlos con t`�
   }
 });
 
+// Constantes de textos que se usan sin t(…) porque se traducen después, y dónde
+const TRANSLATED_LATER = {
+  BUILD: "checkPart (long-running.ts), como las demás alternativas",
+  FILES: "prepareTutorial (tutorial.ts)",
+  INIT_TEMPLATE: "expandCommand (commands.ts)",
+  PERIOD: "quota y fromHeaders (limits.ts)",
+  RETIRED_INTERFACES: "loadConfig (config.ts)",
+  RETIRED_PROVIDERS: "aquí solo se mira si está; el texto pasa por t(…) en la línea siguiente (discovery.ts)",
+  REVIEWER: "quien enseña la descripción de un agente",
+  TOO_BIG: "notReviewed (review.ts)",
+  TOO_MANY: "notReviewed (review.ts)",
+  UNTITLED: "sessionTitle (session.ts): se guarda en español",
+  WORK_NAMES: "statsReport (session.ts)",
+};
+
+test("idiomas: las constantes marcadas con msg(…) pasan por t(…) al enseñarlas", () => {
+  const bare = texts.bare.filter(({ name }) => !Object.hasOwn(TRANSLATED_LATER, name));
+  assert.deepEqual(bare.map(({ file, line, name }) => `${file}:${line}: ${name}`), []);
+  assert.deepEqual(Object.keys(TRANSLATED_LATER).filter((name) => !texts.bare.some((item) => item.name === name)), []);
+});
+
 test("idiomas: t() da el español tal cual o el inglés, y un valor con llaves dentro no se toca", () => {
   assert.equal(language(), "es");
   assert.equal(t("Sí"), "Sí");
@@ -365,6 +386,13 @@ test("idiomas: la ayuda, doctor, los modelos, los límites, las sesiones y la co
   assert.match(trust, /will run any command without asking you/);
   assert.match(trust, /will run by itself, without asking you, every time the agent finishes: npm test/);
   assertEnglish(trust);
+  // Los ajustes sin riesgo, por su nombre
+  const settings = { order: ["x"], favorites: ["p/m"], bashTimeoutMs: 5, stickyWaitMs: 1, verifyCode: false, showReasoning: false, notify: "off", ranking: { enabled: false } };
+  fs.writeFileSync(path.join(ws.proj, "vipcode.json"), JSON.stringify({ ...settings, language: "es" }));
+  const harmless = await run("trust");
+  assert.match(harmless, /It only changes harmless settings: the order of the models, which models are used, how long commands can take/);
+  assert.doesNotMatch(harmless, /language\b(?! servers)/);
+  assertEnglish(harmless);
   await mock.close();
   ws.cleanup();
 });

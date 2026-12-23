@@ -564,7 +564,7 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   if (retired) {
     delete raw.interfaz;
     delete raw.fullscreen;
-    const notice = t`La interfaz «${retired}» ya no está en vipcode: ahora se usa la pantalla completa (/interfaz para elegir otra).`;
+    const notice = t`La interfaz «${t(retired)}» ya no está en vipcode: ahora se usa la pantalla completa (/interfaz para elegir otra).`;
     try {
       writeFileAtomic(CONFIG_PATH, JSON.stringify(raw, null, 2));
     } catch {

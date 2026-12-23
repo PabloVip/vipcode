@@ -47,7 +47,21 @@ export function looksSpanish(text) {
 
 // Lo que no ve nadie: los registros de depuración, las expresiones regulares y las comparaciones
 const HIDDEN_CALLS = /^(debugLog|new RegExp|RegExp|path\.\w+|.*\.(startsWith|endsWith|includes|indexOf|split|has|get|replace|test|match))$/;
+// Lo que pregunta por una clave de la tabla, sin sacar el texto
+const LOOKUPS = /^Object\.(hasOwn|keys)$/;
 const COMPARISONS = new Set([K.EqualsEqualsEqualsToken, K.ExclamationEqualsEqualsToken]);
+
+// Una constante (en mayúsculas) de textos marcados con msg(…): uno, o una tabla o lista de ellos. Se queda en español hasta
+// pasar por t(…)
+function isTextConstant(node) {
+  const isMarked = (value) => value.kind === K.CallExpression && value.expression.text === "msg";
+  const init = node.initializer;
+  if (!init || node.name.kind !== K.Identifier || !/^[A-Z][A-Z\d_]+$/.test(node.name.text)) {
+    return false;
+  }
+  const values = init.kind === K.ObjectLiteralExpression ? init.properties.map((property) => property.initializer) : init.kind === K.ArrayLiteralExpression ? [...init.elements] : [init];
+  return values.some((value) => value && isMarked(value));
+}
 
 export function scan(files = sourceFiles()) {
   const api = new API();
@@ -56,6 +70,9 @@ export function scan(files = sourceFiles()) {
   const prefixes = new Set();
   const loose = [];
   const wrong = [];
+  // Las constantes con textos y dónde se usan sin t(…)
+  const constants = new Set();
+  const bare = [];
   try {
     for (const file of files) {
       const text = fs.readFileSync(path.join(ROOT, file), "utf8");
@@ -70,6 +87,19 @@ export function scan(files = sourceFiles()) {
         } else if (literalText(node) === null) {
           visit(node);
         }
+      };
+      const visitNames = (node, translated) => {
+        if (node.kind === K.ImportDeclaration || node.kind === K.ExportDeclaration) {
+          return;
+        }
+        if (node.kind === K.VariableDeclaration && isTextConstant(node)) {
+          constants.add(node.name.text);
+        } else if (node.kind === K.Identifier && !translated) {
+          bare.push({ file, line: line(node), name: node.text });
+        }
+        const call = node.kind === K.CallExpression ? text.slice(node.expression.pos, node.expression.end).trim() : "";
+        const inside = translated || call === "t" || LOOKUPS.test(call);
+        node.forEachChild((child) => (node.kind === K.VariableDeclaration && child === node.name ? undefined : visitNames(child, inside)));
       };
       const visit = (node) => {
         if (node.kind === K.ImportDeclaration || node.kind === K.ExportDeclaration || node.kind === K.LiteralType || node.kind === K.RegularExpressionLiteral) {
@@ -127,17 +157,21 @@ export function scan(files = sourceFiles()) {
         node.forEachChild(visit);
       };
       source.forEachChild(visit);
+      source.forEachChild((node) => visitNames(node, false));
     }
   } finally {
     api.close();
   }
-  return { used, prefixes, loose, wrong };
+  return { used, prefixes, loose, wrong, bare: bare.filter((item) => constants.has(item.name)) };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { used, loose, wrong } = scan(process.argv.length > 2 ? process.argv.slice(2) : undefined);
+  const { used, loose, wrong, bare } = scan(process.argv.length > 2 ? process.argv.slice(2) : undefined);
   for (const item of loose) {
     console.log(`${item.file}:${item.line}: ${JSON.stringify(item.text)}`);
+  }
+  for (const { file, line, name } of bare) {
+    console.log(`${file}:${line}: ${name} sin t(…)`);
   }
   console.log(`${used.size} textos con traducción, ${loose.length} sin ella${wrong.length > 0 ? `\n${wrong.join("\n")}` : ""}`);
 }

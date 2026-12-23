@@ -125,7 +125,7 @@ export async function runAcp(defaults: SessionDefaults): Promise<number> {
     return serve(defaults);
   }
   if (tty.isatty(0)) {
-    console.error(HELP);
+    console.error(t(HELP));
     return 1;
   }
   return guard();

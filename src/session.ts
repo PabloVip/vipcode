@@ -77,7 +77,7 @@ export function statsReport(stats: SessionStats | undefined): string[] {
     .map(([kind, name]) => {
       const table = work[kind];
       const done = table && typeof table === "object" ? byCount(table).filter(([, count]) => typeof count === "number") : [];
-      return done.length > 0 ? `${name}: ${done.slice(0, 3).map(([model, count]) => `${model} (${count})`).join(", ")}${done.length > 3 ? t` y ${done.length - 3} más` : ""}` : "";
+      return done.length > 0 ? `${t(name)}: ${done.slice(0, 3).map(([model, count]) => `${model} (${count})`).join(", ")}${done.length > 3 ? t` y ${done.length - 3} más` : ""}` : "";
     })
     .filter(Boolean);
   if (kinds.length > 0) {

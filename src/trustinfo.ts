@@ -349,7 +349,7 @@ function describeConfig(data: Json, mine: Json, report: TrustReport) {
         report.changes.push(t`le pasará a la IA ficheros de fuera de esta carpeta: ${joinList(far, Infinity)}`);
       }
       if (near.length > 0) {
-        report.settings.push(key === "instructions" ? t`instrucciones extra (${joinList(near.map((item) => short(item, 40)))})` : SETTINGS[key]);
+        report.settings.push(key === "instructions" ? t`instrucciones extra (${joinList(near.map((item) => short(item, 40)))})` : t(SETTINGS[key]));
       }
     } else if (key === "skills") {
       const now = current(mine, key) as Json;
@@ -379,7 +379,7 @@ function describeConfig(data: Json, mine: Json, report: TrustReport) {
         if (key === "model") {
           report.settings.push(t`el modelo (${value ? short(value, 40) : t("rotación automática")})`);
         } else {
-          report.settings.push(key === "maxSteps" ? t`los pasos por mensaje (${short(value, 10)})` : SETTINGS[key]);
+          report.settings.push(key === "maxSteps" ? t`los pasos por mensaje (${short(value, 10)})` : t(SETTINGS[key]));
         }
       }
     } else {
