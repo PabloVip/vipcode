@@ -6,12 +6,13 @@ import path from "node:path";
 import { test } from "node:test";
 import { ROOT, contentText, provider, startMock, systemEnv, tempWorkspace } from "./helpers/mock-llm.mjs";
 
+const { removeTemp, removeTempOrWarn } = await import("../scripts/temporales.mjs");
 const SCRIPT = path.join(ROOT, "scripts", "banco-tareas.mjs");
 const banco = await import("../scripts/banco-tareas.mjs");
 const noSandbox = banco.canSandbox() ? false : "en este Node no funciona --permission";
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-banco-prueba-"));
-const remove = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+const remove = (dir) => assert.equal(removeTemp(dir), null);
 
 test("banco: cada tarea está mal planteada si de partida ya está bien o su solución no vale", { skip: noSandbox }, () => {
   assert.ok(banco.TASKS.length >= 13);
@@ -311,6 +312,43 @@ test("banco: --contra intercala las dos versiones, alterna cuál empieza y apunt
     await mock.close();
     ws.cleanup();
     remove(other);
+  }
+});
+
+test("carpetas temporales: se borran aunque un programa que se está cerrando siga escribiendo en ellas", async () => {
+  const dir = tempDir();
+  // Crea ficheros nuevos sin parar durante medio segundo, como un npm que ha quedado en marcha
+  const writer = spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const end = Date.now() + 500;
+    for (let i = 0; Date.now() < end; i++) {
+      try {
+        fs.mkdirSync("nueva/" + (i % 50), { recursive: true });
+        fs.writeFileSync("nueva/" + (i % 50) + "/" + i, "x");
+      } catch {}
+      if (i === 200) console.log("listo");
+    }
+  `], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+  const closed = new Promise((resolve) => writer.on("close", resolve));
+  await new Promise((resolve) => writer.stdout.once("data", resolve));
+  assert.equal(removeTemp(dir), null);
+  await closed;
+  assert.ok(!fs.existsSync(dir));
+});
+
+test("carpetas temporales: si no se puede borrar, los scripts avisan y siguen", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "aquí los permisos no lo impiden" }, (t) => {
+  const parent = tempDir();
+  const dir = path.join(parent, "dentro");
+  fs.mkdirSync(dir);
+  fs.chmodSync(parent, 0o500);
+  try {
+    assert.equal(removeTemp(dir, 1)?.code, "EACCES");
+    const warned = t.mock.method(console, "error", () => {});
+    removeTempOrWarn(dir);
+    assert.match(warned.mock.calls[0].arguments[0], /^Aviso: no he podido borrar la carpeta temporal .*dentro \(EACCES\)/);
+  } finally {
+    fs.chmodSync(parent, 0o700);
+    remove(parent);
   }
 });
 

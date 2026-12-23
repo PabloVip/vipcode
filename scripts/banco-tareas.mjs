@@ -34,6 +34,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { removeTempOrWarn } from "./temporales.mjs";
 
 // Ojo: nada de dist/ se carga arriba. Los módulos de vipcode fijan su carpeta de datos al cargarse, y antes hay que
 // cambiarla por la temporal
@@ -887,7 +888,7 @@ export async function runTask(task, extra = {}, model = null, dist = DIST) {
     };
   } finally {
     await app.shutdown();
-    fs.rmSync(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeTempOrWarn(project);
   }
 }
 
@@ -1157,7 +1158,7 @@ async function main() {
       fs.writeFileSync(out, JSON.stringify(result, null, 2));
     }
     for (const home of homes.values()) {
-      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      removeTempOrWarn(home);
     }
   };
   if (other) {
