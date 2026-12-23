@@ -6,7 +6,7 @@ import path from "node:path";
 import { HOME_DIR, isInside, protectedDirs } from "./paths.js";
 import { hooksPaths, realPath } from "./permissions.js";
 import type { NetworkAccess, SandboxSettings } from "./sandbox-config.js";
-import { findProgram, withoutSecrets } from "./shell.js";
+import { withoutSecrets } from "./shell.js";
 
 // Qué puede hacer un comando aislado, igual para todos los sistemas: seatbelt.ts lo convierte en un perfil de macOS y
 // bubblewrap.ts en las opciones de bwrap. Todas las rutas son las de verdad, sin enlaces simbólicos por el camino
@@ -133,10 +133,7 @@ function linkedDirs(repo: string, entry: string, gitDir: string): string[] {
 }
 
 // pnpm enlaza los ficheros de cada proyecto con los de su almacén: con otro, se niega a seguir con lo que ya hay instalado
-function pnpmDirs(home: string): string[] {
-  if (!findProgram("pnpm")) {
-    return [];
-  }
+export function pnpmDirs(home = os.homedir()): string[] {
   const data = process.platform === "darwin" ? path.join(home, "Library", "pnpm") : path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "pnpm");
   const cache = process.platform === "darwin" ? path.join(home, "Library", "Caches", "pnpm") : path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "pnpm");
   return [path.join(process.env.PNPM_HOME || data, "store"), path.join(data, "store"), cache];

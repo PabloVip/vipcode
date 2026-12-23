@@ -7,9 +7,9 @@ import path from "node:path";
 import { bwrapPlan, findBwrap } from "./bubblewrap.js";
 import { realPath } from "./permissions.js";
 import { type SandboxSettings, sandboxSettings } from "./sandbox-config.js";
-import { type SandboxPolicy, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
+import { type SandboxPolicy, pnpmDirs, sandboxEnv, sandboxPolicy } from "./sandbox-policy.js";
 import { SANDBOX_EXEC, seatbeltArgs } from "./seatbelt.js";
-import type { Shell } from "./shell.js";
+import { type Shell, findProgram } from "./shell.js";
 
 // Los comandos del agente, aislados del resto del ordenador («sandbox» en la configuración): escriben solo en el proyecto y en
 // temporales, no leen tus secretos y tienen la red que digas. Es una segunda barrera, no la única: se siguen pidiendo los
@@ -115,8 +115,11 @@ export function prepareSandbox(settings: SandboxSettings, root: string): Sandbox
   }
   let policy: SandboxPolicy;
   try {
+    // En Linux solo se puede montar lo que existe
+    if (process.platform === "linux" && findProgram("pnpm")) {
+      pnpmDirs().forEach((dir) => fs.mkdirSync(dir, { recursive: true }));
+    }
     policy = sandboxPolicy(settings, root, sessionDirs().tmp);
-    // Tienen que existir para poder montarlas. Las crea vipcode: no están en un sitio donde pueda haber puesto un enlace un comando
     fs.mkdirSync(policy.cache, { recursive: true, mode: 0o700 });
   } catch (err) {
     return { problem: (err as Error).message, fix: "" };
@@ -232,8 +235,8 @@ export function isolate(config: unknown, root: string, outside: boolean): Isolat
       child.once("error", done);
     },
     note(code, text) {
-      // El «git» y el «python3» de macOS se quejan de no poder guardar una caché suya, y siguen
-      const output = text.replace(/^.*xcrun_db.*$/gm, "");
+      // Avisos de programas que siguen igual: el «git» de macOS, que no puede guardar una caché suya, y pnpm sin tu .npmrc
+      const output = text.replace(/^.*(xcrun_db|\bWARN\b).*$/gm, "");
       const notes: string[] = [];
       if (appeared.length > 0) {
         notes.push(`[Aislamiento] El comando ha creado ${appeared.map((file) => path.relative(policy.root, file)).join(" y ")}, con lo que git ejecutaría programas: se ha borrado.`);

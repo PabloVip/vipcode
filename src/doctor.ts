@@ -14,6 +14,7 @@ import { HOOK_EVENTS, HOOK_LABELS, hooksFor } from "./hooks.js";
 import { installedLanguageServers } from "./lsp.js";
 import { REPO_URL, VERSION } from "./meta.js";
 import { AUTH_PATH, HOME_DIR } from "./paths.js";
+import { sandboxStatus } from "./sandbox.js";
 import { stripControl } from "./sanitize.js";
 import { commandShell, findProgram } from "./shell.js";
 import { compareVersions, latestRelease, packageRoot } from "./update.js";
@@ -119,6 +120,9 @@ export async function doctorReport(app: App): Promise<string> {
   lines.push(rg ? ok("ripgrep: búsquedas rápidas") : note(`ripgrep no está (opcional, busca más rápido): ${install({ darwin: "brew install ripgrep", linux: "sudo apt install ripgrep", win32: "winget install BurntSushi.ripgrep.MSVC" })}`));
   const copier = clipboardProgram();
   lines.push(copier ? ok(`/copiar usa ${copier}`) : warn("No hay programa para copiar: /copiar se lo pedirá a la terminal. En Linux instala wl-clipboard (Wayland) o xclip"));
+
+  const sandbox = sandboxStatus(app.config.sandbox, app.root);
+  lines.push({ off: note, on: ok, missing: bad }[sandbox.state](sandbox.text));
 
   // Tus datos: solo para tu usuario
   if (process.platform !== "win32") {

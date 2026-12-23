@@ -37,6 +37,7 @@ import { type TutorialCard, type TutorialEvent, isTutorialDir, tutorialCard, tut
 import { INTERFACES, interfaceFor } from "./interfaces.js";
 import { formatTodos, resolvePath, truncate } from "./tools.js";
 import { wildcardMatch } from "./match.js";
+import { sandboxStatus } from "./sandbox.js";
 import { showControl, showLine, stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
 import { type ProjectTrust, projectTrust } from "./trust.js";
@@ -214,6 +215,11 @@ export class App {
       }
     }
     this.config = loadConfig(root, { trusted: this.trusted });
+    // Has pedido aislar los comandos y no se puede: que lo sepas antes de que te pregunte por cada uno
+    const sandbox = sandboxStatus(this.config.sandbox, root);
+    if (sandbox.state === "missing" && !configNotices.includes(sandbox.text)) {
+      configNotices.push(sandbox.text);
+    }
     this.providers = buildProviders(this.config);
     this.ranking = this.buildRanking();
     this.router = new Router(this.config, this.providers, this.ranking);
@@ -277,6 +283,10 @@ export class App {
     } else {
       this.grants = new SessionGrants();
     }
+  }
+
+  yoloNotice(): string {
+    return `Modo yolo: apruebo todo sin preguntar en esta sesión (las reglas «deny» se respetan). ${sandboxStatus(this.config.sandbox, this.root).text}.`;
   }
 
   reloadProviders() {
@@ -1587,7 +1597,7 @@ export class App {
         const value = arg === "" ? !this.yolo : arg === "on";
         this.setYolo(value);
         if (value) {
-          ui.notice("Modo yolo: apruebo todo sin preguntar en esta sesión (las reglas «deny» se respetan).");
+          ui.notice(this.yoloNotice());
         } else {
           ui.info("Modo yolo desactivado: vuelvo a preguntar.");
         }
@@ -1641,6 +1651,7 @@ export class App {
             `Claves:          ${AUTH_PATH}`,
             `Estado:          ${STATE_PATH}`,
             `Carpeta:         ${HOME_DIR}`,
+            `Aislamiento:     ${sandboxStatus(this.config.sandbox, this.root).text}`,
             `Hooks:           ${hookCount(this.config.hooks)} (/hooks los enseña)`,
           ].join("\n"),
         );
