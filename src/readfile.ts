@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import fs from "node:fs";
 
+// Ningún fichero de texto que se escriba a mano llega a esto
+const MAX_PROJECT_FILE = 1024 * 1024;
+
 // El texto de un fichero que puede venir con el proyecto, o null si no es un fichero normal o pasa de «max» bytes. Un enlace a
 // /dev/zero o una tubería con el nombre de un fichero de siempre dejarían vipcode leyendo hasta agotar la memoria, o esperando
 // para siempre. Con «links» en false, tampoco se siguen los enlaces
-export function readRegular(file: string, max = Number.POSITIVE_INFINITY, links = true): string | null {
+export function readRegular(file: string, max = MAX_PROJECT_FILE, links = true): string | null {
   let fd: number | null = null;
   try {
     // Se mira antes de abrir, porque abrir un dispositivo ya puede hacer algo; y después, por si ha cambiado entre medias

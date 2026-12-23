@@ -40,7 +40,7 @@ import { formatTodos, resolvePath, truncate } from "./tools.js";
 import { wildcardMatch } from "./match.js";
 import { showControl, showLine, stripControl } from "./sanitize.js";
 import { isSecretPath } from "./secrets.js";
-import { type ProjectTrust, projectTrust } from "./trust.js";
+import { type ProjectTrust, projectTrust, unreadableReason } from "./trust.js";
 import { joinList } from "./trustinfo.js";
 
 export interface SelectItem<T> {
@@ -209,7 +209,11 @@ export class App {
     this.trust = projectTrust(root);
     this.trusted = options.trusted ?? this.trust.trusted;
     if (!this.trusted) {
-      const notice = showLine(`No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`);
+      const notice = showLine(
+        this.trust.unreadable.length > 0
+          ? `${unreadableReason(this.trust)}.`
+          : `No estoy usando la configuración que trae esta carpeta (${joinList(this.trust.files, Infinity)}). Si es tuya o te fías de ella, escribe «vipcode trust» en la terminal para usarla.`,
+      );
       if (!configNotices.includes(notice)) {
         configNotices.push(notice);
       }
@@ -238,6 +242,7 @@ export class App {
       this.mcp = new McpManager(this.config.mcp, root);
     }
     this.snapshots = new Snapshots(root, this.config.snapshot !== false);
+    this.snapshots.onDisabled = (reason) => this.agent.events.onNotice?.(`Sin instantáneas en esta carpeta: ${reason}. Mientras tanto, /undo solo deshace lo que el agente cambie con sus herramientas, no lo que hagan los comandos.`);
     this.agent = new Agent(
       {
         router: this.router,
@@ -257,17 +262,24 @@ export class App {
 
   async ask(request: PermissionRequest, agent: AgentDefinition): Promise<PermissionReply> {
     const permission = permissionsFor(this.config.permission, agent.permission);
-    // En un repositorio que puede hacer que git ejecute programas, ningún comando con git se aprueba solo
+    // En un repositorio que puede hacer que git ejecute programas, ningún comando con git se aprueba solo, salvo si has dicho que
+    // confías en la carpeta. Se mira cada vez: «vipcode trust» en otra terminal vale sin cerrar vipcode
     const risk = request.kind === "bash" ? await commandGitRisk(request.subject, path.resolve(this.root, request.workdir || ".")) : null;
-    if (risk) {
-      request = { ...request, force: true, title: `${request.title} (el git de esta carpeta puede ejecutar programas: ${risk})` };
+    const forced = risk !== null && !projectTrust(this.root).folderTrusted;
+    if (forced) {
+      request = { ...request, force: true, title: `${request.title} (el git de esta carpeta puede ejecutar programas: ${risk}; si te fías de ella, «vipcode trust» en la terminal)` };
     }
-    return createAsker(
+    const reply = await createAsker(
       () => permission,
       this.grants,
       (req) => this.promptPermission(req, agent),
       this.root,
     )(request);
+    if (forced && reply.feedback?.startsWith("no hay nadie")) {
+      // Con «vipcode run»: aquí --yolo no sirve, así que se dice lo que sí
+      return { ...reply, feedback: `no hay nadie para aprobarlo y esto se pregunta también con --yolo: el git de esta carpeta puede ejecutar programas (${risk}). Si el usuario se fía de ella, que escriba «vipcode trust»` };
+    }
+    return reply;
   }
 
   setYolo(value: boolean) {
@@ -1041,8 +1053,8 @@ export class App {
     // Un repositorio cuya configuración de git (o la de un submódulo) ejecuta programas (filtros, includes…: un .git descargado,
     // por ejemplo) los ejecutaría al preparar y al confirmar: se avisa y se pregunta siempre, también con /commit <mensaje>
     const risk = await gitRisk(root);
-    if (risk) {
-      ui.notice(`Ojo: la configuración de git de este repositorio ejecuta programas (${risk}), y git add y git commit los usarían. Si no la has puesto tú, revisa .git/config antes de seguir.`);
+    if (risk && !projectTrust(this.root).folderTrusted) {
+      ui.notice(`Ojo: el git de este repositorio puede ejecutar programas (${risk}), y git add y git commit los usarían. Si no lo has puesto tú, revisa .git/config antes de seguir; si te fías de la carpeta, «vipcode trust» en la terminal y no vuelvo a preguntarlo.`);
       const go = ui.select ? await ui.select("¿Sigo con el commit?", [{ label: "No", value: false }, { label: "Sí, la configuración es mía", value: true }]) : false;
       if (!go) {
         ui.info("No he hecho nada.");

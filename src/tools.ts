@@ -17,6 +17,7 @@ import { MAX_RUNNING, type BackgroundJob, allJobs, findJob, jobState, readJob, r
 import { type Permission, type PermissionReply, type PermissionRequest, evaluate } from "./permissions.js";
 import { stripControl } from "./sanitize.js";
 import { isInside, protectedDirs } from "./paths.js";
+import { oddForSearch } from "./odd-files.js";
 import { listFiles } from "./filelist.js";
 import { findLongRunning, looksLikeServer } from "./long-running.js";
 import { spawnGroup, watchChild } from "./process.js";
@@ -1267,13 +1268,22 @@ function ripgrepProgram(): string | null {
   return ripgrepPath;
 }
 
-// ripgrep es mucho más rápido en proyectos grandes; devuelve null si falla para usar la búsqueda propia
-function ripgrep(args: string[], cwd: string, signal?: AbortSignal): Promise<{ code: number; stdout: string } | null> {
+// Lo que se espera a rg como mucho
+const SEARCH_MS = 60000;
+
+// ripgrep es mucho más rápido en proyectos grandes; devuelve null si falla para usar la búsqueda propia. «cut»: se ha parado
+// porque no terminaba, y lo encontrado es solo una parte
+function ripgrep(args: string[], cwd: string, signal?: AbortSignal): Promise<{ code: number; stdout: string; cut?: boolean } | null> {
   return new Promise((resolve) => {
+    let cut = false;
     const child = spawn(ripgrepProgram() || "rg", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     const onAbort = () => child.kill("SIGTERM");
     signal?.addEventListener("abort", onAbort);
+    const timer = setTimeout(() => {
+      cut = true;
+      child.kill("SIGKILL");
+    }, Number(process.env.VIPCODE_SEARCH_MS) || SEARCH_MS);
     // Como texto: así una letra de varios bytes (ñ, á, €) no se rompe si llega partida entre dos trozos
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (text: string) => {
@@ -1281,10 +1291,16 @@ function ripgrep(args: string[], cwd: string, signal?: AbortSignal): Promise<{ c
         stdout += text;
       }
     });
-    child.on("error", () => resolve(null));
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
     child.on("close", (code) => {
+      clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      if (code === 0 || code === 1) {
+      if (cut) {
+        resolve({ code: 0, stdout: stdout.slice(0, stdout.lastIndexOf("\n") + 1), cut });
+      } else if (code === 0 || code === 1) {
         resolve({ code: code ?? 1, stdout });
       } else if (code === 2 && stdout.trim() !== "") {
         // 2 con resultados: ha encontrado cosas pero alguna carpeta no se podía leer (sin permiso): valen igual
@@ -1371,7 +1387,15 @@ const grepTool: Tool = {
       if (args.include) {
         rgArgs.push("-g", globPattern(String(args.include)));
       }
-      for (const ignored of protectedIgnore(dir)) {
+      // Si no se puede fiar de los ficheros de ignorar del proyecto, se busca sin ellos y se salta lo mismo que sin rg
+      const odd = await oddForSearch(dir, { single: single !== null, include: args.include ? globPattern(String(args.include)) : undefined, signal: ctx.signal });
+      if (ctx.signal?.aborted) {
+        return "Cancelado por el usuario";
+      }
+      if (odd) {
+        rgArgs.push("--no-ignore");
+      }
+      for (const ignored of [...(odd ? IGNORE : ["**/node_modules", "**/.git"]), ...protectedIgnore(dir)]) {
         rgArgs.push("-g", `!${ignored}`);
       }
       // rg entiende solo el UTF-16 con BOM; si buscas en un fichero UTF-16 sin ella, se le dice cuál es
@@ -1383,8 +1407,12 @@ const grepTool: Tool = {
       rgArgs.push("--", single ?? ".");
       const found = await ripgrep(rgArgs, dir, ctx.signal);
       if (found) {
+        const notes = [
+          ...(found.cut ? ["[la búsqueda tardaba demasiado y se ha parado: puede haber más. Busca en una carpeta más concreta con path]"] : []),
+          ...(odd ? [`[sin tener en cuenta los .gitignore y parecidos: ${odd}]`] : []),
+        ];
         if (found.code === 1 || found.stdout.trim() === "") {
-          return "Sin coincidencias.";
+          return [found.cut ? "Error: no ha dado tiempo a encontrar nada." : "Sin coincidencias.", ...notes].join("\n");
         }
         const lines = found.stdout
           .split("\n")
@@ -1392,9 +1420,9 @@ const grepTool: Tool = {
           .map((line) => line.replace(/\r$/, "").replace(/^\.\//, "").replace(/^([^:]+):(\d+):/, (_, file: string, n: string) => `${fromRoot(file)}:${n}: `));
         const shown = hideSecrets(lines);
         if (shown.length > 200) {
-          return `${shown.slice(0, 200).join("\n")}\n[… limitado a 200 resultados]`;
+          return [...shown.slice(0, 200), "[… limitado a 200 resultados]", ...notes].join("\n");
         }
-        return shown.length > 0 ? shown.join("\n") : "Sin coincidencias.";
+        return [...(shown.length > 0 ? shown : ["Sin coincidencias."]), ...notes].join("\n");
       }
     }
 

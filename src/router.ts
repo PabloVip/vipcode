@@ -8,7 +8,7 @@ import type {
   ChatCompletionMessageToolCall,
   ChatCompletionTool,
 } from "openai/resources/chat/completions";
-import { CLAUDE_CONTENT, type ClaudeOptions, askClaude, claudeClient, claudeProblem } from "./anthropic.js";
+import { CLAUDE_CONTENT, ClaudeRefusal, type ClaudeOptions, askClaude, claudeClient, claudeProblem } from "./anthropic.js";
 import { readAuth, resolveCredentials } from "./auth.js";
 import { addSpend, capValue, formatUSD, isPaid, priceFor, readSpend, totalCost } from "./cost.js";
 import type { Config, ModelConfig, ProviderConfig } from "./config.js";
@@ -1627,7 +1627,8 @@ export class Router {
           action = "modelo descartado";
         } else {
           excluded.add(slot.key);
-          if (info.kind === "other") {
+          // Que Claude no quiera contestar a algo no es que falle: con lo siguiente contestará
+          if (info.kind === "other" && !(err instanceof ClaudeRefusal)) {
             failed.push({ slot, startedAt });
           }
           action = "pruebo otro";

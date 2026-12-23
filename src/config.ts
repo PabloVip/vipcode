@@ -5,6 +5,7 @@ import path from "node:path";
 import { capValue, stricterCap } from "./cost.js";
 import { retiredInterface } from "./interfaces.js";
 import { CONFIG_PATH, HOME_DIR, ensureHomeDir, isDataDir, writeFileAtomic } from "./paths.js";
+import { readRegular } from "./readfile.js";
 import { projectTrust } from "./trust.js";
 
 export { CONFIG_PATH, HOME_DIR, SESSIONS_DIR, STATE_PATH } from "./paths.js";
@@ -501,10 +502,11 @@ export function jsonProblem(err: unknown): string {
   return position ? `no es JSON válido (carácter ${Number(position[1]) + 1})` : "no es JSON válido";
 }
 
-function readJson(file: string): Record<string, unknown> {
+function readJson(file: string, fromProject = false): Record<string, unknown> {
   let text: string;
   try {
-    text = fs.readFileSync(file, "utf8");
+    // La del proyecto puede no ser un fichero de verdad (trust.ts ya lo ha mirado, pero puede haber cambiado)
+    text = fromProject ? (readRegular(file) ?? "") : fs.readFileSync(file, "utf8");
   } catch (err) {
     throw new Error(`No se pudo leer ${file}: ${(err as Error).message}`);
   }
@@ -576,7 +578,7 @@ export function loadConfig(root: string = process.cwd(), options: { trusted?: bo
   const ownModels: Record<string, unknown> = { ...(config.models || {}) };
   if (trusted) {
     for (const file of projectConfigFiles(root)) {
-      config = mergeConfig(config, readJson(file));
+      config = mergeConfig(config, readJson(file, true));
     }
   }
   if (trusted && Array.isArray(config.providers)) {

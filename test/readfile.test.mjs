@@ -63,6 +63,12 @@ const tool = (root, name, args) =>
 const cases = {
   "el .gitignore": { pipe: ".gitignore", code: (root) => `await (await import(${dist("filelist.js")})).scanFiles(${root})` },
   "un comando .md": { pipe: "ordenes/a.md", code: (root) => `(await import(${dist("frontmatter.js")})).readMarkdownDir([${root} + "/ordenes"], ${root})` },
+  "la configuración de vipcode": {
+    pipe: "vipcode.json",
+    code: (root) => `const { App } = await import(${dist("app.js")});
+      const { configNotices } = await import(${dist("config.js")});
+      if (new App(${root}).trusted || !/vipcode\\.json no se puede leer, no es un fichero normal/.test(configNotices.join())) throw new Error("no lo dice")`,
+  },
   "la configuración de git": { pipe: "sub/.git/config", code: (root) => `(await import(${dist("permissions.js")})).gitInternalPath("sub/a.txt", ${root})` },
   "un fichero que lee el modelo": { pipe: "a.txt", code: (root) => tool(root, "read_file", { path: "a.txt" }) },
   "una imagen que lee el modelo": { pipe: "a.png", code: (root) => tool(root, "read_file", { path: "a.png" }) },
@@ -78,3 +84,21 @@ for (const [name, { pipe, code }] of Object.entries(cases)) {
     assert.match(run.stdout, /sigue/, run.stderr || "se ha quedado esperando");
   });
 }
+
+test("seguridad: con una configuración del proyecto que no se puede leer no se confía en la carpeta", async () => {
+  const { projectTrust, trustProject } = await import("../dist/trust.js");
+  const root = project("enorme");
+  trustProject(root);
+  assert.equal(projectTrust(root).folderTrusted, true);
+  const file = path.join(root, "vipcode.json");
+  fs.writeFileSync(file, `{"maxSteps": 7}${" ".repeat(1024 * 1024)}`);
+  const trust = projectTrust(root);
+  assert.deepEqual([trust.trusted, trust.folderTrusted, trust.unreadable], [false, false, ["vipcode.json"]]);
+  const run = spawnSync(process.execPath, [path.resolve("dist", "index.js"), "trust"], { cwd: root, encoding: "utf8", timeout: 30000 });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout + run.stderr, /vipcode\.json no se puede leer.*pasa de 1 MB/);
+  assert.equal(projectTrust(root).folderTrusted, false);
+  // Un poco más pequeña, sí
+  fs.writeFileSync(file, `{"maxSteps": 7}${" ".repeat(1000 * 1024)}`);
+  assert.deepEqual(projectTrust(root).files, ["vipcode.json"]);
+});

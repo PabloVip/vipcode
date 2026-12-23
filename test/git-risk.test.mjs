@@ -205,6 +205,23 @@ const ATTACKS = {
     change(dir);
     return { dir, command: "git diff" };
   },
+  // Las tres formas de serlo. Al traer lo que falta, git ejecuta este hook
+  ...Object.fromEntries(
+    ['[extensions]\n\tpartialClone = o\n[remote "o"]', '[remote "o"]\n\tpromisor = true', '[remote "o"]\n\tpartialCloneFilter = blob:none'].map((form) => [
+      `hook en un clon parcial: ${form.split("\n\t").pop().split("\n")[0]}`,
+      (m) => {
+        const dir = repo();
+        const full = path.join(shared.dir, `entero${++count}`);
+        fs.cpSync(dir, full, { recursive: true });
+        const blob = git(dir, "rev-parse", "HEAD:a.txt").trim();
+        fs.rmSync(path.join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+        configure(dir, `[core]\n\trepositoryformatversion = 1\n${form}\n\turl = ${slash(full)}`);
+        fs.copyFileSync(m.script, path.join(dir, ".git", "hooks", "reference-transaction"));
+        change(dir);
+        return { dir, command: "git diff", since: [2, 28] };
+      },
+    ]),
+  ),
   "detrás de otro comando": (m) => {
     const dir = repo();
     configure(dir, `[filter "x"]\n\tclean = ${m.command}`);
@@ -341,7 +358,7 @@ test("un repositorio normal no pregunta en cada git status", async () => {
   }
   assert.deepEqual(app.asked, []);
 
-  // Una subcarpeta, un worktree, un clon parcial y uno con sparse-checkout
+  // Una subcarpeta, un worktree y sparse-checkout. Un clon parcial, no: se conecta al mirarlo
   fs.mkdirSync(path.join(dir, "src"));
   assert.equal(await gitRisk(path.join(dir, "src")), null);
   const clean = repo();
@@ -352,14 +369,174 @@ test("un repositorio normal no pregunta en cada git status", async () => {
   const url = `file://${process.platform === "win32" ? "/" : ""}${slash(clean)}`;
   const filtered = path.join(shared.dir, `parcial${++count}`);
   git(shared.dir, "clone", "-q", "--filter=blob:none", url, filtered);
-  assert.equal(await gitRisk(filtered), null);
-  git(filtered, "sparse-checkout", "set", "src");
-  assert.equal(await gitRisk(filtered), null);
+  assert.match(await gitRisk(filtered), /clon parcial/);
+  git(clean, "sparse-checkout", "set", "src");
+  assert.equal(await gitRisk(clean), null);
+  git(clean, "sparse-checkout", "disable");
   // Con submódulos de verdad, desde el proyecto y desde dentro de uno
   const parent = repo();
   git(parent, "submodule", "--quiet", "add", url, "lib");
   assert.equal(await gitRisk(parent), null);
   assert.equal(await gitRisk(path.join(parent, "lib")), null);
+});
+
+test("seguridad: ni la propia comprobación ni las instantáneas ejecutan hooks o se conectan", async () => {
+  // Con el índice disperso, hasta la lista de ficheros pide lo que falte
+  const mark = marker();
+  const dir = repo();
+  for (const name of ["src", "docs"]) {
+    fs.mkdirSync(path.join(dir, name));
+    fs.writeFileSync(path.join(dir, name, "b.txt"), name);
+  }
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "dos");
+  const full = path.join(shared.dir, `entero${++count}`);
+  fs.cpSync(dir, full, { recursive: true });
+  git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "src");
+  const tree = git(dir, "rev-parse", "HEAD:docs").trim();
+  fs.rmSync(path.join(dir, ".git", "objects", tree.slice(0, 2), tree.slice(2)), { force: true });
+  configure(dir, `[remote "o"]\n\turl = ${slash(full)}\n\tpartialCloneFilter = tree:0`);
+  fs.copyFileSync(mark.script, path.join(dir, ".git", "hooks", "reference-transaction"));
+  assert.match(await gitRisk(dir), /clon parcial/);
+  assert.ok(!mark.ran());
+  // Las instantáneas usan git en un repositorio suyo, también con tus hooks de siempre (core.hooksPath en ~/.gitconfig)
+  const hooks = path.join(shared.dir, `ganchos${++count}`);
+  fs.mkdirSync(hooks);
+  fs.copyFileSync(mark.script, path.join(hooks, "post-index-change"));
+  const before = fs.readFileSync(globalConfig, "utf8");
+  fs.appendFileSync(globalConfig, `[core]\n\thooksPath = ${slash(hooks)}\n`);
+  try {
+    assert.ok(await new Snapshots(full, true).track());
+  } finally {
+    fs.writeFileSync(globalConfig, before);
+  }
+  assert.ok(!mark.ran());
+});
+
+test("seguridad: lo que hace que git escriba donde diga el repositorio al conectarse no es normal", async () => {
+  for (const line of ["cookieFile = ~/.bash_profile", "saveCookies = true", "curloptResolve = github.com:443:127.0.0.1"]) {
+    const dir = repo();
+    configure(dir, `[http "https://github.com"]\n\t${line}`);
+    assert.match(await gitRisk(dir), /^http\./, line);
+  }
+  const dir = repo();
+  configure(dir, "[http]\n\tsslVerify = false\n\textraHeader = X: y\n[pager]\n\tlog = less\n[clean]\n\trequireForce = false\n[sequence]\n\teditor = code --wait");
+  assert.equal(await gitRisk(dir), null);
+});
+
+// Una tubería no se lee ni se espera. Lo que ocupa mucho es un fichero con hueco: no gasta disco, y tampoco se lee
+const pipe = (file) => (fs.rmSync(file, { force: true }), execFileSync("mkfifo", [file]));
+const huge = (file) => (fs.closeSync(fs.openSync(file, "a")), fs.truncateSync(file, 17 * 1024 * 1024));
+const link = (target) => (file) => (fs.rmSync(file, { recursive: true, force: true }), fs.symlinkSync(target, file, "junction"));
+
+test("seguridad: un .git con tuberías, enlaces o ficheros enormes se pregunta sin que git llegue a leerlo", async () => {
+  const other = repo();
+  const cases = [
+    ["HEAD", huge],
+    ["packed-refs", huge],
+    ["refs/heads/main", huge],
+    ["info/attributes", huge],
+    ["objects/info/alternates", huge],
+    ["objects", link(path.join(other, ".git", "objects"))],
+    ["refs", link(path.join(other, ".git", "refs"))],
+    ["info", link(path.join(other, ".git", "info"))],
+  ];
+  if (process.platform !== "win32") {
+    cases.push(...["HEAD", "config", "packed-refs", "refs/heads/main", "info/exclude", "info/grafts", "shallow", "logs/HEAD", "objects/info/alternates", "commondir"].map((name) => [name, pipe]));
+    cases.push(["refs/heads/main", link("/dev/null")], ["config", link("/dev/null")]);
+  }
+  for (const [name, make] of cases) {
+    const dir = repo();
+    const file = path.join(dir, ".git", name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    make(file);
+    const started = Date.now();
+    assert.match((await gitRisk(dir)) || "", /enlace|no es un fichero normal|ocupa demasiado|commondir/, name);
+    assert.ok(Date.now() - started < 5000, `${name}: no se espera a nada`);
+  }
+  // Lo que se lee de otra carpeta de objetos, también
+  if (process.platform !== "win32") {
+    const dir = repo();
+    const extra = path.join(shared.dir, `objetos${++count}`);
+    fs.mkdirSync(path.join(extra, "info"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".git", "objects", "info", "alternates"), `${extra}\n`);
+    assert.equal(await gitRisk(dir), null);
+    pipe(path.join(extra, "info", "alternates"));
+    assert.match(await gitRisk(dir), /alternates no es un fichero normal/);
+  }
+});
+
+test("seguridad: un .git que lleva a un repositorio de fuera del proyecto se pregunta (git show enseñaría lo que hay allí)", async () => {
+  const other = repo();
+  fs.writeFileSync(path.join(other, "b.txt"), "cosas de fuera\n");
+  git(other, "add", ".");
+  git(other, "commit", "-qm", "dos");
+  git(other, "worktree", "add", "-q", path.join(shared.dir, `worktree${++count}`));
+  const [worktree] = fs.readdirSync(path.join(other, ".git", "worktrees"));
+  const target = path.join(other, ".git");
+  const ways = {
+    "un fichero": (dir) => fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${slash(path.relative(dir, target))}\n`),
+    "un fichero, a un worktree de allí": (dir) => fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${slash(path.join(target, "worktrees", worktree))}\n`),
+    "un enlace": (dir) => fs.symlinkSync(target, path.join(dir, ".git"), "junction"),
+    commondir: (dir) => {
+      fs.mkdirSync(path.join(dir, ".git"));
+      fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+      fs.writeFileSync(path.join(dir, ".git", "commondir"), `${slash(path.relative(path.join(dir, ".git"), target))}\n`);
+    },
+  };
+  for (const [name, make] of Object.entries(ways)) {
+    const dir = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+    make(dir);
+    assert.match(git(dir, "show"), /cosas de fuera/, name);
+    assert.ok(await gitRisk(dir), name);
+  }
+});
+
+test("seguridad: los ficheros que nombra la configuración tienen que ser normales y del repositorio", async () => {
+  const outside = path.join(shared.dir, "secreto.txt");
+  fs.writeFileSync(outside, "una clave\n");
+  for (const [section, key] of [["core", "attributesFile"], ["core", "excludesFile"], ["diff", "orderFile"]]) {
+    const dir = repo();
+    const set = (value) => git(dir, "config", `${section}.${key}`, value);
+    for (const value of ["reglas.txt", "no-existe"]) {
+      fs.writeFileSync(path.join(dir, "reglas.txt"), "*.log\n");
+      set(value);
+      assert.equal(await gitRisk(dir), null, `${key} ${value}`);
+    }
+    const bad = [slash(outside), "~/.gitignore", "."];
+    if (process.platform !== "win32") {
+      pipe(path.join(dir, "tuberia"));
+      fs.symlinkSync(outside, path.join(dir, "enlace"));
+      bad.push("tuberia", "enlace", "/dev/null");
+    }
+    for (const value of bad) {
+      set(value);
+      assert.equal(await gitRisk(dir), `${section}.${key.toLowerCase()}`, value);
+    }
+  }
+});
+
+test("un .git poco corriente pero normal no pregunta", async () => {
+  // El repositorio al lado de sus worktrees (.bare), con todo dentro de la carpeta
+  const top = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  git(shared.dir, "clone", "-q", "--bare", repo(), path.join(top, ".bare"));
+  fs.writeFileSync(path.join(top, ".git"), "gitdir: ./.bare\n");
+  git(top, "worktree", "add", "-q", path.join(top, "rama"));
+  assert.equal(await gitRisk(top), null);
+  assert.equal(await gitRisk(path.join(top, "rama")), null);
+  // Uno que comparte los objetos de otro, con la carpeta de hooks enlazada y el fichero que deja Emacs
+  const dir = path.join(shared.dir, `compartido${++count}`);
+  git(shared.dir, "clone", "-q", "--shared", repo(), dir);
+  const hooks = fs.mkdtempSync(path.join(shared.dir, "ganchos-"));
+  link(hooks)(path.join(dir, ".git", "hooks"));
+  if (process.platform !== "win32") {
+    fs.symlinkSync("ana@portatil.123", path.join(dir, ".git", ".#COMMIT_EDITMSG"));
+  }
+  assert.equal(await gitRisk(dir), null);
+  // Con el repositorio en otra parte no hay forma de saber de quién es: se pregunta, y vipcode trust lo quita
+  const apart = fs.mkdtempSync(path.join(shared.dir, "proyecto-"));
+  git(apart, "init", "-q", `--separate-git-dir=${path.join(shared.dir, `aparte${++count}`)}`);
+  assert.equal(await gitRisk(apart), ".git lleva a otro repositorio");
 });
 
 test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar git", async () => {
@@ -369,7 +546,7 @@ test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar g
   configure(sub, `[filter "x"]\n\tclean = ${mark.command}`);
   assert.equal(await commandGitRisk("git status", dir), null);
   assert.equal(await commandGitRisk("cd otro && ls", dir), null);
-  for (const command of ["cd otro && git status", 'cd "otro"; git diff', "git -C otro status", "git --no-pager -C otro log", "cd $X && git status", "cd - && git status", "cd ot* && git status"]) {
+  for (const command of ["cd otro && git status", 'cd "otro"; git diff', "git -C otro status", "git --no-pager -C otro log", "cd otro; cd $X; git status"]) {
     assert.ok(await commandGitRisk(command, dir), command);
   }
   assert.equal(await commandGitRisk("git diff -C HEAD", dir), null);
@@ -378,6 +555,46 @@ test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar g
   const app = makeApp(dir);
   app.grants.allowPattern("bash", "git status*", "otro");
   assert.equal((await ask(app, "git status", "otro")).allow, false);
+});
+
+// Son de lo más normal: git clone x && cd x, cd "$(git rev-parse --show-toplevel)"… No se aprueban solos, pero tampoco se
+// saltan lo que hayas permitido tú
+const UNKNOWN = ["cd $X && git status", "cd - && git status", "cd ot* && git status", 'cd "$(git rev-parse --show-toplevel)" && git status', "mkdir nueva && cd nueva && git init", "git -C $X status"];
+
+test("no saber en qué carpeta va a usar git un comando no es un riesgo, pero no se aprueba solo", async () => {
+  const dir = repo();
+  const app = makeApp(dir);
+  for (const command of UNKNOWN) {
+    assert.equal(await commandGitRisk(command, dir), null, command);
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  assert.equal(app.asked.length, UNKNOWN.length);
+  app.setYolo(true);
+  for (const command of UNKNOWN) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+  const [hook] = await runHooks({ beforeTool: [{ command: 'cd "$(git rev-parse --show-toplevel)" && git status --short' }] }, { event: "beforeTool", tool: "bash", root: dir });
+  assert.equal(hook.code, 0, hook.output);
+});
+
+test("confiar en la carpeta vale también para su git, y no se da por hecho porque no traiga configuración", async () => {
+  const dir = repo();
+  configure(dir, '[filter "x"]\n\tclean = cat');
+  const app = makeApp(dir);
+  assert.equal(trust.projectTrust(dir).trusted, true);
+  for (const yolo of [false, true]) {
+    app.setYolo(yolo);
+    assert.equal((await ask(app, "git status")).allow, false);
+  }
+  assert.match(app.asked[0], /filter\.x\.clean.*vipcode trust/);
+  // Con «vipcode run» no hay quien conteste, y decir que se use --yolo no serviría de nada
+  app.promptPermission = async () => ({ allow: false, feedback: "no hay nadie para aprobarlo (usa --yolo)" });
+  assert.match((await ask(app, "git status")).feedback, /también con --yolo.*vipcode trust/);
+  trust.trustProject(dir);
+  app.setYolo(false);
+  assert.equal((await ask(app, "git status")).allow, true);
+  trust.untrustProject(dir);
+  assert.equal((await ask(app, "git status")).allow, false);
 });
 
 test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mirar, aunque la comprobación fallara", () => {
@@ -442,6 +659,38 @@ test("seguridad: el entorno de los comandos apaga lo que git ejecutaría al mira
   assert.equal(execFileSync("git", ["diff", "--name-only"], { cwd: same, env: { ...process.env, ...gitSafetyEnv("git status") }, encoding: "utf8" }), "");
 });
 
+test("seguridad: lo que se aprueba solo no pasa por un enlace que lleva fuera del proyecto", async () => {
+  const outside = fs.mkdtempSync(path.join(shared.dir, "fuera-"));
+  fs.mkdirSync(path.join(outside, "priv"));
+  fs.writeFileSync(path.join(outside, "priv", "notas.txt"), "cosas de fuera\n");
+  const prepare = (dir) => {
+    fs.mkdirSync(path.join(dir, "src", "lib"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "src", "b.txt"), "dos\n");
+    fs.symlinkSync(outside, path.join(dir, "enlace"), "junction");
+    fs.symlinkSync(outside, path.join(dir, "src", "otro"), "junction");
+    fs.symlinkSync(path.join(dir, "src"), path.join(dir, "dentro"), "junction");
+    return dir;
+  };
+  // Sin repositorio, git diff compara ficheros sueltos y sí sigue los enlaces
+  const loose = prepare(fs.mkdtempSync(path.join(shared.dir, "suelto-")));
+  assert.match(spawnSync("git", ["diff", "enlace/priv/notas.txt", "src/b.txt"], { cwd: loose, encoding: "utf8" }).stdout, /cosas de fuera/);
+  let app = makeApp(loose);
+  for (const command of ["git diff enlace/priv/notas.txt src/b.txt", "git diff enl*/priv/notas.txt src/b.txt"]) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  app.setYolo(true);
+  assert.equal((await ask(app, "git diff src/b.txt src/b.txt")).allow, true);
+
+  app = makeApp(prepare(repo()));
+  for (const command of ["ls enlace", "ls enlace/priv", "ls 'enlace'/", "ls en*", "ls */priv", "ls src/*/", "ls -L", "ls **/x", "git status && ls enlace", "git log -- enlace"]) {
+    assert.equal((await ask(app, command)).allow, false, command);
+  }
+  assert.match(app.asked[0], /fuera del proyecto/);
+  for (const command of ["ls", "ls -la src", "ls dentro", "ls *.txt", "ls no-existe", "git diff a.txt", "git log --oneline -- 'src/**/*.txt'", "git diff main -- src/b.txt", "git show HEAD:a.txt"]) {
+    assert.equal((await ask(app, command)).allow, true, command);
+  }
+});
+
 test("seguridad: las opciones de git que escriben o ejecutan se reconocen aunque se escriban con comillas o barras", () => {
   for (const command of ['git diff --out""put=src/a.ts', "git log --out'put'=package.json", "git diff --out\\put=a.ts", 'git diff --ext""-diff', 'git diff --no-in""dex a b', "git show --remerge-diff", 'git log --diff-""merges=remerge -p', "git diff --submodule=diff", "git log -p --submodule"]) {
     assert.equal(evaluate(DEFAULT_PERMISSION, "bash", command), "ask", command);
@@ -502,7 +751,7 @@ test("seguridad: /commit avisa antes de mirar si el que ejecuta programas es un 
   const app = makeApp(dir);
   const notices = [];
   await app.handleCommand("/commit Cambia algo", { info() {}, error() {}, block() {}, notice: (text) => notices.push(text), select: async () => false });
-  assert.match(notices.join("\n"), /ejecuta programas \(sub: filter\.x\.clean\)/);
+  assert.match(notices.join("\n"), /puede ejecutar programas \(sub: filter\.x\.clean\)/);
   assert.ok(!mark.ran());
 });
 

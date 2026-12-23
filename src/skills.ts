@@ -7,6 +7,7 @@ import path from "node:path";
 import type { Config } from "./config.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { GLOBAL_SKILLS_DIR, isInside, realInside } from "./paths.js";
+import { readRegular } from "./readfile.js";
 import { findProgram } from "./shell.js";
 import { type Tool, truncate } from "./tools.js";
 
@@ -74,10 +75,8 @@ function readSkill(dir: string, where: string): SkillDefinition | null {
   if (!file) {
     return null;
   }
-  let text = "";
-  try {
-    text = fs.readFileSync(file, "utf8");
-  } catch {
+  const text = readRegular(file);
+  if (text === null) {
     return null;
   }
   const { data, body } = parseFrontmatter(text);
