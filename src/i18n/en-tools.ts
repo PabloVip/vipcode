@@ -277,6 +277,7 @@ export const TOOLS: Record<string, string> = {
   "No se pueden restaurar las instantáneas: {0}": "Snapshots can't be restored: {0}",
   "error de git": "git error",
   "git checkout falló: {0}": "git checkout failed: {0}",
+  "No se pueden comparar las instantáneas: {0}": "Can't compare the snapshots: {0}",
   // src/tools-base.ts
   "{0}\n\n[… {1} caracteres omitidos …]\n\n{2}": "{0}\n\n[… {1} characters left out …]\n\n{2}",
   ". Usa rutas relativas al proyecto: «.» es la carpeta del proyecto": ". Use paths relative to the project: \".\" is the project folder",

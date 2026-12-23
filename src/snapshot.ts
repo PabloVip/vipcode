@@ -55,6 +55,18 @@ const NO_COMMIT = `${"0".repeat(39)}1`;
 // Más repositorios sin commits que estos no caben en una orden
 const MAX_BARE = 200;
 
+// Qué hay en una ruta, sin seguir enlaces; undefined si no hay nada (tampoco si lo que tendría que ser su carpeta es un fichero)
+function statOf(file: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(file, { throwIfNoEntry: false });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
 // ¿No hay nada dentro, salvo carpetas vacías?
 function onlyFolders(dir: string): boolean {
   return fs.readdirSync(dir, { withFileTypes: true }).every((entry) => entry.isDirectory() && onlyFolders(path.join(dir, entry.name)));
@@ -339,7 +351,7 @@ export class Snapshots {
     const found = new Set<string>();
     for (const { status, file } of changes) {
       try {
-        if (status !== "D" || !fs.lstatSync(path.join(this.root, file), { throwIfNoEntry: false })?.isDirectory() || !foreign(file)) {
+        if (status !== "D" || !statOf(path.join(this.root, file))?.isDirectory() || !foreign(file)) {
           continue;
         }
       } catch {
@@ -381,13 +393,13 @@ export class Snapshots {
       let current = this.root;
       for (const part of parts.slice(0, -1)) {
         current = path.join(current, part);
-        const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+        const stat = statOf(current);
         if (!stat?.isDirectory()) {
           return !stat;
         }
       }
       const abs = path.join(this.root, change.file);
-      const stat = fs.lstatSync(abs, { throwIfNoEntry: false });
+      const stat = statOf(abs);
       if (stat?.isDirectory() && onlyFolders(abs)) {
         removeFolders(abs);
         return true;

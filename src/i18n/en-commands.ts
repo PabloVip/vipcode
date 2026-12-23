@@ -64,6 +64,8 @@ export const COMMANDS: Record<string, string> = {
   "No hay nada que deshacer.": "Nothing to undo.",
   "Ficheros restaurados: {0}": "Files restored: {0}",
   "No había cambios en ficheros.": "There were no file changes.",
+  "De ese mensaje no hay instantáneas de antes y de después, así que no sé qué cambiaron sus comandos y qué has cambiado tú: solo deshago lo que haya escrito el agente con sus herramientas en esta sesión. Mira si queda algo suyo.": "There are no before and after snapshots for that message, so I can't tell what its commands changed from what you changed: I only undo what the agent wrote with its tools in this session. Check whether anything of its is left.",
+  "De ese mensaje no hay instantáneas de antes y de después: solo rehago lo que escribió el agente con sus herramientas en esta sesión.": "There are no before and after snapshots for that message: I only redo what the agent wrote with its tools in this session.",
   deshecho: "undone",
   "He quitado ese mensaje de la conversación (/redo lo recupera).": "I've removed that message from the conversation (/redo brings it back).",
   "No hay nada que rehacer.": "Nothing to redo.",
