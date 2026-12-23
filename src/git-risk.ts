@@ -15,14 +15,18 @@ import { showLine } from "./sanitize.js";
 // Están también las que ejecutan algo pero no al mirar (alias, editor, merge.*.driver…), porque son de lo más normal
 const NORMAL = [
   // Secciones en las que nada se ejecuta al mirar el repositorio
-  /^(user|author|committer|branch|url|http|alias|advice|color|column|pull|push|fetch|rebase|commit|tag|log|status|init|i18n|index|pack|rerere|stash|checkout|worktree|merge|mergetool|difftool|guitool|gui|gitk|submodule|format|pretty|apply|am|blame|grep|notes|gc|maintenance|feature|receive|transfer|sendemail|interactive|trailer|extensions|fsmonitor)\./,
+  /^(user|author|committer|branch|url|alias|advice|color|column|pull|push|fetch|rebase|commit|tag|log|status|init|i18n|index|pack|rerere|stash|checkout|worktree|merge|mergetool|difftool|guitool|gui|gitk|submodule|format|pretty|apply|am|blame|grep|notes|gc|maintenance|feature|receive|transfer|sendemail|interactive|trailer|extensions|fsmonitor|clean|clone|fsck|help|pager|revert|review|safe|sequence|uploadpack|versionsort)\./,
+  // Menos lo que escribe en el fichero que diga (las cookies) o manda la conexión a otro servidor
+  /^http\.(?!(cookiefile|savecookies|curloptresolve)=)/,
   // De otros programas. Ninguna sección ni opción de git lleva un guion
   /^(svn|github|gitlab|hub|gitflow|gitbutler|gitreview|tgit|bugtraq|magit|forge|[a-z0-9]+-[a-z0-9-]+)\./,
   /^(core|remote|diff)\.[a-z0-9]+-[a-z0-9-]+=/,
   /^core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|protecthfs|protectntfs|symlinks|autocrlf|eol|safecrlf|checkroundtripencoding|hidedotfiles|longpaths|fscache|quotepath|untrackedcache|preloadindex|trustctime|checkstat|ignorestat|sparsecheckout|sparsecheckoutcone|splitindex|commitgraph|multipackindex|compression|loosecompression|bigfilethreshold|deltabasecachelimit|packedgitlimit|packedgitwindowsize|sharedrepository|attributesfile|excludesfile|whitespace|commentchar|commentstring|abbrev|notesref|fsync|fsyncmethod|fsyncobjectfiles|warnambiguousrefs|hookspath|editor|pager)=/,
   // El vigilante de ficheros que trae git, no un programa
   /^core\.fsmonitor=(true|false|yes|no|on|off|0|1|)$/i,
-  /^remote\.(url|pushurl|fetch|push|mirror|prune|prunetags|tagopt|skipdefaultupdate|skipfetchall|followremotehead|serveroption|proxy|proxyauthmethod|promisor|partialclonefilter|lfsurl|lfspushurl)=/,
+  /^remote\.(url|pushurl|fetch|push|mirror|prune|prunetags|tagopt|skipdefaultupdate|skipfetchall|followremotehead|serveroption|proxy|proxyauthmethod|lfsurl|lfspushurl)=/,
+  // Con lo que git se conecta a un remoto. Mirando solo se conecta en un clon parcial, y ese se pregunta siempre
+  /^(core\.(sshcommand|gitproxy|askpass)|remote\.(uploadpack|receivepack|vcs)|credential\.[a-z]+|protocol\.[a-z]+|ssh\.variant)=/,
   /^diff\.(algorithm|autorefreshindex|colormoved|colormovedws|context|dirstat|ignoresubmodules|indentheuristic|interhunkcontext|mnemonicprefix|noprefix|srcprefix|dstprefix|orderfile|relative|renamelimit|renames|statgraphwidth|statnamewidth|suppressblankempty|wserrorhighlight|tool|guitool|xfuncname|funcname|wordregex|binary|cachetextconv)=/,
   /^diff\.submodule=(short|log)$/,
   // Los hooks de la configuración (git 2.54), menos el que se ejecuta al mirar
@@ -33,9 +37,11 @@ const NORMAL = [
   /^lfs\.(repositoryformatversion|url|pushurl|access|locksverify|fetch[a-z]*|prune[a-z]*|storage|batch|concurrenttransfers|basictransfersonly|skipdownloaderrors|allowincompletepush|setlockablereadonly|sshtransfer|contenttype|activitytimeout|maxretries|maxretrydelay)=/,
   /^gpg\.(format|mintrustlevel|allowedsignersfile|revocationfile|program=(gpg2?|gpgsm|ssh-keygen)$)/,
 ];
-// Con lo que git se conecta a un remoto. Mirando solo se conecta en un clon parcial, a por lo que le falte
-const NETWORK = /^(core\.(sshcommand|gitproxy|askpass)|remote\.(uploadpack|receivepack|vcs)|credential\.[a-z]+|protocol\.[a-z]+|ssh\.variant)=/;
-const PARTIAL = /^(extensions\.partialclone|remote\.promisor)=/;
+// Un clon parcial: si le falta algo, git se conecta a por ello con solo mirar, y al recibirlo ejecuta hooks y escribe ficheros. Vale
+// cualquiera de las tres (promisor-remote.c y setup.c, en el código de git)
+const PARTIAL = /^(extensions\.partialclone|remote\.(promisor|partialclonefilter))=/;
+// Las órdenes de git de aquí: ni hooks ni conexiones
+const QUIET = { args: ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"], env: { GIT_NO_LAZY_FETCH: "1" } };
 
 // Submódulos que se miran como mucho: cada uno son tres órdenes de git
 const MAX_REPOS = 300;
@@ -44,7 +50,7 @@ const MAX_REPOS = 300;
 // si es normal o no hay ninguno. La configuración la lee el propio git: así no hay forma de escribirla que él entienda y aquí no
 export async function gitRisk(dir: string, seen = new Set<string>()): Promise<string | null> {
   // Primero lo que no puede llevar saltos de línea: así el nombre de una carpeta no puede hacerse pasar por otra respuesta
-  const found = await runGit(dir, ["rev-parse", "--is-inside-work-tree", "--absolute-git-dir", "--git-path", "hooks/post-index-change", "--show-cdup"]);
+  const found = await runGit(dir, ["rev-parse", "--is-inside-work-tree", "--absolute-git-dir", "--git-path", "hooks/post-index-change", "--show-cdup"], QUIET);
   if (found.code !== 0) {
     // Si git no lo puede abrir, el comando tampoco debería poder; pero la shell puede usar otro git
     return hasGitEntry(dir) ? "git no puede abrir el repositorio" : null;
@@ -64,26 +70,29 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   if ([hook, `${hook}.exe`].some((file) => fs.existsSync(path.resolve(dir, file)))) {
     return "hook post-index-change";
   }
-  const lists = [await runGit(dir, ["config", "--local", "--includes", "-z", "--list"])];
+  const lists = [await runGit(dir, ["config", "--local", "--includes", "-z", "--list"], QUIET)];
   // La de cada carpeta de trabajo, si la hay
   const own = path.join(gitDir, "config.worktree");
   if (fs.existsSync(own)) {
-    lists.push(await runGit(dir, ["config", "--file", own, "--includes", "-z", "--list"]));
+    lists.push(await runGit(dir, ["config", "--file", own, "--includes", "-z", "--list"], QUIET));
   }
   if (lists.some((list) => list.code !== 0)) {
     return "no se puede leer su configuración";
   }
   const entries = lists.flatMap((list) => list.stdout.split("\0").filter(Boolean)).map(parseEntry);
-  const partial = entries.some((entry) => PARTIAL.test(entry.text));
+  // Antes que nada que pueda pedir lo que falta (con sparse-checkout, hasta la lista de ficheros)
+  if (entries.some((entry) => PARTIAL.test(entry.text))) {
+    return "es un clon parcial, que se conecta al mirarlo";
+  }
   for (const { key, text, value } of entries) {
     if (text.startsWith("core.worktree=")) {
       // Los ficheros están en otra carpeta: normal en un submódulo, y solo si esa carpeta es de este repositorio. Si no, un
       // «git diff» enseñaría ficheros de fuera del proyecto
-      const other = await runGit(path.resolve(gitDir, value), ["rev-parse", "--absolute-git-dir"]);
+      const other = await runGit(path.resolve(gitDir, value), ["rev-parse", "--absolute-git-dir"], QUIET);
       if (other.code !== 0 || other.stdout.trim() !== gitDir) {
         return "core.worktree";
       }
-    } else if (!NORMAL.some((pattern) => pattern.test(text)) && (partial || !NETWORK.test(text))) {
+    } else if (!NORMAL.some((pattern) => pattern.test(text))) {
       return showLine(key).slice(0, 80);
     }
   }
@@ -92,7 +101,7 @@ export async function gitRisk(dir: string, seen = new Set<string>()): Promise<st
   }
   // git status y git diff lanzan otro git en cada submódulo, con la configuración que tenga allí
   const top = path.resolve(dir, up);
-  const files = await runGit(top, ["-c", "core.fsmonitor=false", "ls-files", "--stage", "-z"]);
+  const files = await runGit(top, [...QUIET.args, "ls-files", "--stage", "-z"], QUIET);
   if (files.code !== 0) {
     return "no se puede leer su índice";
   }

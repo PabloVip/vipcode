@@ -205,6 +205,23 @@ const ATTACKS = {
     change(dir);
     return { dir, command: "git diff" };
   },
+  // Las tres formas de serlo. Al traer lo que falta, git ejecuta este hook
+  ...Object.fromEntries(
+    ['[extensions]\n\tpartialClone = o\n[remote "o"]', '[remote "o"]\n\tpromisor = true', '[remote "o"]\n\tpartialCloneFilter = blob:none'].map((form) => [
+      `hook en un clon parcial: ${form.split("\n\t").pop().split("\n")[0]}`,
+      (m) => {
+        const dir = repo();
+        const full = path.join(shared.dir, `entero${++count}`);
+        fs.cpSync(dir, full, { recursive: true });
+        const blob = git(dir, "rev-parse", "HEAD:a.txt").trim();
+        fs.rmSync(path.join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+        configure(dir, `[core]\n\trepositoryformatversion = 1\n${form}\n\turl = ${slash(full)}`);
+        fs.copyFileSync(m.script, path.join(dir, ".git", "hooks", "reference-transaction"));
+        change(dir);
+        return { dir, command: "git diff", since: [2, 28] };
+      },
+    ]),
+  ),
   "detrás de otro comando": (m) => {
     const dir = repo();
     configure(dir, `[filter "x"]\n\tclean = ${m.command}`);
@@ -341,7 +358,7 @@ test("un repositorio normal no pregunta en cada git status", async () => {
   }
   assert.deepEqual(app.asked, []);
 
-  // Una subcarpeta, un worktree, un clon parcial y uno con sparse-checkout
+  // Una subcarpeta, un worktree y sparse-checkout. Un clon parcial, no: se conecta al mirarlo
   fs.mkdirSync(path.join(dir, "src"));
   assert.equal(await gitRisk(path.join(dir, "src")), null);
   const clean = repo();
@@ -352,14 +369,59 @@ test("un repositorio normal no pregunta en cada git status", async () => {
   const url = `file://${process.platform === "win32" ? "/" : ""}${slash(clean)}`;
   const filtered = path.join(shared.dir, `parcial${++count}`);
   git(shared.dir, "clone", "-q", "--filter=blob:none", url, filtered);
-  assert.equal(await gitRisk(filtered), null);
-  git(filtered, "sparse-checkout", "set", "src");
-  assert.equal(await gitRisk(filtered), null);
+  assert.match(await gitRisk(filtered), /clon parcial/);
+  git(clean, "sparse-checkout", "set", "src");
+  assert.equal(await gitRisk(clean), null);
+  git(clean, "sparse-checkout", "disable");
   // Con submódulos de verdad, desde el proyecto y desde dentro de uno
   const parent = repo();
   git(parent, "submodule", "--quiet", "add", url, "lib");
   assert.equal(await gitRisk(parent), null);
   assert.equal(await gitRisk(path.join(parent, "lib")), null);
+});
+
+test("seguridad: ni la propia comprobación ni las instantáneas ejecutan hooks o se conectan", async () => {
+  // Con el índice disperso, hasta la lista de ficheros pide lo que falte
+  const mark = marker();
+  const dir = repo();
+  for (const name of ["src", "docs"]) {
+    fs.mkdirSync(path.join(dir, name));
+    fs.writeFileSync(path.join(dir, name, "b.txt"), name);
+  }
+  git(dir, "add", ".");
+  git(dir, "commit", "-qm", "dos");
+  const full = path.join(shared.dir, `entero${++count}`);
+  fs.cpSync(dir, full, { recursive: true });
+  git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "src");
+  const tree = git(dir, "rev-parse", "HEAD:docs").trim();
+  fs.rmSync(path.join(dir, ".git", "objects", tree.slice(0, 2), tree.slice(2)), { force: true });
+  configure(dir, `[remote "o"]\n\turl = ${slash(full)}\n\tpartialCloneFilter = tree:0`);
+  fs.copyFileSync(mark.script, path.join(dir, ".git", "hooks", "reference-transaction"));
+  assert.match(await gitRisk(dir), /clon parcial/);
+  assert.ok(!mark.ran());
+  // Las instantáneas usan git en un repositorio suyo, también con tus hooks de siempre (core.hooksPath en ~/.gitconfig)
+  const hooks = path.join(shared.dir, `ganchos${++count}`);
+  fs.mkdirSync(hooks);
+  fs.copyFileSync(mark.script, path.join(hooks, "post-index-change"));
+  const before = fs.readFileSync(globalConfig, "utf8");
+  fs.appendFileSync(globalConfig, `[core]\n\thooksPath = ${slash(hooks)}\n`);
+  try {
+    assert.ok(await new Snapshots(full, true).track());
+  } finally {
+    fs.writeFileSync(globalConfig, before);
+  }
+  assert.ok(!mark.ran());
+});
+
+test("seguridad: lo que hace que git escriba donde diga el repositorio al conectarse no es normal", async () => {
+  for (const line of ["cookieFile = ~/.bash_profile", "saveCookies = true", "curloptResolve = github.com:443:127.0.0.1"]) {
+    const dir = repo();
+    configure(dir, `[http "https://github.com"]\n\t${line}`);
+    assert.match(await gitRisk(dir), /^http\./, line);
+  }
+  const dir = repo();
+  configure(dir, "[http]\n\tsslVerify = false\n\textraHeader = X: y\n[pager]\n\tlog = less\n[clean]\n\trequireForce = false\n[sequence]\n\teditor = code --wait");
+  assert.equal(await gitRisk(dir), null);
 });
 
 test("seguridad: con cd o git -C se mira el repositorio en el que se va a usar git", async () => {
