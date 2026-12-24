@@ -4,6 +4,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 
 ## [Sin publicar]
 
+## [0.7.0] - 2026-12-24
+
 ### Seguridad
 
 - **Tus comandos con `` !`git …` `` tampoco se ejecutan solos en un repositorio que puede ejecutar programas**, como ya pasa con los hooks: te dice por qué, y `vipcode trust` lo permite. Y `/commit` comprueba el repositorio otra vez justo antes de `git add` y de `git commit`, por si algo ha cambiado mientras contestabas.
@@ -514,7 +516,8 @@ Los cambios importantes de cada versión de vipcode. El formato sigue [Keep a Ch
 - Inicio de sesión en OpenRouter desde el navegador, ranking de modelos con LLM Stats, `/undo` y `/redo`, sesiones, agentes, comandos y skills propios, servidores MCP y de lenguaje.
 - Instalación con `npm install -g vipcode` y `/update` para actualizar.
 
-[Sin publicar]: https://github.com/PabloVip/vipcode/compare/v0.6.1...HEAD
+[Sin publicar]: https://github.com/PabloVip/vipcode/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/PabloVip/vipcode/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/PabloVip/vipcode/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/PabloVip/vipcode/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/PabloVip/vipcode/compare/v0.4.4...v0.5.0
