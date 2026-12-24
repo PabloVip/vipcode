@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "vipcode-readfile-"));
+// Lo que se comprueba está en español, y el sistema puede estar en otro idioma
+process.env.VIPCODE_LANG = "es";
 process.env.VIPCODE_HOME = path.join(HOME, ".vipcode");
 process.env.HOME = HOME;
 process.env.USERPROFILE = HOME;

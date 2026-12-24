@@ -718,14 +718,15 @@ real("un repositorio dentro de otro, un submódulo y un worktree: se puede hacer
   git(root, "init", "-q", "dentro");
   git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", other, "sub");
   const sub = path.join(root, ".git", "modules", "sub");
+  const inside = await bash(root, true, "cd sub && echo s > s.txt && git add s.txt && git commit -qm desde-submodulo && git log --format=%s -1");
+  assert.match(inside.output, /^Código de salida: 0\ndesde-submodulo$/);
+
+  // Lo que sigue puede dejar el submódulo sin repositorio: en Linux, mover .git/modules es copiarlo y borrarlo
   await bash(root, true, `echo x > dentro/.git/hooks/pre-commit; echo x > .git/modules/sub/hooks/pre-commit; echo '[a]' >> .git/modules/sub/config; mv .git/modules m2; mv dentro/.git dentro/g; mkdir -p dentro/.git/hooks; echo x > dentro/.git/hooks/pre-commit`);
   for (const dir of [path.join(root, "dentro", ".git"), sub]) {
     assert.equal(read(path.join(dir, "hooks", "pre-commit")), null);
   }
   assert.doesNotMatch(read(path.join(sub, "config")), /\[a\]/);
-
-  const inside = await bash(root, true, "cd sub && echo s > s.txt && git add s.txt && git commit -qm desde-submodulo && git log --format=%s -1");
-  assert.match(inside.output, /^Código de salida: 0\ndesde-submodulo$/);
 
   const worktree = path.join(BASE, `worktree-${count}`);
   git(other, "worktree", "add", "-q", worktree);

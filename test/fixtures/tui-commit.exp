@@ -135,7 +135,9 @@ limpia
 exec sh -c "echo si > ../hook-lento"
 send "/commit Con el hook lento\r"
 espera "/commit en marcha" "no se ve que el commit está en marcha"
-pausa 1
+# Que el hook haya empezado: un ordenador lento puede tardar
+for {set i 0} {$i < 100 && ![file exists ../latidos]} {incr i} { pausa 0.1 }
+pausa 0.5
 send "\033"
 espera "Cancelado" "Esc no para el commit"
 if {[cuantos] != 3} { falla "hay un commit después de cancelarlo" }
