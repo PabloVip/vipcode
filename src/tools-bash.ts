@@ -112,7 +112,7 @@ export const bashTool: Tool = {
     if (args.timeout_ms && args.timeout_ms > 0) {
       timeout = Math.min(args.timeout_ms, 600000);
     }
-    const environment = (shell: ReturnType<typeof commandShell>) => ({ ...process.env, ...shell.env, ...gitSafetyEnv(command), VIPCODE: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", PAGER: "cat" });
+    const environment = (shell: ReturnType<typeof commandShell>) => ({ ...process.env, ...shell.env(command), ...gitSafetyEnv(command), VIPCODE: "1", GIT_TERMINAL_PROMPT: "0", GIT_PAGER: "cat", PAGER: "cat" });
 
     if (background) {
       const shell = commandShell();

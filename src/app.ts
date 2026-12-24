@@ -352,7 +352,7 @@ export class App {
     let shell = { file: process.env.SHELL || findProgram("bash") || "/bin/sh", args: ["-lc", command], env: {} as Record<string, string> };
     if (process.platform === "win32" || process.env.VIPCODE_SHELL) {
       const found = commandShell();
-      shell = { file: found.file, args: found.args(command), env: found.env };
+      shell = { file: found.file, args: found.args(command), env: found.env(command) };
     }
     checkIsolated();
     // En su propio grupo de procesos: al pararlo (Esc o si se pasa de tiempo) se para también todo lo que haya lanzado,

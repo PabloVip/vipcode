@@ -183,7 +183,7 @@ export async function runHook(hook: HookConfig, run: HookRun): Promise<HookResul
   const timeoutMs = hookTimeout(hook);
   const env: Record<string, string> = {
     ...withoutSecrets(),
-    ...shell.env,
+    ...shell.env(hook.command),
     ...gitSafetyEnv(hook.command),
     VIPCODE: "1",
     VIPCODE_HOOK: run.event,

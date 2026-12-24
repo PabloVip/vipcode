@@ -88,7 +88,8 @@ export interface Shell {
   file: string;
   // «hook»: el comando es un hook (en PowerShell se le preparan sus variables y su entrada)
   args(command: string, hook?: boolean): string[];
-  env: Record<string, string>;
+  // Lo que hay que añadir al entorno para ejecutar ese comando
+  env(command: string): Record<string, string>;
   // Solo PowerShell: «windows» es Windows PowerShell 5.1 (powershell.exe), sin && ni ||; «core», PowerShell 7 (pwsh)
   flavor?: "windows" | "core";
 }
@@ -112,7 +113,7 @@ function gitBash(env: NodeJS.ProcessEnv): string | null {
 
 function bash(file: string, name: string, login: boolean): Shell {
   // CHERE_INVOKING: el bash de Git para Windows no se va a tu carpeta personal al arrancar
-  return { name, file, args: (command) => [login ? "-lc" : "-c", command], env: { CHERE_INVOKING: "1" } };
+  return { name, file, args: (command) => [login ? "-lc" : "-c", command], env: () => ({ CHERE_INVOKING: "1" }) };
 }
 
 // El script que se manda a PowerShell con el comando dentro. El comando va en una cadena y se comprueba su sintaxis antes
@@ -174,7 +175,7 @@ function powershell(file: string): Shell {
       "-EncodedCommand",
       Buffer.from(powershellScript(command, hook), "utf16le").toString("base64"),
     ],
-    env: {},
+    env: () => ({}),
   };
 }
 
@@ -203,10 +204,17 @@ export function decodeClixml(text: string): string {
   });
 }
 
-// Las comillas de fuera las quita /s, y lo de dentro le llega tal cual (spawnGroup no lo vuelve a entrecomillar): si no, las
-// comillas del comando le llegarían como \". Con chcp, lo que escriban sus órdenes sale en UTF-8 (en su propia consola, oculta)
+// Con chcp, lo que se escriba sale en UTF-8 (en su propia consola, oculta). Pero cmd solo mira qué letras usa al arrancar: su «echo ñ»
+// seguiría saliendo mal, así que el comando lo ejecuta otro cmd que arranca después. Le llega en una variable y con «!», que cmd
+// cambia cuando ya ha leído la línea: así sus comillas, sus & y sus %…% los entiende una sola vez, el segundo. Las comillas de fuera
+// las quita /s, y nada se vuelve a entrecomillar (spawnGroup): si no, las del comando le llegarían como \"
 function cmd(file: string): Shell {
-  return { name: "cmd", file, args: (command) => ["/d", "/s", "/c", `">nul 2>&1 chcp 65001 & ${command}"`], env: {} };
+  return {
+    name: "cmd",
+    file,
+    args: () => ["/d", "/v:on", "/s", "/c", `">nul 2>&1 chcp 65001 & "${file}" /d /v:off /s /c "!VIPCODE_COMMAND!""`],
+    env: (command) => ({ VIPCODE_COMMAND: command }),
+  };
 }
 
 // ¿Es cmd.exe? Entiende las comillas a su manera, y no como los demás programas

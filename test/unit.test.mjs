@@ -1256,7 +1256,7 @@ test("Windows: la shell de los comandos, rutas con / y ficheros con CRLF", async
   assert.ok(script.includes(`$vipcodeSource = 'Write-Output "hola ñ"'`), script);
   assert.match(script, /exit \$LASTEXITCODE/);
   assert.ok(args.includes("-OutputFormat"));
-  assert.deepEqual(shell.detectShell({ VIPCODE_SHELL: "cmd.exe" }, "win32").args('dir "a b"'), ["/d", "/s", "/c", '">nul 2>&1 chcp 65001 & dir "a b""']);
+  assert.deepEqual(shell.detectShell({ VIPCODE_SHELL: "cmd.exe" }, "win32").env('dir "a b"'), { VIPCODE_COMMAND: 'dir "a b"' });
   assert.deepEqual(shell.splitArgs('"C:\\Program Files\\Firefox\\firefox.exe" --new-tab'), ["C:\\Program Files\\Firefox\\firefox.exe", "--new-tab"]);
   if (process.platform === "win32") {
     // PowerShell de verdad: tildes en UTF-8 y el código de salida

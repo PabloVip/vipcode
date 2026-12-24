@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { ROOT, systemEnv, tempWorkspace } from "./helpers/mock-llm.mjs";
+import { ROOT, tempWorkspace } from "./helpers/mock-llm.mjs";
 
 const shell = await import("../dist/shell.js");
 const hooks = await import("../dist/hooks.js");
@@ -51,7 +51,8 @@ async function runIn(program, ws, cases) {
   fs.writeFileSync(input, JSON.stringify(cases));
   fs.rmSync(output, { force: true });
   const child = spawn(process.execPath, [path.join(ROOT, "test", "fixtures", "hooks-en.mjs"), input, output], {
-    env: { ...systemEnv(ws.home), VIPCODE_HOME: ws.home, VIPCODE_SHELL: program, FALSO_API_KEY: "clave-inventada-de-prueba", POWERSHELL_TELEMETRY_OPTOUT: "1" },
+    // El entorno de verdad, sin claves: con uno recortado, Windows PowerShell 5.1 tarda 20 segundos en encontrar su primera orden
+    env: { ...shell.withoutSecrets(), VIPCODE_HOME: ws.home, VIPCODE_SHELL: program, FALSO_API_KEY: "clave-inventada-de-prueba", POWERSHELL_TELEMETRY_OPTOUT: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let written = "";
@@ -159,14 +160,16 @@ test("hooks en Git Bash y en cmd: rutas con espacios y tildes, la entrada, las v
     [bash.file, '"$VIPCODE_FILE"', "echo 'no: ñ'; exit 2"],
     [shell.system32("cmd.exe"), '"%VIPCODE_FILE%"', "echo no: ñ& exit 2"],
   ]) {
-    const commands = [`node programa.mjs recibe ${variable}`, `node "programa.mjs" "recibe" ${variable}`, block, "node programa.mjs error ñandú"];
+    const commands = [`node programa.mjs recibe ${variable}`, `node "programa.mjs" "recibe" ${variable}`, block, "node programa.mjs error ñandú", 'echo "a & b" && node programa.mjs error "c | d"'];
     const results = await runIn(program, ws, commands.map((command) => ({ hook: { command }, run: forHook(root, file) })));
     const shown = `${program}\n${JSON.stringify(results, null, 1)}`;
-    assert.deepEqual(results.map((result) => result.code), [0, 0, 2, 2], shown);
+    assert.deepEqual(results.map((result) => result.code), [0, 0, 2, 2, 2], shown);
     assert.deepEqual(JSON.parse(results[0].output), received, shown);
     assert.deepEqual(JSON.parse(results[1].output), received, shown);
     assert.equal(results[2].output, "no: ñ", shown);
     assert.equal(results[3].output, "fallo: ñandú", shown);
+    // El echo de cmd escribe también las comillas
+    assert.match(results[4].output, /^"?a & b"?\s+fallo: c \| d$/, shown);
   }
   ws.cleanup();
 });

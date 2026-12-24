@@ -97,7 +97,7 @@ async function runShell(command: string, cwd: string): Promise<string> {
   // En su propio grupo de procesos: si se pasa de tiempo, se para también todo lo que haya lanzado
   const child = spawnGroup(shell.file, shell.args(command), {
     cwd,
-    env: { ...process.env, ...shell.env, GIT_PAGER: "cat", PAGER: "cat" },
+    env: { ...process.env, ...shell.env(command), GIT_PAGER: "cat", PAGER: "cat" },
     windowsHide: true,
   });
   approvedChild(child);
